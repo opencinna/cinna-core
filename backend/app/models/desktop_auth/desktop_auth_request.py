@@ -12,6 +12,7 @@ class DesktopAuthRequest(SQLModel, table=True):
     Created when GET /authorize is called (public endpoint).
     The frontend consent page reads display metadata via the nonce.
     Consumed (marked used) when the user approves or denies.
+    When ``expected_email`` is set, only that account may approve.
     5-minute TTL enforced at creation and on read.
     """
 
@@ -29,6 +30,9 @@ class DesktopAuthRequest(SQLModel, table=True):
     code_challenge: str = Field(max_length=128)
     redirect_uri: str = Field(max_length=255)
     state: str = Field(max_length=255)
+    # Expected account (OIDC ``login_hint``), stored trimmed, case preserved.
+    # None = no hint = consent behaves exactly as before.
+    expected_email: str | None = Field(default=None, max_length=255)
     is_used: bool = Field(default=False)
     expires_at: datetime = Field(
         sa_type=DateTime(timezone=True),

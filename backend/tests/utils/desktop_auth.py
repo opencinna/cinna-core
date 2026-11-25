@@ -66,6 +66,7 @@ def initiate_authorize(
     device_name: str | None = "Test Device",
     platform: str | None = "linux",
     app_version: str | None = "1.0.0",
+    login_hint: str | None = None,
 ) -> str:
     """GET /authorize (public) → extract and return the nonce from the redirect Location.
 
@@ -85,6 +86,8 @@ def initiate_authorize(
         params["platform"] = platform
     if app_version is not None:
         params["app_version"] = app_version
+    if login_hint is not None:
+        params["login_hint"] = login_hint
 
     r = client.get(
         f"{_BASE}/authorize",

@@ -73,6 +73,12 @@ def authorize(
     device_name: str | None = Query(default=None),
     platform: str | None = Query(default=None),
     app_version: str | None = Query(default=None),
+    login_hint: str | None = Query(
+        default=None,
+        description=(
+            "Expected account email (OIDC login_hint); only that account may approve."
+        ),
+    ),
 ) -> RedirectResponse:
     """Public authorization endpoint — stores consent request and redirects to frontend.
 
@@ -83,6 +89,9 @@ def authorize(
 
     Either client_id (existing client) or device_name (lazy registration) must
     be provided so the consent page can display meaningful information.
+
+    ``login_hint`` (optional) names the expected account: only that account may
+    approve the request (deny is never refused by it).
     """
     if code_challenge_method != "S256":
         raise HTTPException(
@@ -109,6 +118,8 @@ def authorize(
         if not client:
             raise HTTPException(status_code=400, detail="invalid_client")
 
+    expected_email = DesktopAuthService.normalize_login_hint(login_hint)
+
     # Store the pending consent request and get the nonce back
     nonce = DesktopAuthService.create_auth_request(
         session,
@@ -119,6 +130,7 @@ def authorize(
         code_challenge=code_challenge,
         redirect_uri=redirect_uri,
         state=state,
+        expected_email=expected_email,
     )
 
     frontend_host = settings.FRONTEND_HOST.rstrip("/")
@@ -141,6 +153,9 @@ def get_auth_request(
     Public endpoint — no authentication required. Used by the frontend consent
     page to render the device name, platform, and app version before the user
     approves or denies.
+
+    Includes ``expected_email`` (the stored ``login_hint``, or null) so the
+    consent page can detect a signed-in account other than the expected one.
 
     Returns 404 if the nonce is unknown, already used, or expired.
     """
@@ -181,6 +196,9 @@ def consent(
       - Marks the request as used
       - Returns redirect URL with error=access_denied
 
+    Approve by an account other than the request's ``expected_email`` → 403
+    ``account_mismatch``, nothing minted, nonce left usable.
+
     The CLI-exchanged-session gate is invoked **in the body, on the minting
     branch**, rather than as a route ``dependency``. One route carries two
     opposite actions here: approving mints a single-use authorization code
@@ -201,7 +219,11 @@ def consent(
         ensure_not_cli_exchanged_session(session, external_client_id)
 
     result = DesktopAuthService.process_consent(
-        session, current_user.id, body.request_nonce, body.action
+        session,
+        current_user.id,
+        body.request_nonce,
+        body.action,
+        user_email=current_user.email,
     )
     return ConsentResponse(redirect_to=result["redirect_to"])
 

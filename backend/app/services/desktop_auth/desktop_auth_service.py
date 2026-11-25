@@ -41,6 +41,9 @@ from app.services.desktop_auth.desktop_auth_crypto import (
 
 logger = logging.getLogger(__name__)
 
+# Upper bound on a stored ``login_hint`` (matches the column length).
+_LOGIN_HINT_MAX_LEN = 255
+
 # Desktop loopback redirect (RFC 8252 §7.3, native app OAuth BCP): localhost /
 # 127.0.0.1 with an explicit port. Loopback redirect URIs may use any path — the
 # security boundary is the loopback host + per-port binding, not the path. Accept
@@ -338,6 +341,27 @@ class DesktopAuthService:
     # ── Consent flow ───────────────────────────────────────────────────────
 
     @staticmethod
+    def normalize_login_hint(raw: str | None) -> str | None:
+        """Normalise an OIDC ``login_hint`` into the request's ``expected_email``.
+
+        Trimmed; empty or whitespace-only is treated exactly as absent (None).
+        Case is preserved (matching is case-insensitive at consent). No email
+        format check: a non-email hint simply matches no account, and deny
+        still works.
+
+        Raises HTTP 400 ``invalid_login_hint`` if longer than 255 characters
+        after trimming.
+        """
+        if raw is None:
+            return None
+        hint = raw.strip()
+        if not hint:
+            return None
+        if len(hint) > _LOGIN_HINT_MAX_LEN:
+            raise HTTPException(status_code=400, detail="invalid_login_hint")
+        return hint
+
+    @staticmethod
     def create_auth_request(
         session: Session,
         device_name: str | None,
@@ -347,11 +371,13 @@ class DesktopAuthService:
         code_challenge: str,
         redirect_uri: str,
         state: str,
+        expected_email: str | None = None,
     ) -> str:
         """Store a pending consent request and return the raw nonce.
 
         The nonce is stored as a SHA-256 hash. The raw nonce is returned to the
         route so it can be embedded in the redirect URL to the consent page.
+        ``expected_email`` must already be normalised (``normalize_login_hint``).
         """
         from app.models.desktop_auth.desktop_auth_request import DesktopAuthRequest
 
@@ -365,6 +391,7 @@ class DesktopAuthService:
             code_challenge=code_challenge,
             redirect_uri=redirect_uri,
             state=state,
+            expected_email=expected_email,
             expires_at=datetime.now(UTC) + timedelta(minutes=5),
         )
         session.add(record)
@@ -396,6 +423,7 @@ class DesktopAuthService:
             "client_id": record.client_id,
             "client_kind": _client_kind_for_redirect_uri(record.redirect_uri),
             "expires_at": record.expires_at.isoformat(),
+            "expected_email": record.expected_email,
         }
 
     @staticmethod
@@ -404,6 +432,8 @@ class DesktopAuthService:
         user_id: UUID,
         nonce: str,
         action: str,
+        *,
+        user_email: str,
     ) -> dict:
         """Process approve/deny for a pending consent request.
 
@@ -414,6 +444,9 @@ class DesktopAuthService:
         /token (which requires it).
 
         Raises HTTP 400 if the nonce is invalid, used, or expired.
+        Raises HTTP 403 ``account_mismatch`` on approve when the request carries
+        an ``expected_email`` and ``user_email`` is a different account; nothing
+        is written, so the nonce stays usable by the right account (and for deny).
         Raises HTTP 403 if the client_id in the request belongs to a different user.
         """
         from app.models.desktop_auth.desktop_auth_request import DesktopAuthRequest
@@ -427,6 +460,20 @@ class DesktopAuthService:
         now = datetime.now(UTC)
         if not record or record.is_used or _ensure_utc(record.expires_at) <= now:
             raise HTTPException(status_code=400, detail="invalid_or_expired_request")
+
+        # ── Expected account (``login_hint``), approve only ──
+        # After the nonce check so an expired link still reads as expired;
+        # before the named-client check because a mismatch is the actionable
+        # answer (sign in as the expected account); before lazy registration
+        # so a refused approve leaves no stray client row. Nothing is written,
+        # so the right account can still approve this nonce. Deny is never
+        # refused by the hint. ``!= "deny"`` matches the branch below.
+        if (
+            action != "deny"
+            and record.expected_email
+            and user_email.strip().lower() != record.expected_email.lower()
+        ):
+            raise HTTPException(status_code=403, detail="account_mismatch")
 
         redirect_uri = record.redirect_uri
         state = record.state

@@ -5942,6 +5942,9 @@ export class AppAuthService {
      *
      * Either client_id (existing client) or device_name (lazy registration) must
      * be provided so the consent page can display meaningful information.
+     *
+     * ``login_hint`` (optional) names the expected account: only that account may
+     * approve the request (deny is never refused by it).
      * @param data The data for the request.
      * @param data.redirectUri
      * @param data.codeChallenge
@@ -5951,6 +5954,7 @@ export class AppAuthService {
      * @param data.deviceName
      * @param data.platform
      * @param data.appVersion
+     * @param data.loginHint Expected account email (OIDC login_hint); only that account may approve.
      * @returns unknown Successful Response
      * @throws ApiError
      */
@@ -5966,7 +5970,8 @@ export class AppAuthService {
                 client_id: data.clientId,
                 device_name: data.deviceName,
                 platform: data.platform,
-                app_version: data.appVersion
+                app_version: data.appVersion,
+                login_hint: data.loginHint
             },
             errors: {
                 422: 'Validation Error'
@@ -5981,6 +5986,9 @@ export class AppAuthService {
      * Public endpoint — no authentication required. Used by the frontend consent
      * page to render the device name, platform, app version, and client_kind
      * before the user approves or denies.
+     *
+     * Includes ``expected_email`` (the stored ``login_hint``, or null) so the
+     * consent page can detect a signed-in account other than the expected one.
      *
      * Returns 404 if the nonce is unknown, already used, or expired.
      * @param data The data for the request.
@@ -6011,6 +6019,9 @@ export class AppAuthService {
      * only. Deny mints nothing and stays reachable; see the desktop ``consent``
      * handler for why that must not be a route dependency, and for why the branch
      * tests ``!= "deny"`` rather than ``== "approve"``.
+     *
+     * Approve by an account other than the request's ``expected_email`` → 403
+     * ``account_mismatch``, nothing minted, nonce left usable.
      * @param data The data for the request.
      * @param data.requestBody
      * @returns ConsentResponse Successful Response
@@ -10954,6 +10965,9 @@ export class DesktopAuthService {
      *
      * Either client_id (existing client) or device_name (lazy registration) must
      * be provided so the consent page can display meaningful information.
+     *
+     * ``login_hint`` (optional) names the expected account: only that account may
+     * approve the request (deny is never refused by it).
      * @param data The data for the request.
      * @param data.redirectUri
      * @param data.codeChallenge
@@ -10963,6 +10977,7 @@ export class DesktopAuthService {
      * @param data.deviceName
      * @param data.platform
      * @param data.appVersion
+     * @param data.loginHint Expected account email (OIDC login_hint); only that account may approve.
      * @returns unknown Successful Response
      * @throws ApiError
      */
@@ -10978,7 +10993,8 @@ export class DesktopAuthService {
                 client_id: data.clientId,
                 device_name: data.deviceName,
                 platform: data.platform,
-                app_version: data.appVersion
+                app_version: data.appVersion,
+                login_hint: data.loginHint
             },
             errors: {
                 422: 'Validation Error'
@@ -10993,6 +11009,9 @@ export class DesktopAuthService {
      * Public endpoint — no authentication required. Used by the frontend consent
      * page to render the device name, platform, and app version before the user
      * approves or denies.
+     *
+     * Includes ``expected_email`` (the stored ``login_hint``, or null) so the
+     * consent page can detect a signed-in account other than the expected one.
      *
      * Returns 404 if the nonce is unknown, already used, or expired.
      * @param data The data for the request.
@@ -11026,6 +11045,9 @@ export class DesktopAuthService {
      * action="deny":
      * - Marks the request as used
      * - Returns redirect URL with error=access_denied
+     *
+     * Approve by an account other than the request's ``expected_email`` → 403
+     * ``account_mismatch``, nothing minted, nonce left usable.
      *
      * The CLI-exchanged-session gate is invoked **in the body, on the minting
      * branch**, rather than as a route ``dependency``. One route carries two

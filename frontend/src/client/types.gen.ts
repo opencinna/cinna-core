@@ -12038,6 +12038,10 @@ export type AppAuthAuthorizeData = {
     codeChallenge: string;
     codeChallengeMethod?: string;
     deviceName?: (string | null);
+    /**
+     * Expected account email (OIDC login_hint); only that account may approve.
+     */
+    loginHint?: (string | null);
     platform?: (string | null);
     redirectUri: string;
     state: string;
@@ -13337,6 +13341,10 @@ export type DesktopAuthAuthorizeData = {
     codeChallenge: string;
     codeChallengeMethod?: string;
     deviceName?: (string | null);
+    /**
+     * Expected account email (OIDC login_hint); only that account may approve.
+     */
+    loginHint?: (string | null);
     platform?: (string | null);
     redirectUri: string;
     state: string;
