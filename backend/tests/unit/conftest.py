@@ -38,3 +38,17 @@ if str(_APP_CORE_BASE) not in sys.path:
 def setup_db():
     """No-op override: unit tests skip DB migrations and seeding."""
     yield
+
+
+# ---------------------------------------------------------------------------
+# HOME isolation — unit tests run on the developer's host. Code under test
+# (e.g. AgentEnvService.update_ssh_keys) resolves ~/.ssh from HOME, so a test
+# must never see the real home directory.
+# ---------------------------------------------------------------------------
+
+@pytest.fixture(autouse=True)
+def isolated_home(tmp_path_factory, monkeypatch):
+    """Point HOME at a fresh per-test temp directory."""
+    home = tmp_path_factory.mktemp("home")
+    monkeypatch.setenv("HOME", str(home))
+    yield home

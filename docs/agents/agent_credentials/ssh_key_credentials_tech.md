@@ -17,7 +17,7 @@
 ### Agent Environment (inside container)
 - `backend/app/env-templates/app_core_base/core/server/models.py` — `CredentialsUpdate` model with `ssh_keys: list[dict] | None = None`
 - `backend/app/env-templates/app_core_base/core/server/routes.py` — `POST /config/credentials` handler; passes `credentials.ssh_keys` to `agent_env_service.update_credentials()`
-- `backend/app/env-templates/app_core_base/core/server/agent_env_service.py` — `update_ssh_keys()`, `_build_ssh_config()`, `_SSH_KEY_PREFIX`, `_SSH_KEY_UUID_RE`, `_KNOWN_HOSTS_SEED`
+- `backend/app/env-templates/app_core_base/core/server/agent_env_service.py` — `update_ssh_keys()`, `_build_ssh_config()`, `_is_ssh_config_writable()`, `_missing_known_hosts_entries()`, `_SSH_KEY_PREFIX`, `_SSH_KEY_UUID_RE`, `_KNOWN_HOSTS_SEED`, `_CINNA_MANAGED_HEADER`
 
 ### Dockerfiles (updated)
 - `backend/app/env-templates/general-env/Dockerfile`
@@ -257,7 +257,7 @@ Runs synchronously within the `POST /config/credentials` request. All steps are 
 
 **Step 2 — seed `known_hosts`**
 
-Only written if `~/.ssh/known_hosts` is missing or does not contain a `github.com` entry. This preserves user-added entries (TOFU handles new hosts via `StrictHostKeyChecking accept-new`). Constant: `_KNOWN_HOSTS_SEED` in the module.
+If `~/.ssh/known_hosts` is missing it is written from the seed (mode 0644). An existing file is never truncated: `_missing_known_hosts_entries()` compares each seed entry's first three fields (host, key type, key) against the file's non-comment lines and only the missing entries are appended. User-added and TOFU entries are preserved (TOFU handles new hosts via `StrictHostKeyChecking accept-new`). Constant: `_KNOWN_HOSTS_SEED` in the module.
 
 Providers in the seed: `github.com`, `gitlab.com`, `bitbucket.org` (Ed25519 + ECDSA + RSA fingerprints for each).
 
@@ -271,7 +271,7 @@ Entries with missing `credential_id`, `private_key`, or `public_key` are skipped
 
 **Step 4 — regenerate `~/.ssh/config`**
 
-Delegates to `_build_ssh_config()`. Written to `~/.ssh/config` at mode 0600.
+Delegates to `_build_ssh_config()`. Written to `~/.ssh/config` at mode 0600 only when `_is_ssh_config_writable()` holds: the file is absent or its first line is `_CINNA_MANAGED_HEADER` (`# Managed by cinna — do not edit`). Otherwise the config is left untouched and a warning is logged; steps 3 and 5 still run.
 
 **Step 5 — orphan reconciliation**
 

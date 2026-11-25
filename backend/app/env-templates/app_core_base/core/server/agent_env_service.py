@@ -28,13 +28,18 @@ _SSH_KEY_UUID_RE = re.compile(
 )
 
 
+# First line of every file cinna writes under ~/.ssh/. `update_ssh_keys` only
+# rewrites ~/.ssh/config when it is absent or starts with this line, so a
+# config the user wrote by hand is never overwritten.
+_CINNA_MANAGED_HEADER = "# Managed by cinna — do not edit"
+
 # Pre-seeded ~/.ssh/known_hosts entries for common Git providers.
 # Collected once via `ssh-keyscan` and hardcoded here so the container never
 # needs network access to ssh-keyscan hosts before the first git clone.
 # Keeping these strict protects against MITM on the most popular endpoints.
 # Other hosts are handled via `StrictHostKeyChecking accept-new` in ~/.ssh/config
 # (trust-on-first-use).
-_KNOWN_HOSTS_SEED = """# Managed by cinna — do not edit
+_KNOWN_HOSTS_SEED = f"""{_CINNA_MANAGED_HEADER}
 github.com ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl
 github.com ecdsa-sha2-nistp256 AAAAE2VjZHNhLXNoYTItbmlzdHAyNTYAAAAIbmlzdHAyNTYAAABBBEmKSENjQEezOmxkZMy7opKgwFB9nkt5YRrYMjNuG5N87uRgg6CLrbo5wAdT/y6v0mKV0U2w0WZ2YB/++Tpockg=
 github.com ssh-rsa AAAAB3NzaC1yc2EAAAADAQABAAABgQCj7ndNxQowgcQnjshcLrqPEiiphnt+VTTvDP6mHBL9j1aNUkY4Ue1gvwnGLVlOhGeYrnZaMgRK6+PKCUXaDbC7qtbW8gIkhL7aGCsOr/C56SJMy/BCZfxd1nWzAOxSDPgVsmerOBYfNqltV9/hWCqBywINIR+5dIg6JTJ72pcEpEjcYgXkE2YEFXV1JHnsKgbLWNlhScqb2UmyRkQyytRLtL+38TGxkxCflmO+5Z8CSSNY7GidjMIZ7Q4zMjA2n1nGrlTDkzwDCsw+wqFPGQA179cnfGWOWRVruj16z6XyvxvjJwbz0wQZ75XK5tKSb7FNyeIEs4TT4jk+S4dhPeAUC5y+bDYirYgM4GC7uEnztnZyaVWQ7B381AK4Qdrwt51ZqExKbQpTUNn+EjqoTwvqNj4kqx5QUCI0ThS/YkOxJCXrPQ2LL4XFC1jNgUoMbjMhMj3jvKuZJQUHvxFKRhBYxdOmDXo=
@@ -397,10 +402,14 @@ class AgentEnvService:
 
         Steps (run on every sync, idempotent):
           1. mkdir ~/.ssh (0700).
-          2. Seed known_hosts with GitHub/GitLab/Bitbucket entries if missing.
+          2. Seed known_hosts with GitHub/GitLab/Bitbucket entries: create it
+             when absent, otherwise append only the missing seed entries
+             (an existing file is never truncated).
           3. Write each key pair as id_<credential_id> (0600) + .pub (0644).
           4. Regenerate ~/.ssh/config (0600) from scratch with IdentityFile
-             entries for each key.
+             entries for each key — only when the file is absent or already
+             cinna-managed (first line is the cinna header). A user-authored
+             config is left untouched and a warning is logged.
           5. Reconcile orphans: delete any id_<uuid> / id_<uuid>.pub files whose
              UUID is not in the current sync list. Only UUID-shaped stems are
              ever touched — user-authored files like `id_rsa` are preserved.
@@ -429,27 +438,29 @@ class AgentEnvService:
 
         updated: list[str] = []
 
-        # Step 2 — seed known_hosts. If the file already contains the expected
-        # github.com entry, leave it alone; otherwise overwrite with the seed.
-        # This preserves any custom entries the user has added by letting
-        # trust-on-first-use (StrictHostKeyChecking accept-new) handle them.
+        # Step 2 — seed known_hosts. Create it from the seed when absent;
+        # otherwise append only the seed entries it lacks. Existing lines
+        # (user-added or accepted via trust-on-first-use) are never removed.
         known_hosts = ssh_dir / "known_hosts"
-        seed_needed = True
-        if known_hosts.exists():
-            try:
+        try:
+            if known_hosts.exists():
                 existing_content = known_hosts.read_text(encoding="utf-8", errors="replace")
-                if "github.com" in existing_content:
-                    seed_needed = False
-            except OSError:
-                seed_needed = True
-        if seed_needed:
-            try:
+                missing = self._missing_known_hosts_entries(existing_content)
+                if missing:
+                    separator = "" if existing_content.endswith("\n") or not existing_content else "\n"
+                    with known_hosts.open("a", encoding="utf-8") as fh:
+                        fh.write(separator + "\n".join(missing) + "\n")
+                    updated.append(".ssh/known_hosts")
+                    logger.info(
+                        "Appended %d missing seed entries to ~/.ssh/known_hosts", len(missing)
+                    )
+            else:
                 known_hosts.write_text(_KNOWN_HOSTS_SEED, encoding="utf-8")
                 os.chmod(known_hosts, 0o644)
                 updated.append(".ssh/known_hosts")
                 logger.info("Seeded ~/.ssh/known_hosts with GitHub/GitLab/Bitbucket entries")
-            except OSError as e:
-                logger.warning(f"Could not seed known_hosts: {e}")
+        except OSError as e:
+            logger.warning(f"Could not seed known_hosts: {e}")
 
         # Step 3 — write each key pair
         synced_ids: set[str] = set()
@@ -490,13 +501,21 @@ class AgentEnvService:
                 # Continue to the next credential; the backend will retry on
                 # the next sync event.
 
-        # Step 4 — regenerate ~/.ssh/config deterministically
+        # Step 4 — regenerate ~/.ssh/config deterministically, but only when
+        # it is absent or already ours. A user-authored config is left alone.
+        config_path = ssh_dir / "config"
         try:
-            config_lines = self._build_ssh_config(ssh_keys, synced_ids, ssh_dir)
-            config_path = ssh_dir / "config"
-            config_path.write_text(config_lines, encoding="utf-8")
-            os.chmod(config_path, 0o600)
-            updated.append(".ssh/config")
+            if self._is_ssh_config_writable(config_path):
+                config_lines = self._build_ssh_config(ssh_keys, synced_ids, ssh_dir)
+                config_path.write_text(config_lines, encoding="utf-8")
+                os.chmod(config_path, 0o600)
+                updated.append(".ssh/config")
+            else:
+                logger.warning(
+                    "Leaving %s untouched: it exists and is not cinna-managed "
+                    "(first line is not %r)",
+                    config_path, _CINNA_MANAGED_HEADER,
+                )
         except OSError as e:
             logger.error(f"Failed to write ~/.ssh/config: {e}")
 
@@ -532,6 +551,39 @@ class AgentEnvService:
 
         return updated
 
+    @staticmethod
+    def _is_ssh_config_writable(config_path: Path) -> bool:
+        """True when ~/.ssh/config is absent or its first line is the cinna header."""
+        if not config_path.exists():
+            return True
+        with config_path.open(encoding="utf-8", errors="replace") as fh:
+            first_line = fh.readline()
+        return first_line.rstrip("\r\n") == _CINNA_MANAGED_HEADER
+
+    @staticmethod
+    def _missing_known_hosts_entries(existing_content: str) -> list[str]:
+        """
+        Return the seed entries absent from an existing known_hosts file.
+
+        An entry counts as present when some existing line has the same
+        host, key type and key (the first three whitespace-separated fields).
+        """
+        def entry_key(line: str) -> tuple[str, ...]:
+            return tuple(line.split()[:3])
+
+        present = {
+            entry_key(line)
+            for line in existing_content.splitlines()
+            if line.strip() and not line.lstrip().startswith("#")
+        }
+        return [
+            line
+            for line in _KNOWN_HOSTS_SEED.splitlines()
+            if line.strip()
+            and not line.startswith("#")
+            and entry_key(line) not in present
+        ]
+
     def _build_ssh_config(
         self,
         ssh_keys: list[dict],
@@ -564,7 +616,7 @@ class AgentEnvService:
                 scoped_entries.append((aliases, identity_path))
 
         lines: list[str] = []
-        lines.append("# Managed by cinna — do not edit")
+        lines.append(_CINNA_MANAGED_HEADER)
         lines.append("# Regenerated on every credential sync.")
         lines.append("")
 
