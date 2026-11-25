@@ -3,14 +3,15 @@ import {
   AlertTriangle,
   CheckCircle2,
   Loader2,
+  LogOut,
   Monitor,
   ShieldCheck,
   ShieldX,
   Smartphone,
   UserCircle2,
 } from "lucide-react"
-import { useEffect, useState } from "react"
-import { UsersService } from "@/client"
+import { useEffect, useRef, useState } from "react"
+import { ApiError, UsersService } from "@/client"
 import { ConsentShell } from "@/components/Auth/ConsentShell"
 import { Button } from "@/components/ui/button"
 import {
@@ -33,7 +34,22 @@ export interface NativeAuthRequestInfo {
   platform?: string | null
   app_version?: string | null
   client_kind?: string | null
+  /** The account this sign-in is for (OIDC `login_hint`); null when unnamed. */
+  expected_email?: string | null
 }
+
+/** The server's refusal of an approve by an account other than the expected one. */
+const ACCOUNT_MISMATCH = "account_mismatch"
+/** The server's refusal of a deny on a named client by a non-owner. */
+const CLIENT_FORBIDDEN = "client_not_found_or_forbidden"
+
+const errorDetail = (error: unknown): unknown =>
+  error instanceof ApiError
+    ? (error.body as { detail?: unknown } | null)?.detail
+    : undefined
+
+const sameEmail = (a: string, b: string) =>
+  a.trim().toLowerCase() === b.trim().toLowerCase()
 
 interface NativeAuthConsentPageProps {
   /** The opaque consent-request nonce from the URL. */
@@ -72,6 +88,15 @@ export function NativeAuthConsentPage({
   // "Use another account" waits (≤ 2 s) for the server logout before it
   // navigates; the page stays inert meanwhile.
   const [signingOut, setSigningOut] = useState(false)
+  // Backstop for the client-side compare: the server refused an approve with
+  // `account_mismatch`, so show the mismatch state whatever the compare said.
+  const [serverMismatch, setServerMismatch] = useState(false)
+  // The server refusal swaps the footer and unmounts the Approve the user
+  // just pressed: focus moves to the new primary instead of <body>.
+  const mismatchPrimaryRef = useRef<HTMLButtonElement>(null)
+  useEffect(() => {
+    if (serverMismatch) mismatchPrimaryRef.current?.focus()
+  }, [serverMismatch])
 
   const {
     data: requestInfo,
@@ -85,7 +110,7 @@ export function NativeAuthConsentPage({
 
   // The account the consent will be granted for. Shares the global
   // ["currentUser"] cache key so it reuses any already-fetched profile.
-  const { data: currentUser } = useQuery({
+  const { data: currentUser, isLoading: currentUserLoading } = useQuery({
     queryKey: ["currentUser"],
     queryFn: () => UsersService.readUserMe(),
     retry: false,
@@ -102,11 +127,22 @@ export function NativeAuthConsentPage({
       // Redirect to the native app's callback (loopback or custom scheme)
       window.location.href = data.redirect_to
     },
-    onError: (error: any) => {
+    onError: (error: unknown, action) => {
+      const status = error instanceof ApiError ? error.status : undefined
+      const detail = errorDetail(error)
+      // Both refusals below are about *which* account is signed in, not a
+      // dead session: stay on the page (no sign-out bounce).
+      if (status === 403 && detail === ACCOUNT_MISMATCH) {
+        setServerMismatch(true)
+        return
+      }
+      if (status === 403 && action === "deny" && detail === CLIENT_FORBIDDEN) {
+        return
+      }
       // Token may have expired between page load and click; bounce through
       // /login preserving the consent URL so the user lands back here.
-      if (error?.status === 401 || error?.status === 403) {
-        redirectToLoginPreservingTarget()
+      if (status === 401 || status === 403) {
+        redirectToLoginPreservingTarget(requestInfo?.expected_email)
       }
     },
   })
@@ -131,7 +167,17 @@ export function NativeAuthConsentPage({
   const appKindNoun = isMobile ? "mobile app" : "desktop app"
   const AppIcon = isMobile ? Smartphone : Monitor
 
-  if (isLoading) {
+  const expectedEmail = requestInfo?.expected_email || null
+  const currentEmail = currentUser?.email || null
+  const isMismatch =
+    !!expectedEmail &&
+    // An unknown current account (profile fetch failed) can't be shown to
+    // match, so it takes the mismatch footer rather than offering Approve.
+    (serverMismatch || !currentEmail || !sameEmail(currentEmail, expectedEmail))
+
+  // A named account with the profile still loading: wait rather than flash
+  // the normal state with Approve.
+  if (isLoading || (expectedEmail && currentUserLoading)) {
     return <ConsentShell branded={branded} loading />
   }
 
@@ -200,6 +246,35 @@ export function NativeAuthConsentPage({
   const deviceLabel = requestInfo?.device_name as string | undefined
   const platform = requestInfo?.platform as string | undefined
   const appVersion = requestInfo?.app_version as string | undefined
+  const busy = consentMutation.isPending || signingOut
+  const denyPending =
+    consentMutation.isPending && consentMutation.variables === "deny"
+
+  const signOutAndContinue = () => {
+    // Ends this browser's session first: clearing it locally alone would
+    // restore the same account from the cookie on reload.
+    setSigningOut(true)
+    void signOutAndReturnHere(isMismatch ? expectedEmail : undefined)
+  }
+
+  const consentErrorMessage = (): string | null => {
+    if (!consentMutation.isError) return null
+    const detail = errorDetail(consentMutation.error)
+    // The mismatch state itself is the message.
+    if (detail === ACCOUNT_MISMATCH) {
+      return isMismatch ? null : "This sign-in is for a different account."
+    }
+    if (detail === CLIENT_FORBIDDEN) {
+      return isMismatch
+        ? `This request can't be denied from ${currentEmail || "this account"}. Sign out and continue as ${expectedEmail} to deny it.`
+        : "This request can't be denied from this account."
+    }
+    return (
+      (consentMutation.error as Error).message ||
+      "Something went wrong. Please try again."
+    )
+  }
+  const errorMessage = consentErrorMessage()
 
   return (
     <ConsentShell branded={branded} paintBackground>
@@ -208,25 +283,50 @@ export function NativeAuthConsentPage({
           <AppIcon className="mx-auto h-12 w-12 text-primary" />
           <CardTitle className="mt-2">Authorize {appLabel}</CardTitle>
           <CardDescription>
-            A {appKindNoun} is requesting access to your account.
+            {isMismatch
+              ? `A ${appKindNoun} is asking to sign in to a different account.`
+              : `A ${appKindNoun} is requesting access to your account.`}
           </CardDescription>
         </CardHeader>
         <CardContent className="space-y-4">
-          {currentUser && (
-            <div className="flex items-center gap-3 rounded-lg border bg-muted/40 p-3">
-              <UserCircle2 className="h-5 w-5 shrink-0 text-muted-foreground" />
-              <div className="min-w-0">
-                <p className="text-xs text-muted-foreground">Signed in as</p>
-                <p className="truncate text-sm font-medium">
-                  {currentUser.full_name || currentUser.email}
-                </p>
-                {currentUser.full_name && (
-                  <p className="truncate text-xs text-muted-foreground">
-                    {currentUser.email}
-                  </p>
+          {isMismatch && expectedEmail ? (
+            <div className="flex items-start gap-3 rounded-lg border border-warning/50 bg-muted/40 p-3">
+              <AlertTriangle className="h-5 w-5 shrink-0 text-warning" />
+              <p className="min-w-0 text-sm text-muted-foreground">
+                This sign-in is for{" "}
+                <span className="break-all font-medium text-foreground">
+                  {expectedEmail}
+                </span>
+                .
+                {currentEmail && (
+                  <>
+                    {" "}
+                    You're signed in as{" "}
+                    <span className="break-all font-medium text-foreground">
+                      {currentEmail}
+                    </span>
+                    .
+                  </>
                 )}
-              </div>
+              </p>
             </div>
+          ) : (
+            currentUser && (
+              <div className="flex items-center gap-3 rounded-lg border bg-muted/40 p-3">
+                <UserCircle2 className="h-5 w-5 shrink-0 text-muted-foreground" />
+                <div className="min-w-0">
+                  <p className="text-xs text-muted-foreground">Signed in as</p>
+                  <p className="truncate text-sm font-medium">
+                    {currentUser.full_name || currentUser.email}
+                  </p>
+                  {currentUser.full_name && (
+                    <p className="truncate text-xs text-muted-foreground">
+                      {currentUser.email}
+                    </p>
+                  )}
+                </div>
+              </div>
+            )
           )}
           <div className="rounded-lg border p-4 space-y-3">
             {deviceLabel && (
@@ -250,57 +350,99 @@ export function NativeAuthConsentPage({
               </div>
             )}
           </div>
-          <p className="text-sm text-muted-foreground text-center">
-            This will allow {appLabel} to sign in using your account and access
-            the platform on your behalf.
-          </p>
+          {!isMismatch && (
+            <p className="text-sm text-muted-foreground text-center">
+              This will allow {appLabel} to sign in using your account and
+              access the platform on your behalf.
+            </p>
+          )}
         </CardContent>
-        <CardFooter className="flex gap-3">
-          <Button
-            variant="outline"
-            className="flex-1"
-            onClick={() => consentMutation.mutate("deny")}
-            disabled={consentMutation.isPending || signingOut}
-          >
-            <ShieldX className="mr-2 h-4 w-4" />
-            Deny
-          </Button>
-          <Button
-            className="flex-1"
-            onClick={() => consentMutation.mutate("approve")}
-            disabled={consentMutation.isPending || signingOut}
-          >
-            {consentMutation.isPending ? (
-              <Loader2 className="mr-2 h-4 w-4 animate-spin" />
-            ) : (
-              <ShieldCheck className="mr-2 h-4 w-4" />
-            )}
-            Approve
-          </Button>
-        </CardFooter>
-        {consentMutation.isError && (
+        {isMismatch && expectedEmail ? (
+          // Approve is absent, not disabled: only the expected account may
+          // approve, and the primary action is how to become it.
+          <CardFooter className="flex flex-col gap-2">
+            <Button
+              ref={mismatchPrimaryRef}
+              className="w-full"
+              onClick={signOutAndContinue}
+              disabled={busy}
+              aria-label={
+                signingOut
+                  ? "Signing out…"
+                  : `Sign out and continue as ${expectedEmail}`
+              }
+            >
+              {signingOut ? (
+                <Loader2 className="mr-2 h-4 w-4 shrink-0 animate-spin" />
+              ) : (
+                <LogOut className="mr-2 h-4 w-4 shrink-0" />
+              )}
+              <span className="min-w-0 truncate">
+                {signingOut
+                  ? "Signing out…"
+                  : `Sign out and continue as ${expectedEmail}`}
+              </span>
+            </Button>
+            <Button
+              variant="outline"
+              className="w-full"
+              onClick={() => consentMutation.mutate("deny")}
+              disabled={busy}
+            >
+              {denyPending ? (
+                <Loader2 className="mr-2 h-4 w-4 animate-spin" />
+              ) : (
+                <ShieldX className="mr-2 h-4 w-4" />
+              )}
+              Deny
+            </Button>
+          </CardFooter>
+        ) : (
+          <CardFooter className="flex gap-3">
+            <Button
+              variant="outline"
+              className="flex-1"
+              onClick={() => consentMutation.mutate("deny")}
+              disabled={busy}
+            >
+              <ShieldX className="mr-2 h-4 w-4" />
+              Deny
+            </Button>
+            <Button
+              className="flex-1"
+              onClick={() => consentMutation.mutate("approve")}
+              disabled={busy}
+            >
+              {consentMutation.isPending ? (
+                <Loader2 className="mr-2 h-4 w-4 animate-spin" />
+              ) : (
+                <ShieldCheck className="mr-2 h-4 w-4" />
+              )}
+              Approve
+            </Button>
+          </CardFooter>
+        )}
+        {errorMessage && (
           <div className="px-6 pb-4">
-            <p className="text-sm text-destructive text-center">
-              {(consentMutation.error as Error).message ||
-                "Something went wrong. Please try again."}
+            <p className="text-sm text-destructive text-center break-words">
+              {errorMessage}
             </p>
           </div>
         )}
-        <div className="px-6 pb-6 text-center">
-          <button
-            type="button"
-            // Ends this browser's session first: clearing it locally alone
-            // would restore the same account from the cookie on reload.
-            onClick={() => {
-              setSigningOut(true)
-              void signOutAndReturnHere()
-            }}
-            disabled={consentMutation.isPending || signingOut}
-            className="text-sm text-muted-foreground underline-offset-4 hover:text-foreground hover:underline disabled:pointer-events-none disabled:opacity-50"
-          >
-            {signingOut ? "Signing out…" : "Use another account"}
-          </button>
-        </div>
+        {/* In the mismatch state the primary is this same action,
+            pre-addressed; one control per verb. */}
+        {!isMismatch && (
+          <div className="px-6 pb-6 text-center">
+            <button
+              type="button"
+              onClick={signOutAndContinue}
+              disabled={busy}
+              className="text-sm text-muted-foreground underline-offset-4 hover:text-foreground hover:underline disabled:pointer-events-none disabled:opacity-50"
+            >
+              {signingOut ? "Signing out…" : "Use another account"}
+            </button>
+          </div>
+        )}
       </Card>
     </ConsentShell>
   )

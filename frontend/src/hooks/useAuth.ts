@@ -84,6 +84,21 @@ const isLoggedIn = () => {
   return getAccessToken() !== null
 }
 
+interface EnsureSessionValidOptions {
+  /**
+   * Resolve the account the login form should be pre-filled with. Called only
+   * when the redirect to `/login` is about to be thrown, so a signed-in visit
+   * pays for no extra request; a failure just leaves the form empty.
+   */
+  loginEmail?: () => Promise<string | null | undefined>
+}
+
+/** Non-empty trimmed string, or undefined. */
+const nonEmpty = (value: string | null | undefined): string | undefined => {
+  const trimmed = value?.trim()
+  return trimmed ? trimmed : undefined
+}
+
 /**
  * Validate the local JWT is still accepted by the backend. Use this in a
  * route's `beforeLoad` for public consent/authorize pages that need an
@@ -91,22 +106,34 @@ const isLoggedIn = () => {
  * the local token is cleared and a redirect to `/login` is thrown with
  * `?redirect=<returnTo>` so the user lands back on the consent page after
  * re-authenticating instead of being dropped on the dashboard or stuck on
- * a "Could not validate credentials" error.
+ * a "Could not validate credentials" error. `opts.loginEmail` adds
+ * `&email=` (a pre-fill only) to that redirect.
  */
-const ensureSessionValid = async (returnTo: string): Promise<void> => {
-  const loginRedirect = redirect({
-    to: "/login",
-    search: { redirect: returnTo },
-  })
+const ensureSessionValid = async (
+  returnTo: string,
+  opts?: EnsureSessionValidOptions,
+): Promise<void> => {
+  const loginRedirect = async () => {
+    let email: string | undefined
+    try {
+      email = nonEmpty(await opts?.loginEmail?.())
+    } catch {
+      email = undefined
+    }
+    return redirect({
+      to: "/login",
+      search: email ? { redirect: returnTo, email } : { redirect: returnTo },
+    })
+  }
   if (!isLoggedIn()) {
-    throw loginRedirect
+    throw await loginRedirect()
   }
   try {
     await LoginService.testToken()
   } catch (error: any) {
     if (isSessionRejection(error?.status)) {
       clearSession()
-      throw loginRedirect
+      throw await loginRedirect()
     }
     throw error
   }
@@ -118,31 +145,32 @@ const ensureSessionValid = async (returnTo: string): Promise<void> => {
  * from page-level error handlers when the session is already dead
  * (e.g. a 401 while sitting on a consent screen).
  */
-const redirectToLoginPreservingTarget = () => {
+const redirectToLoginPreservingTarget = (email?: string | null) => {
   clearSession()
-  goToLoginPreservingTarget()
+  goToLoginPreservingTarget(email)
 }
 
 /**
  * "Use another account" on a consent page: end this browser's session on the
  * server first, then go to `/login?redirect=<here>`. Clearing locally alone
  * would loop — the reload restores the same account from the refresh cookie
- * and `/login` sends the person straight back as the same user.
+ * and `/login` sends the person straight back as the same user. `email`, when
+ * given, pre-fills the login form (the account this page expects).
  */
-const signOutAndReturnHere = async () => {
+const signOutAndReturnHere = async (email?: string | null) => {
   await logoutSession()
-  goToLoginPreservingTarget()
+  goToLoginPreservingTarget(email)
 }
 
-const goToLoginPreservingTarget = () => {
+const goToLoginPreservingTarget = (email?: string | null) => {
   const here =
     window.location.pathname + window.location.search + window.location.hash
   const safe = safeRedirectPath(here)
-  if (safe !== "/") {
-    window.location.href = `/login?redirect=${encodeURIComponent(safe)}`
-    return
-  }
-  window.location.href = "/login"
+  const prefill = nonEmpty(email)
+  const params: string[] = []
+  if (safe !== "/") params.push(`redirect=${encodeURIComponent(safe)}`)
+  if (prefill) params.push(`email=${encodeURIComponent(prefill)}`)
+  window.location.href = params.length ? `/login?${params.join("&")}` : "/login"
 }
 
 const useAuth = () => {

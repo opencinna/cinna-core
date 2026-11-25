@@ -1,7 +1,10 @@
 import { createFileRoute } from "@tanstack/react-router"
 import { z } from "zod"
 import { AppAuthService } from "@/client"
-import { NativeAuthConsentPage } from "@/components/Auth/NativeAuthConsentPage"
+import {
+  NativeAuthConsentPage,
+  type NativeAuthRequestInfo,
+} from "@/components/Auth/NativeAuthConsentPage"
 import { ensureSessionValid } from "@/hooks/useAuth"
 import { APP_NAME } from "@/utils"
 
@@ -14,7 +17,16 @@ export const Route = createFileRoute("/app-auth/consent")({
   validateSearch: searchSchema,
   beforeLoad: async ({ search }) => {
     const returnTo = `/app-auth/consent?request=${encodeURIComponent(search.request)}`
-    await ensureSessionValid(returnTo)
+    await ensureSessionValid(returnTo, {
+      // Signed out on a request that names its account: pre-fill /login.
+      loginEmail: async () => {
+        const info: NativeAuthRequestInfo =
+          await AppAuthService.getAppAuthRequest({
+            nonce: search.request,
+          })
+        return info.expected_email
+      },
+    })
   },
   head: () => ({
     meta: [{ title: `Authorize App - ${APP_NAME}` }],

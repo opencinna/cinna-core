@@ -47,7 +47,15 @@ type FormData = z.infer<typeof formSchema>
 
 const searchSchema = z.object({
   redirect: z.string().optional(),
+  // Pre-fill only (e.g. the account a consent page expects): written into the
+  // email input, never used to build a URL. A malformed value is dropped
+  // rather than failing the route.
+  email: z.string().optional().catch(undefined),
 })
+
+/** The `email` search param when it is a valid address, else "". */
+const prefillEmail = (email: string | undefined): string =>
+  z.email().safeParse(email).success ? (email as string) : ""
 
 export const Route = createFileRoute("/login/")({
   component: Login,
@@ -112,7 +120,9 @@ function useLoginThrottleNotice() {
 function Login() {
   const { loginMutation } = useAuth()
   const throttle = useLoginThrottleNotice()
-  const { redirect: redirectParam } = Route.useSearch()
+  const { redirect: redirectParam, email: emailParam } = Route.useSearch()
+  // Read once: the form's default value, not a controlled field.
+  const [initialEmail] = useState(() => prefillEmail(emailParam))
   const signupSearch = redirectParam ? { redirect: redirectParam } : undefined
   const localAgentKitAvailable = useLocalAgentKitAvailable()
   // Fetched, not assumed: a Google-only instance must not flash a password
@@ -149,18 +159,30 @@ function Login() {
     mode: "onBlur",
     criteriaMode: "all",
     defaultValues: {
-      username: "",
+      username: initialEmail,
       password: "",
     },
   })
+
+  // With the email pre-filled the next thing to type is the password.
+  const firstEmptyField = initialEmail ? "password" : "username"
 
   // Revealing the form unmounts the button that had focus, so move focus into
   // the form rather than letting it fall back to <body> unannounced.
   useEffect(() => {
     if (passwordFormRevealed) {
-      form.setFocus("username")
+      form.setFocus(firstEmptyField)
     }
-  }, [passwordFormRevealed, form])
+  }, [passwordFormRevealed, form, firstEmptyField])
+
+  // Shown on mount (once the policy answers) with the email pre-filled: put
+  // the cursor in the password field. Once only, so it never steals focus.
+  const focusedOnMount = useRef(false)
+  useEffect(() => {
+    if (focusedOnMount.current || policyPending) return
+    focusedOnMount.current = true
+    if (initialEmail && showPasswordForm) form.setFocus("password")
+  }, [policyPending, initialEmail, showPasswordForm, form])
 
   const onSubmit = (data: FormData) => {
     if (loginMutation.isPending) return
