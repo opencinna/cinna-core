@@ -226,6 +226,7 @@ Origins and their gates are owned by the [Access Policy](../server_configuration
 - After password login, signup-then-login chain, or Google OAuth, the frontend navigates to the validated redirect target instead of the dashboard
 - Already-authenticated users hitting `/login` or `/signup` with `?redirect=` are sent straight to the target (no re-auth required)
 - The `?redirect=` value is preserved across the login ↔ signup switch links and through the Google OAuth round-trip (stashed in `sessionStorage` while Google's popup is open)
+- `/login` also accepts an optional `?email=` that pre-fills the email field (consent pages pass the account they expect); it is a pre-fill only, never used to navigate, and a value that is not a valid address is dropped. With it, the cursor starts in the password field
 - Validation: redirect targets must be same-origin local paths starting with `/`; protocol-relative (`//host`), backslash tricks (`/\\host`), and cross-origin URLs are rejected and silently fall back to the dashboard (open-redirect protection)
 - Primary consumer: the MCP OAuth consent page (`/oauth/mcp-consent`) — when an MCP client opens the consent URL in an embedded browser with no platform session, the user can log in inline and resume the OAuth flow without re-triggering it from the MCP client. See [MCP Integration](../mcp_integration/agent_mcp_architecture.md)
 - Secondary consumer: the Cinna Desktop consent page (`/desktop-auth/consent`) — same pattern for the desktop OAuth flow. See [Desktop Auth](../desktop_auth/desktop_auth.md)

@@ -33,6 +33,7 @@ Auto-generated from OpenAPI spec. Tag: `app-auth`
 - `device_name`: string | null
 - `platform`: string | null
 - `app_version`: string | null
+- `login_hint`: string | null
 
 ---
 

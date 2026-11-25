@@ -117,7 +117,7 @@ The `private_key` and `passphrase` fields are not present anywhere in the worksp
 - `gitlab.com` (Ed25519, ECDSA, RSA)
 - `bitbucket.org` (Ed25519, ECDSA, RSA)
 
-Other hosts are handled via `StrictHostKeyChecking accept-new` in `~/.ssh/config` (trust-on-first-use). The known_hosts file is only seeded if it does not already contain a `github.com` entry — any custom entries the user has added are preserved.
+Other hosts are handled via `StrictHostKeyChecking accept-new` in `~/.ssh/config` (trust-on-first-use). known_hosts is created from the seed when absent; an existing file is never truncated — only the seed entries it lacks are appended, so any custom entries the user has added are preserved.
 
 `dev.azure.com` and `codeberg.org` are included in the plan as intended targets but were not present in the hardcoded seed at the time this feature shipped. The three providers above cover the most common use cases.
 
@@ -161,7 +161,7 @@ SSH key credentials follow the standard credential sync rules (see [Agent Creden
 - Credential linked or unlinked from an agent
 - Credential rotation (treated as an update)
 
-On every sync, `~/.ssh/config` is regenerated from scratch and orphan key files are removed. Sync errors are logged but do not block other environments.
+On every sync, `~/.ssh/config` is regenerated from scratch — but only when it is absent or already cinna-managed (its first line is `# Managed by cinna — do not edit`); a user-authored config is left untouched with a logged warning, while keys are still written. Orphan key files are removed. Sync errors are logged but do not block other environments.
 
 ## Integration Points
 
