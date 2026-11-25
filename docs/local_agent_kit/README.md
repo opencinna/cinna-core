@@ -24,6 +24,7 @@ Kit version `{{KIT_VERSION}}` · contract version in `CONTRACT_VERSION` · insta
 | `guides/12-keeping-up-to-date.md` | The kit may be stale, or a convention changed under you. |
 | `guides/13-design-patterns.md` | Interviewing for any new agent (§0), and whenever the agent reaches an external system, sends or posts, answers several kinds of question, or will serve other people. |
 | `guides/14-dashboards.md` | The owner wants to see, track or keep an eye on something over time in Cinna Desktop, or in Cinna for a cloud agent. |
+| `guides/15-github-repos.md` | The user wants to work on a GitHub repository. |
 | `assistants/claude-code.md` | You are Claude Code. |
 | `assistants/codex.md` | You are Codex or another sandboxed CLI assistant. |
 | `assistants/antigravity.md` | You are Google Antigravity's agent. |
