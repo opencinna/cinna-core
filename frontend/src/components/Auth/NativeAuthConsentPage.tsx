@@ -247,8 +247,6 @@ export function NativeAuthConsentPage({
   const platform = requestInfo?.platform as string | undefined
   const appVersion = requestInfo?.app_version as string | undefined
   const busy = consentMutation.isPending || signingOut
-  const denyPending =
-    consentMutation.isPending && consentMutation.variables === "deny"
 
   const signOutAndContinue = () => {
     // Ends this browser's session first: clearing it locally alone would
@@ -265,9 +263,7 @@ export function NativeAuthConsentPage({
       return isMismatch ? null : "This sign-in is for a different account."
     }
     if (detail === CLIENT_FORBIDDEN) {
-      return isMismatch
-        ? `This request can't be denied from ${currentEmail || "this account"}. Sign out and continue as ${expectedEmail} to deny it.`
-        : "This request can't be denied from this account."
+      return "This request can't be denied from this account."
     }
     return (
       (consentMutation.error as Error).message ||
@@ -358,8 +354,8 @@ export function NativeAuthConsentPage({
           )}
         </CardContent>
         {isMismatch && expectedEmail ? (
-          // Approve is absent, not disabled: only the expected account may
-          // approve, and the primary action is how to become it.
+          // Approve and Deny are absent, not disabled: only the expected
+          // account may decide, and the one action is how to become it.
           <CardFooter className="flex flex-col gap-2">
             <Button
               ref={mismatchPrimaryRef}
@@ -382,19 +378,6 @@ export function NativeAuthConsentPage({
                   ? "Signing out…"
                   : `Sign out and continue as ${expectedEmail}`}
               </span>
-            </Button>
-            <Button
-              variant="outline"
-              className="w-full"
-              onClick={() => consentMutation.mutate("deny")}
-              disabled={busy}
-            >
-              {denyPending ? (
-                <Loader2 className="mr-2 h-4 w-4 animate-spin" />
-              ) : (
-                <ShieldX className="mr-2 h-4 w-4" />
-              )}
-              Deny
             </Button>
           </CardFooter>
         ) : (
