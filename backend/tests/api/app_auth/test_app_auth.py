@@ -113,6 +113,7 @@ def test_app_instance_discovery(client: TestClient) -> None:
     assert data["token_endpoint"].endswith("/app-auth/token")
     assert data["userinfo_endpoint"].endswith("/app-auth/userinfo")
     assert data["app_auth_enabled"] is True
+    assert data["agent_details"] == 1
 
 
 # ── Test: full PKCE flow over the mobile redirect scheme ─────────────────────

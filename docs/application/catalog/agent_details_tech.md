@@ -36,7 +36,8 @@ JSON of the body without `etag`. The web client never sends `If-None-Match`.
 `revision_number` (null for live data), `etag`. With `source="generated"`, `content` equals
 `generated.content`. The shape is the cross-repo contract, so no extra keys.
 
-Discovery: `GET /.well-known/cinna-desktop` (`cinna_desktop_discovery` in `app/main.py`) adds
+Discovery: `GET /.well-known/cinna-desktop` (`cinna_desktop_discovery` in `app/main.py`) and
+`GET /.well-known/cinna-app` (mobile, top level beside `app_auth_enabled`) both add
 `"agent_details": 1`.
 
 ## Resolution (`custom_file.py`)

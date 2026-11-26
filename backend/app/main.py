@@ -190,6 +190,7 @@ def cinna_app_discovery(session: SessionDep) -> dict:
         "userinfo_endpoint": f"{base}/userinfo",
         "version": "1.0",
         "app_auth_enabled": settings.APP_AUTH_ENABLED,
+        "agent_details": 1,
     }
     voice_transcription = _voice_transcription_discovery(session)
     if voice_transcription is not None:
