@@ -3,7 +3,8 @@
 Pure functions in ``app.services.agents.agent_details.custom_file``:
 ``resolve_custom`` (precedence, 1 MiB cap, UTF-8, whitespace-only = absent,
 warning order) and ``normalise_html`` / ``serve_content`` (CSP first child of
-``<head>``, head created, viewport only when absent, nothing else changes).
+``<head>``, head created, viewport only when absent, every meta refresh
+removed outside comments and raw text, nothing else changes).
 
 The API-observable paths (publish snapshot, desktop commit, live cache) are
 covered in ``tests/api/catalog/catalog_item_details_test.py``,
@@ -263,3 +264,169 @@ def test_nul_byte_is_invalid_encoding_and_falls_back() -> None:
     assert r.rejected == {DETAILS_HTML_PATH: "invalid_encoding"}
     alone = resolve_custom(ABSENT, _file(b"# a\x00"))
     assert alone.format is None and alone.warnings == ["invalid_encoding"]
+
+
+# ── normalise_html: meta refresh removal ─────────────────────────────────
+
+_PREFIX = "<html><head>" + CSP_META_TAG + VIEWPORT_META_TAG
+
+
+def _expected(head_rest: str) -> str:
+    return _PREFIX + head_rest + "</head><body>x</body></html>"
+
+
+def test_refresh_meta_is_removed_in_every_spelling() -> None:
+    spellings = [
+        '<meta http-equiv="refresh" content="0; url=https://e.com">',
+        '<meta HTTP-EQUIV="Refresh" content="5">',
+        "<meta http-equiv='refresh' content='0'>",
+        "<meta http-equiv=REFRESH content=0>",
+        '<meta content="0; url=https://e.com" http-equiv="refresh">',
+        '<meta http-equiv="refresh" content="0" />',
+        '<META Http-Equiv = "refresh" content="a > b">',
+    ]
+    for tag in spellings:
+        page = "<html><head><title>t</title>" + tag + "</head><body>x</body></html>"
+        assert normalise_html(page) == _expected("<title>t</title>"), tag
+
+
+def test_multiple_refresh_tags_are_all_removed_and_others_kept() -> None:
+    page = (
+        '<html><head><meta http-equiv="refresh" content="1"><meta charset="utf-8">'
+        "<meta http-equiv=refresh content=2></head><body>x</body></html>"
+    )
+    assert normalise_html(page) == _expected('<meta charset="utf-8">')
+
+
+def test_refresh_is_removed_in_a_document_without_head() -> None:
+    out = normalise_html('<p>a</p><meta http-equiv="refresh" content="0"><p>b</p>')
+    assert out == (
+        "<head>" + CSP_META_TAG + VIEWPORT_META_TAG + "</head><p>a</p><p>b</p>"
+    )
+
+
+def test_refresh_inside_a_comment_or_style_is_kept() -> None:
+    page = (
+        '<html><head><!-- <meta http-equiv="refresh" content="0"> -->'
+        '<style>/* <meta http-equiv="refresh" content="0"> */</style>'
+        "</head><body>x</body></html>"
+    )
+    assert normalise_html(page) == page.replace("<html><head>", _PREFIX, 1)
+
+
+def test_other_http_equiv_and_lookalike_tags_are_byte_identical() -> None:
+    page = (
+        '<html><head><meta http-equiv="content-type" content="text/html">'
+        '<meta name="refresh" content="0"><meta-refresh http-equiv="refresh">'
+        '<meta content="http-equiv=refresh"></head><body>x</body></html>'
+    )
+    assert normalise_html(page) == page.replace("<html><head>", _PREFIX, 1)
+
+
+# ── normalise_html: browser-equivalent tokenizing ────────────────────────
+
+_REFRESH = "<meta http-equiv=refresh content=0>"
+
+
+def _served_without_tags(page: str) -> str:
+    """The page served after a leading ``<p></p>`` (so the head is created at
+    the start), with the inserted C4 tags taken out again."""
+    out = normalise_html("<p></p>" + page)
+    return out.replace(CSP_META_TAG, "").replace(VIEWPORT_META_TAG, "")
+
+
+def test_refresh_is_removed_where_a_browser_honours_it() -> None:
+    cases = {
+        '<meta http-equiv="refr&#101;sh" content=0>': "",
+        '<meta http-equiv="&#x72;efresh" content=0>': "",
+        "<noscript>" + _REFRESH + "</noscript>": "<noscript></noscript>",
+        "<!-->" + _REFRESH: "<!-->",
+        "<!--->" + _REFRESH: "<!--->",
+        "<!-- a --!>" + _REFRESH: "<!-- a --!>",
+        "<style></style foo>" + _REFRESH: "<style></style foo>",
+        "<script></script/>" + _REFRESH: "<script></script/>",
+        "<title-x></title-x>" + _REFRESH: "<title-x></title-x>",
+        '<p class="<!--"></p>' + _REFRESH: '<p class="<!--"></p>',
+        '<p title="<style>"></p>' + _REFRESH: '<p title="<style>"></p>',
+        "<meta http-equiv=refresh content=0;url=a'b>": "",
+        '<meta "x http-equiv=refresh content=0>': "",
+        "<META HTTP-EQUIV=refresh content=0>": "",
+        '<meta\thttp-equiv\n=\n"refresh" content=0>': "",
+        '<meta/http-equiv="refresh"/content=0>': "",
+        "<svg><style>" + _REFRESH + "</style></svg>": "<svg><style></style></svg>",
+        "<template><svg></template>" + _REFRESH: "<template><svg></template>",
+        "<template><math></template>" + _REFRESH: "<template><math></template>",
+        "<svg></math><style>" + _REFRESH + "</style>": "<svg></math><style></style>",
+        "<math></svg><title>" + _REFRESH + "</title>": "<math></svg><title></title>",
+        "<template><style></template></style>" + _REFRESH: (
+            "<template><style></template></style>"
+        ),
+        # Over-removal: a browser leaves svg at <p>, so the meta is <style>
+        # text, but foreign content is sticky in the scanner.
+        "<svg><p></svg><style>" + _REFRESH: "<svg><p></svg><style>",
+        # Over-removal: inert template content is still cut.
+        "<template>" + _REFRESH + "</template>": "<template></template>",
+    }
+    for page, rest in cases.items():
+        assert _served_without_tags(page) == "<head></head><p></p>" + rest, page
+
+
+def test_refresh_lookalikes_a_browser_ignores_are_kept() -> None:
+    for page in [
+        "<meta http-equiv=content-type http-equiv=refresh content=0>",
+        "<meta/http-equiv=refresh/content=0>",
+        "<!-- " + _REFRESH + " -->",
+        "<style>" + _REFRESH + "</style>",
+        "<textarea>" + _REFRESH + "</textarea>",
+    ]:
+        assert _served_without_tags(page) == "<head></head><p></p>" + page, page
+
+
+def test_a_cut_never_creates_a_new_tag() -> None:
+    out = _served_without_tags(
+        "<<meta http-equiv=refresh>meta http-equiv=refresh content=0>"
+    )
+    assert out == "<head></head><p></p>< meta http-equiv=refresh content=0>"
+
+
+def test_short_comment_closers_do_not_hide_the_head_or_a_viewport() -> None:
+    assert normalise_html("<!--><html><head>x") == (
+        "<!--><html><head>" + CSP_META_TAG + VIEWPORT_META_TAG + "x"
+    )
+    assert normalise_html("<!-- a --!><html><head>x") == (
+        "<!-- a --!><html><head>" + CSP_META_TAG + VIEWPORT_META_TAG + "x"
+    )
+    viewport = "<!--><meta name=viewport content=x>"
+    assert (
+        normalise_html(viewport)
+        == "<!--><head>" + CSP_META_TAG + "</head>" + viewport[5:]
+    )
+
+
+def test_normalise_html_is_linear_on_pathological_input() -> None:
+    import time
+
+    size = MAX_DETAILS_BYTES
+    for unit in [
+        "<meta ",
+        "<meta '",
+        '<meta "',
+        "<!--",
+        "<!-- -->",
+        "<style",
+        "<style>",
+        "<head ",
+        "<title>",
+        "</style",
+        "<svg>",
+        "<template>",
+        "<<",
+        "<meta>",
+        '<p class="<!--">',
+        "<a b='",
+        _REFRESH,
+    ]:
+        page = unit * (size // len(unit))
+        started = time.perf_counter()
+        normalise_html(page)
+        assert time.perf_counter() - started < 1.0, unit

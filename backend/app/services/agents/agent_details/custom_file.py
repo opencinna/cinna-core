@@ -8,9 +8,11 @@ precedence and fallback rules live in one place.
 
 from __future__ import annotations
 
-import re
 from dataclasses import dataclass, field
+from html import unescape
 from typing import Literal
+
+from app.services.agents.agent_details.html_tokens import Token, tokens
 
 DETAILS_HTML_PATH = "docs/AGENT_DETAILS.html"
 DETAILS_MD_PATH = "docs/AGENT_DETAILS.md"
@@ -43,19 +45,9 @@ _FORMAT_BY_PATH: dict[str, DetailsFormat] = {
     DETAILS_HTML_PATH: "html",
     DETAILS_MD_PATH: "markdown",
 }
-
-_HEAD_OPEN_RE = re.compile(r"<head(?:\s[^>]*)?>", re.IGNORECASE)
-_HTML_OPEN_RE = re.compile(r"<html(?:\s[^>]*)?>", re.IGNORECASE)
-_VIEWPORT_RE = re.compile(r"<meta\b[^>]*\bname\s*=\s*[\"']?viewport\b", re.IGNORECASE)
-#: What may precede ``<html>`` / ``<head>``: whitespace, a doctype, comments.
-_PROLOGUE_RE = re.compile(
-    r"\s+|<!doctype\b[^>]*>|<!--.*?-->", re.IGNORECASE | re.DOTALL
-)
-#: Comments and raw-text elements, where a ``<meta>`` is not a tag.
-_NOT_MARKUP_RE = re.compile(
-    r"<!--.*?(?:-->|\Z)|<(title|textarea|template|noscript|script|style)\b.*?(?:</\1\s*>|\Z)",
-    re.IGNORECASE | re.DOTALL,
-)
+_WHITESPACE = "\t\n\f\r "
+#: Characters that turn a preceding ``<`` into markup.
+_TAG_START_CHARS = frozenset("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ!/?")
 
 
 @dataclass(frozen=True)
@@ -156,39 +148,106 @@ def resolve_custom(html: FileProbe, md: FileProbe) -> CustomResolution:
     )
 
 
-def _skip_prologue(text: str, pos: int) -> int:
-    """The position after any whitespace, doctype and comments from ``pos``."""
-    while True:
-        match = _PROLOGUE_RE.match(text, pos)
-        if match is None or match.end() == pos:
-            return pos
-        pos = match.end()
+def _attr(tag: Token, name: str) -> str | None:
+    """The first ``name`` attribute of ``tag``, entity-decoded, as browsers
+    read it; ``None`` when absent."""
+    for attr_name, value in tag.attrs:
+        if attr_name == name:
+            return unescape(value) if "&" in value else value
+    return None
+
+
+def _is_meta(tag: Token, attr: str, value: str, *, skip_template: bool = True) -> bool:
+    """A ``<meta>`` whose first ``attr`` equals ``value``, compared
+    case-insensitively; inert template content counts only when
+    ``skip_template`` is false."""
+    if tag.kind != "start" or tag.name != "meta":
+        return False
+    if skip_template and tag.in_template:
+        return False
+    found = _attr(tag, attr)
+    return found is not None and found.lower() == value
+
+
+def _remove_refresh_meta(text: str, token_list: list[Token]) -> str:
+    """Drop every real ``<meta http-equiv="refresh">`` tag (C4).
+
+    Text between the cuts is copied as is. When a cut would join a text
+    ``<`` to a following ``a``-``z``, ``!``, ``/`` or ``?`` (and so create a
+    tag that was not there), a single space is left in its place.
+    """
+    pieces: list[str] = []
+    pos = 0
+    for token in token_list:
+        # Template content is inert, but the scanner's template tracking can
+        # disagree with a browser's, so removal ignores it.
+        if not _is_meta(token, "http-equiv", "refresh", skip_template=False):
+            continue
+        pieces.append(text[pos : token.start])
+        pos = token.end
+    if not pieces:
+        return text
+    pieces.append(text[pos:])
+    out: list[str] = [pieces[0]]
+    for piece in pieces[1:]:
+        if out[-1].endswith("<") and piece[:1] in _TAG_START_CHARS:
+            out.append(" ")
+        out.append(piece)
+    return "".join(out)
+
+
+def _head_insert_point(text: str, token_list: list[Token]) -> tuple[int, bool]:
+    """Where the C4 tags go: ``(offset, head_exists)``.
+
+    ``<html>`` and ``<head>`` count only when preceded by nothing but a BOM,
+    whitespace, doctypes and comments (and ``<html>`` before ``<head>``).
+    """
+    pos = 1 if text.startswith("\ufeff") else 0
+    insert_at = pos
+    seen_html = False
+    for token in token_list:
+        gap = text[pos : token.start]
+        ws_end = pos + len(gap) - len(gap.lstrip(_WHITESPACE))
+        if not seen_html:
+            insert_at = ws_end
+        if ws_end < token.start:
+            break
+        if token.kind == "comment":
+            pos = token.end
+            continue
+        if token.kind == "start" and token.name == "html" and not seen_html:
+            seen_html = True
+            pos = insert_at = token.end
+            continue
+        if token.kind == "start" and token.name == "head":
+            return token.end, True
+        break
+    else:
+        if not seen_html:
+            gap = text[pos:]
+            insert_at = pos + len(gap) - len(gap.lstrip(_WHITESPACE))
+    return insert_at, False
 
 
 def normalise_html(text: str) -> str:
-    """Insert the C4 CSP tag as the first child of ``<head>`` (creating the
-    head when there is none) and a viewport tag after it when the page has
-    none. Nothing else in the page changes.
+    """Remove every ``<meta http-equiv="refresh">`` tag, insert the C4 CSP tag
+    as the first child of ``<head>`` (creating the head when there is none)
+    and a viewport tag after it when the page has none. Nothing else in the
+    page changes.
 
-    ``<html>`` and ``<head>`` count only as real document tags: preceded by
-    nothing but a BOM, whitespace, a doctype and comments (and ``<html>``
-    before ``<head>``). A ``<head>`` inside a comment or ``<title>`` is text.
+    Tags are found with :mod:`.html_tokens`, a linear scanner that follows
+    the browser tokenizer, so a ``<head>`` or ``<meta>`` inside a comment or a
+    raw-text element (``<title>``, ``<style>``, ...) is text.
     """
-    visible = _NOT_MARKUP_RE.sub("", text)
-    tags = (
-        CSP_META_TAG
-        if _VIEWPORT_RE.search(visible)
-        else CSP_META_TAG + VIEWPORT_META_TAG
-    )
-    pos = _skip_prologue(text, 1 if text.startswith("\ufeff") else 0)
-    insert_at = pos
-    html = _HTML_OPEN_RE.match(text, pos)
-    if html is not None:
-        insert_at = html.end()
-        pos = _skip_prologue(text, insert_at)
-    head = _HEAD_OPEN_RE.match(text, pos)
-    if head is not None:
-        return text[: head.end()] + tags + text[head.end() :]
+    token_list = list(tokens(text))
+    cut = _remove_refresh_meta(text, token_list)
+    if cut is not text:
+        text, token_list = cut, list(tokens(cut))
+    has_viewport = any(_is_meta(t, "name", "viewport") for t in token_list)
+    tags = CSP_META_TAG if has_viewport else CSP_META_TAG + VIEWPORT_META_TAG
+    insert_at, head_exists = _head_insert_point(text, token_list)
+    if head_exists:
+        return text[:insert_at] + tags + text[insert_at:]
     return text[:insert_at] + "<head>" + tags + "</head>" + text[insert_at:]
 
 

@@ -7,6 +7,7 @@ Business rules: [Agent Details](agent_details.md).
 - Models: `backend/app/models/agents/agent_details.py` (`AgentDetailsPublic`, `AgentDetailsGenerated`, `DetailsWarning`); cache columns on `backend/app/models/environments/environment.py` (`AgentEnvironment`)
 - Package `backend/app/services/agents/agent_details/`:
   - `custom_file.py`: reserved paths, `FileProbe`, `resolve_custom`, `normalise_html`, `serve_content` (pure)
+  - `html_tokens.py`: the linear tokenizer `normalise_html` uses to find real tags (pure)
   - `cadence.py`: `describe_cron` (pure)
   - `generator.py`: `DetailsFacts`, `render_markdown` (pure)
   - `service.py`: `AgentDetailsService` (catalog, desktop commit and live paths), `cache_headers`, `etag_matches`
@@ -45,10 +46,22 @@ Discovery: `GET /.well-known/cinna-desktop` (`cinna_desktop_discovery` in `app/m
 `CustomResolution(format, text, warnings, rejected)`: HTML first, then markdown; oversize gives
 `too_large`; a failed strict UTF-8 decode or a NUL byte gives `invalid_encoding`; whitespace-only is absent;
 two present files add `both_present`. `rejected` (path to code) feeds publish notices only.
-`normalise_html` inserts `CSP_META_TAG` right after the opening `<head>` (ignoring `<head>` inside comments;
-a missing head is created after any BOM, doctype, comments and opening `<html>` tag, else at the start) plus
-`VIEWPORT_META_TAG` unless a viewport meta exists. Normalisation runs at serve time, so a rule change needs
-no refetch. Every data path hands probes to `resolve_custom`, so precedence lives in one place.
+`normalise_html` finds tags with `html_tokens.tokens`, a linear (O(n)) scanner that follows the WHATWG
+tokenizer: comments end at `-->`, `--!>`, `<!-->` or `<!--->`; bogus comments and doctypes at the next `>`;
+attribute values may be double-quoted, single-quoted or unquoted, and a quoted value may hold `>` or `<!--`;
+`script`, `style`, `title`, `textarea`, `xmp`, `iframe`, `noembed` and `noframes` are raw text up to
+`</name` plus whitespace, `/` or `>`. It leans towards markup where the tree builder decides: `<noscript>`
+is markup (clients render with scripting off), and from the first `<svg>`/`<math>` start tag on nothing is
+raw text again (foreign content is sticky, so a browser leaving it early can only cause over-removal). Tags
+inside `<template>` are flagged inert (any `<template>` opens, any `</template>` closes); the viewport check
+skips them, but `_remove_refresh_meta` does not. It cuts every `<meta>` whose first `http-equiv`
+(entity-decoded, case-insensitive) is `refresh`; the text between cuts is copied as is (a page without one
+stays byte-identical), except that a single space is left when a cut would join a text `<` to a tag start.
+The page is then re-scanned, and `CSP_META_TAG` goes right after the opening `<head>`, which counts only when
+preceded by a BOM, whitespace, doctypes, comments and `<html>`. A missing head is created after those, else
+at the start. `VIEWPORT_META_TAG` is added unless a live `<meta>` has `name` equal to `viewport`. Normalisation runs at serve time, so a rule change needs
+no refetch. The ETag is the hash of the answer body, whose `content` is the normalised page, so it follows
+the served bytes. Every data path hands probes to `resolve_custom`, so precedence lives in one place.
 
 ## Sources per path (`service.py`)
 

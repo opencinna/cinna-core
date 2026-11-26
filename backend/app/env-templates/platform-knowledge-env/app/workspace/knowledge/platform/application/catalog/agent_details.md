@@ -37,8 +37,11 @@ Rules that decide what readers get:
   of `docs/` (see [Agent Environment Data Management](../../agents/agent_environment_data_management/agent_environment_data_management.md)).
 - HTML is served with a Content-Security-Policy `<meta>` as the first child of `<head>` (no scripts, no
   network, only inline styles and `data:` images and fonts) and a viewport `<meta>` when the page has none.
-  A page without `<head>` gets one, inserted after any BOM, doctype, comments and `<html>` tag; `<head>` or viewport tags inside comments do not count. Nothing else in
-  the page is changed. Markdown is served unchanged.
+  A page without `<head>` gets one, inserted after any BOM, doctype, comments and `<html>` tag; `<head>` or viewport tags inside comments do not count.
+  Every `<meta http-equiv="refresh">` tag a browser would honour is removed, so a page cannot reload or redirect
+  itself. Tags are found the way a browser tokenizes the page, so entity-encoded values and `<noscript>`
+  content count; a tag that only appears inside a comment, inside the text of `<style>`, `<script>`,
+  `<title>`, `<textarea>` and similar elements, or inside inert `<template>` content is left alone. Nothing else in the page is changed. Markdown is served unchanged.
 
 ## What readers see
 

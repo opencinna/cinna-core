@@ -23,6 +23,7 @@ Scenarios:
      matching ``If-None-Match`` (alone or in a comma list) → 304 with an empty
      body; a stale tag → 200; a new publish moves the ETag.
 """
+
 import uuid
 
 from fastapi.testclient import TestClient
@@ -102,7 +103,9 @@ def _remove(env_id: str, *rels: str) -> None:
         (workspace_root(env_id) / rel).unlink(missing_ok=True)
 
 
-def _publish(client: TestClient, headers: dict[str, str], agent_id: str, notes: str) -> dict:
+def _publish(
+    client: TestClient, headers: dict[str, str], agent_id: str, notes: str
+) -> dict:
     return publish_bundle_revision(client, headers, agent_id, notes=notes)
 
 
@@ -242,8 +245,9 @@ def test_custom_markdown_then_html_and_a_version_pin(
     V2:
       1. docs/AGENT_DETAILS.md in the workspace, publish → source=custom,
          markdown unchanged, generated still present, revision 1.
-      2. Replace it with an HTML page (no viewport), publish → html with the CSP
-         meta first in <head> and the viewport added, revision 2.
+      2. Replace it with an HTML page (no viewport, a meta refresh), publish →
+         html with the CSP meta first in <head>, the viewport added and the
+         refresh tag removed, revision 2; the ETag header is the body etag.
       3. revision_number=1 still returns the markdown document.
     """
     owner = make_person(client, superuser_token_headers)
@@ -268,17 +272,26 @@ def test_custom_markdown_then_html_and_a_version_pin(
 
     # ── Phase 2: html replaces it ───────────────────────────────────
     _remove(env_id, MD_PATH)
-    page = "<!doctype html><html><head><title>Ours</title></head><body><p>Hi</p></body></html>"
+    refresh = '<meta HTTP-EQUIV="Refresh" content="0; url=https://example.com">'
+    page = (
+        "<!doctype html><html><head><title>Ours</title>"
+        + refresh
+        + "</head><body><p>Hi</p></body></html>"
+    )
     _write(env_id, HTML_PATH, page)
     revision = _publish(client, owner.headers, agent_id, "v2")
     assert revision["publish_notices"] == []
 
-    v2 = _details(client, owner.headers, item_uuid).json()
+    v2_response = _details(client, owner.headers, item_uuid)
+    v2 = v2_response.json()
+    assert v2_response.headers["etag"] == v2["etag"]
     assert (v2["source"], v2["format"]) == ("custom", "html")
     assert v2["revision_number"] == 2
     assert v2["warnings"] == []
     assert v2["content"] == (
-        "<!doctype html><html><head>" + CSP + VIEWPORT
+        "<!doctype html><html><head>"
+        + CSP
+        + VIEWPORT
         + "<title>Ours</title></head><body><p>Hi</p></body></html>"
     )
     assert v2["generated"]["content"].startswith("## About")
@@ -405,7 +418,9 @@ def test_access_and_identical_not_found_bodies(
 
     set_bundle_visibility(client, owner.headers, item_uuid, visibility="users")
     put_item_grants(
-        client, owner.headers, item_uuid,
+        client,
+        owner.headers,
+        item_uuid,
         [user_grant(owner.id, "maintain"), user_grant(grantee.id, "use")],
     )
     granted = _details(client, grantee.headers, item_uuid)
@@ -421,8 +436,12 @@ def test_access_and_identical_not_found_bodies(
     skill = publish_skill_package(client, owner.headers, "access-skill")
     refusals = [
         _details(client, grantee.headers, str(uuid.uuid4()), expected_status=404),
-        _details(client, grantee.headers, item_uuid, revision_number=99, expected_status=404),
-        _details(client, owner.headers, item_uuid, revision_number=2, expected_status=404),
+        _details(
+            client, grantee.headers, item_uuid, revision_number=99, expected_status=404
+        ),
+        _details(
+            client, owner.headers, item_uuid, revision_number=2, expected_status=404
+        ),
         _details(client, owner.headers, skill["package_uuid"], expected_status=404),
     ]
     for r in refusals:
@@ -443,10 +462,10 @@ def test_etag_header_and_conditional_get(
     client: TestClient, superuser_token_headers: dict[str, str]
 ) -> None:
     """
-      1. ETag header == body etag; Cache-Control private, no-cache.
-      2. matching If-None-Match → 304, empty body, same headers; a comma list
-         holding it → 304; a stale tag → 200 with the body.
-      3. A new publish with a changed file moves the ETag; the old tag → 200.
+    1. ETag header == body etag; Cache-Control private, no-cache.
+    2. matching If-None-Match → 304, empty body, same headers; a comma list
+       holding it → 304; a stale tag → 200 with the body.
+    3. A new publish with a changed file moves the ETag; the old tag → 200.
     """
     owner = make_person(client, superuser_token_headers)
     agent_id, env_id = make_agent_with_env(client, owner.headers, "Etag agent")
@@ -463,7 +482,9 @@ def test_etag_header_and_conditional_get(
     assert _details(client, owner.headers, item_uuid).headers["etag"] == etag
 
     # ── Phase 2: conditional requests ───────────────────────────────
-    nm = _details(client, owner.headers, item_uuid, if_none_match=etag, expected_status=304)
+    nm = _details(
+        client, owner.headers, item_uuid, if_none_match=etag, expected_status=304
+    )
     assert nm.content == b""
     assert nm.headers["etag"] == etag
     assert nm.headers["cache-control"] == "private, no-cache"
@@ -485,6 +506,10 @@ def test_etag_header_and_conditional_get(
     assert moved.json()["etag"] != etag
     # The pinned old version keeps its tag.
     _details(
-        client, owner.headers, item_uuid, revision_number=1, if_none_match=etag,
+        client,
+        owner.headers,
+        item_uuid,
+        revision_number=1,
+        if_none_match=etag,
         expected_status=304,
     )
