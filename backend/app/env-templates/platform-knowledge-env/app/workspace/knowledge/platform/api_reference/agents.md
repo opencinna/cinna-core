@@ -169,6 +169,16 @@ Auto-generated from OpenAPI spec. Tag: `agents`
 
 ---
 
+## GET `/api/v1/agents/{id}/details`
+**Get Agent Details**
+
+**Path parameters:**
+- `id`: uuid
+
+**Response:** `AgentDetailsPublic`
+
+---
+
 ## POST `/api/v1/agents/create-flow`
 **Create Agent With Flow**
 

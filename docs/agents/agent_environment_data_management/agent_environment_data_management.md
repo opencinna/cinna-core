@@ -47,6 +47,7 @@ Bundle-owned data is everything under `app/workspace/` **except** the per-user/r
 | `entrypoint_prompt` | agent_config + environment | Dynamic | Snapshotted into bundle revision at publish |
 | `scripts/` folder | environment | On-Demand (install/update) | Replaced from bundle snapshot on install or apply-update |
 | `docs/` folder | environment | On-Demand (install/update) | Replaced from bundle snapshot |
+| `docs/AGENT_DETAILS.html` / `docs/AGENT_DETAILS.md` | environment | On-Demand (install/update) | Optional reader-facing Details page; bundle-owned (part of `docs/`), pulled into the env row cache for live reads. See [Agent Details](../../application/catalog/agent_details.md) | <!-- nocheck -->
 | `knowledge/` folder | environment | On-Demand (install/update) | Replaced from bundle snapshot |
 | `files/` folder | environment | On-Demand (install/update) | Replaced from bundle snapshot (static assets shipped with bundle; `uploads/` is separate) |
 | `webapp/` folder | environment | On-Demand (install/update) | Web app static files, data endpoints, actions registry; snapshotted in bundle revision |

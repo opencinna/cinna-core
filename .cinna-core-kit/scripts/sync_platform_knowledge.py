@@ -6,16 +6,18 @@ This snapshot is the only copy of the platform docs + API reference present
 inside the backend container at runtime; the account-CLI context-package
 endpoint serves it to local orchestrator agents.
 
-Four data sources:
+Five data sources:
   1. docs/application/ and docs/agents/ — business-logic docs (excluding *_tech* files)
   2. frontend/openapi.json — auto-generated REST API reference grouped by tag
   3. docs/local_agent_kit/ — the Local Agent Kit served by the public /agent-start surface
   4. docs/local_agent_kit/guides/13-design-patterns.md — also copied into the cloud
      building prompts as app_core_base/core/prompts/AGENT_DESIGN_PATTERNS.md
+  5. docs/local_agent_kit/guides/16-agent-details.md — likewise copied as
+     app_core_base/core/prompts/AGENT_DETAILS_GUIDE.md
 
 Each source owns exactly one target and only that target is replaced:
 knowledge/platform/ for (1)+(2), knowledge/local-kit/ for (3), the single
-AGENT_DESIGN_PATTERNS.md file for (4). knowledge/guides/ is hand-authored in
+AGENT_DESIGN_PATTERNS.md file for (4), the single AGENT_DETAILS_GUIDE.md file for (5). knowledge/guides/ is hand-authored in
 place and is never touched by this script.
 
 Usage:
@@ -278,6 +280,36 @@ def sync_design_patterns_prompt() -> int:
 
 
 # ---------------------------------------------------------------------------
+# Agent Details guide → cloud building prompts
+# ---------------------------------------------------------------------------
+
+# Kit guide 16 (the optional docs/AGENT_DETAILS.* page) is copied the same way as
+# guide 13; BUILDING_AGENT.md points at /app/core/prompts/AGENT_DETAILS_GUIDE.md.
+DETAILS_GUIDE_SOURCE = KIT_SOURCE / "guides" / "16-agent-details.md"
+DETAILS_GUIDE_TARGET = DESIGN_PATTERNS_TARGET.parent / "AGENT_DETAILS_GUIDE.md"
+DETAILS_GUIDE_HEADER = (
+    "<!-- Generated from docs/local_agent_kit/guides/16-agent-details.md by "
+    "`make sync-platform-knowledge`. Do not edit this copy: edit the kit guide "
+    "and re-run the sync. -->\n\n"
+)
+
+
+def sync_details_guide_prompt() -> int:
+    """Copy kit guide 16 into the cloud building prompts. Returns the file count."""
+    if not DETAILS_GUIDE_SOURCE.is_file():
+        raise SystemExit(f"ERROR: agent-details guide not found at {DETAILS_GUIDE_SOURCE}")
+    body = DETAILS_GUIDE_SOURCE.read_text(encoding="utf-8")
+    if "{{" in body:
+        raise SystemExit(
+            "ERROR: guides/16-agent-details.md carries a {{placeholder}}; the cloud "
+            "prompt copy is never rendered, so it would reach agents verbatim"
+        )
+    DETAILS_GUIDE_TARGET.write_text(DETAILS_GUIDE_HEADER + body, encoding="utf-8")
+    print(f"  Wrote {DETAILS_GUIDE_TARGET.relative_to(PROJECT_ROOT)}")
+    return 1
+
+
+# ---------------------------------------------------------------------------
 # Main
 # ---------------------------------------------------------------------------
 
@@ -294,23 +326,27 @@ def main() -> None:
         shutil.rmtree(TARGET)
     TARGET.mkdir(parents=True)
 
-    print("[1/4] Copying feature documentation (excluding _tech files)...")
+    print("[1/5] Copying feature documentation (excluding _tech files)...")
     doc_count = sync_docs()
 
     print()
-    print("[2/4] Generating API reference from OpenAPI spec...")
+    print("[2/5] Generating API reference from OpenAPI spec...")
     api_count = sync_api_reference()
 
     print()
-    print("[3/4] Syncing local agent kit...")
+    print("[3/5] Syncing local agent kit...")
     kit_count = sync_local_agent_kit()
 
     print()
-    print("[4/4] Copying the design-patterns guide into the cloud building prompts...")
+    print("[4/5] Copying the design-patterns guide into the cloud building prompts...")
     design_count = sync_design_patterns_prompt()
 
     print()
-    print(f"Sync complete. Total files: {doc_count + api_count + kit_count + design_count}")
+    print("[5/5] Copying the agent-details guide into the cloud building prompts...")
+    details_count = sync_details_guide_prompt()
+
+    print()
+    print(f"Sync complete. Total files: {doc_count + api_count + kit_count + design_count + details_count}")
 
 
 if __name__ == "__main__":

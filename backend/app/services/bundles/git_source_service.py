@@ -156,7 +156,7 @@ _SDK_FIELDS: tuple[tuple[str, str], ...] = (
 # never disagree with what a commit would actually write.
 #
 # ``required_credential_specs`` is deliberately NOT here — do not re-add it.
-# Its live collector (``PublishService._collect_credential_specs``) reads the
+# Its live collector (``PublishService.collect_credential_specs``) reads the
 # install-local ``Credential`` rows, and on any install that did not author the
 # baseline (a ``checkout``, or a ``pull`` from a repo another install pushed)
 # those rows are placeholders: ``name="<spec> (placeholder)"``,
@@ -1990,7 +1990,7 @@ class GitSourceService:
             # Best-effort parallel bundle revision — the git push already
             # succeeded, so a publish hiccup must not fail the push.
             try:
-                await PublishService.publish(
+                published = await PublishService.publish(
                     session=session,
                     install=install,
                     publisher_user_id=owner.id,
@@ -1998,10 +1998,28 @@ class GitSourceService:
                     version=version,
                 )
             except Exception as exc:  # noqa: BLE001 — publish is the secondary action
+                published = None
                 logger.warning(
                     "git push: also_publish_bundle failed for agent %s: %s",
                     agent_id, exc,
                 )
+            if published is not None:
+                # No response carries publish notices on this path: log the
+                # custom Details file problems instead (best-effort).
+                try:
+                    from starlette.concurrency import run_in_threadpool
+
+                    from app.services.agents.agent_details.service import AgentDetailsService
+
+                    notices = await run_in_threadpool(
+                        AgentDetailsService.publish_notices, published
+                    )
+                    for notice in notices:
+                        logger.warning("git push: agent %s details: %s", agent_id, notice)
+                except Exception as exc:  # noqa: BLE001 — notices are informational
+                    logger.warning(
+                        "git push: details notices failed for agent %s: %s", agent_id, exc
+                    )
 
         logger.info("git push: agent %s pushed %s to %s", agent_id, new_sha, source.ref)
         return source
@@ -2322,7 +2340,7 @@ class GitSourceService:
         return RevisionFormat.build_manifest(
             install=install,
             env=env,
-            cred_specs=PublishService._collect_credential_specs(session, install),
+            cred_specs=PublishService.collect_credential_specs(session, install),
             schedule_specs=PublishService._collect_schedule_specs(session, install),
             plugin_specs=PublishService._collect_plugin_specs(session, install),
             skills_summary=PublishService._collect_skills_summary(env_workspace_root),

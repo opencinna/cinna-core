@@ -4,6 +4,8 @@ import { ArrowLeft } from "lucide-react"
 import { useEffect, useState } from "react"
 
 import { CatalogService } from "@/client"
+import { AgentDetailsCard } from "@/components/AgentDetails/AgentDetailsCard"
+import { useCatalogItemDetails } from "@/components/AgentDetails/useAgentDetails"
 import { DesktopAgentCard } from "@/components/Catalog/DesktopAgent/DesktopAgentCard"
 import { ReleaseNotesCard } from "@/components/Catalog/DesktopAgent/ReleaseNotesCard"
 import { QueryErrorAlert } from "@/components/Common/QueryErrorAlert"
@@ -44,6 +46,12 @@ function CatalogItemRoute() {
     queryKey: catalogItemQueryKey(uuid),
     queryFn: () => CatalogService.getCatalogItem({ itemUuid: uuid }),
   })
+
+  // Follows the version picked in the Versions Sheet (`undefined` = latest).
+  const details = useCatalogItemDetails(
+    item && catalogKindOf(item) === "desktop" ? uuid : undefined,
+    pinnedRevision ?? undefined,
+  )
 
   useEffect(() => {
     if (!item) return
@@ -141,7 +149,16 @@ function CatalogItemRoute() {
                 shownRevision={shownRevision}
                 onSelectRevision={setPinnedRevision}
               />
-              <ReleaseNotesCard revision={shownRevision} />
+              <div className="min-w-0 space-y-6">
+                <AgentDetailsCard
+                  details={details.data}
+                  isLoading={details.isLoading}
+                  error={details.error}
+                  onRetry={() => details.refetch()}
+                  subjectName={item.display_name || item.name}
+                />
+                <ReleaseNotesCard revision={shownRevision} />
+              </div>
             </>
           )}
         </div>

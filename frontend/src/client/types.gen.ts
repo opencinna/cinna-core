@@ -1707,6 +1707,34 @@ export type status = 'in_progress' | 'blocked' | 'done' | 'failed';
 export type audience = 'requester' | 'user';
 
 /**
+ * The platform summary, always present (the "Platform summary" switch).
+ */
+export type AgentDetailsGenerated = {
+    format: "markdown";
+    content: string;
+};
+
+/**
+ * What a client shows. With ``source="generated"``, ``content`` equals
+ * ``generated.content``. ``revision_number`` is null for live data (own agent,
+ * publisher install) and the version's number otherwise. ``etag`` is also
+ * sent as the ``ETag`` header; ``If-None-Match`` with it answers 304.
+ */
+export type AgentDetailsPublic = {
+    source: 'custom' | 'generated';
+    format: 'html' | 'markdown';
+    content: string;
+    generated: AgentDetailsGenerated;
+    warnings: Array<('both_present' | 'too_large' | 'invalid_encoding')>;
+    revision_number: (number | null);
+    etag: string;
+};
+
+export type source = 'custom' | 'generated';
+
+export type format = 'html' | 'markdown';
+
+/**
  * Public response model for AgentEnvActionLog.
  */
 export type AgentEnvActionLogPublic = {
@@ -3962,7 +3990,7 @@ export type CatalogItemSkill = {
     package_uuid?: (string | null);
 };
 
-export type source = 'authored' | 'catalog';
+export type source2 = 'authored' | 'catalog';
 
 export type CatalogItemsPublic = {
     data: Array<CatalogItem>;
@@ -5346,7 +5374,7 @@ export type DirectoryRef = {
     id: string;
 };
 
-export type source2 = 'core-catalog' | 'core-marketplace' | 'core-mcp-directory';
+export type source3 = 'core-catalog' | 'core-marketplace' | 'core-mcp-directory';
 
 export type DirectoryRequires = {
     credentials?: Array<SkillCredentialRequirementPublic>;
@@ -11535,6 +11563,13 @@ export type AgentsDeleteAgentData = {
 
 export type AgentsDeleteAgentResponse = (Message);
 
+export type AgentsGetAgentDetailsData = {
+    id: string;
+    ifNoneMatch?: (string | null);
+};
+
+export type AgentsGetAgentDetailsResponse = (AgentDetailsPublic);
+
 export type AgentsCreateAgentWithFlowData = {
     requestBody: AgentCreateFlowRequest;
 };
@@ -12434,6 +12469,14 @@ export type CatalogDeleteCatalogItemData = {
 };
 
 export type CatalogDeleteCatalogItemResponse = (void);
+
+export type CatalogGetCatalogItemDetailsData = {
+    ifNoneMatch?: (string | null);
+    itemUuid: string;
+    revisionNumber?: (number | null);
+};
+
+export type CatalogGetCatalogItemDetailsResponse = (AgentDetailsPublic);
 
 export type CatalogListCatalogItemGrantsData = {
     itemUuid: string;

@@ -331,6 +331,11 @@ from .agents.agent_skills import (
     SkillContentPublic,
     SkillFilesPublic,
 )
+from .agents.agent_details import (
+    DetailsWarning,
+    AgentDetailsGenerated,
+    AgentDetailsPublic,
+)
 from .agents.addons import (
     AddonSkillPublic,
     AddonPublic,
@@ -1313,6 +1318,10 @@ __all__ = [
     "AgentSkillsPublic",
     "SkillContentPublic",
     "SkillFilesPublic",
+    # Agent details page
+    "DetailsWarning",
+    "AgentDetailsGenerated",
+    "AgentDetailsPublic",
     # Agent addons projection
     "AddonSkillPublic",
     "AddonPublic",

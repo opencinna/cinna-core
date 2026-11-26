@@ -286,7 +286,7 @@ class PublishService:
             # Validate first so a misconfigured publisher-provided credential
             # surfaces a clean error before we touch the snapshot tree.
             PublishService._validate_publisher_provides(session, install)
-            cred_specs = PublishService._collect_credential_specs(session, install)
+            cred_specs = PublishService.collect_credential_specs(session, install)
 
             # Snapshot the publisher install's schedules. Feeds both the
             # manifest (so a schedule-only change yields a new content_hash
@@ -797,7 +797,7 @@ class PublishService:
         return getattr(publisher_install, "owner_id", None)
 
     @staticmethod
-    def _collect_credential_specs(session: Session, install: Agent) -> list[dict]:
+    def collect_credential_specs(session: Session, install: Agent) -> list[dict]:
         """Snapshot the install's credential set as ``required_credential_specs``.
 
         Emits the evolved per-spec shape with ``provided_by``,

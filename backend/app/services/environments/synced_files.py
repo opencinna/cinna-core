@@ -49,6 +49,9 @@ SYNCED_FILES: tuple[SyncedFile, ...] = (
     # Pull-only env-authoritative caches.
     SyncedFile("cli_commands", "docs/CLI_COMMANDS.yaml", "pull_only"),
     SyncedFile("status", "app-data/storage/STATUS.md", "pull_only"),
+    # The custom Details page; both paths feed one cache (HTML wins).
+    SyncedFile("agent_details_html", "docs/AGENT_DETAILS.html", "pull_only"),
+    SyncedFile("agent_details_md", "docs/AGENT_DETAILS.md", "pull_only"),
     # Directory entry — see the trailing slash note on ``rel_path``.
     SyncedFile("skills", "skills/", "pull_only"),
 )

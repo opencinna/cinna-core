@@ -27,6 +27,7 @@ import {
 import { useEffect, useState } from "react"
 
 import { type AgentPublic, BundlesService, InstallsService } from "@/client"
+import { AgentDetailsPreviewCard } from "@/components/AgentDetails/AgentDetailsPreviewCard"
 import { AllRevisionsSheet } from "@/components/Agents/AllRevisionsSheet"
 import { BundlePermissionsCard } from "@/components/Agents/BundlePermissionsCard"
 import { BundleRevisionRow } from "@/components/Agents/BundleRevisionRow"
@@ -530,6 +531,13 @@ export function AgentBundleTab({ agent }: AgentBundleTabProps) {
           )}
         </div>
       )}
+
+      {/* The owner's view of the install page's Details card, live from the
+          workspace and shown before the first publish too. Half width: the
+          right cell stays empty (nothing in a card grid spans two columns). */}
+      <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
+        <AgentDetailsPreviewCard agentId={agent.id} agentName={agent.name} />
+      </div>
 
       {isPublished && agent.bundle_uuid && (
         <AllRevisionsSheet

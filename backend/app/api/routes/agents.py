@@ -4,7 +4,7 @@ import logging
 from datetime import UTC, datetime
 from typing import Any
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, Header, HTTPException, Response
 from fastapi.responses import StreamingResponse
 from app.api.deps import CurrentUser, SessionDep, require_developer
 
@@ -54,6 +54,14 @@ from app.models import (
 )
 from app.services.environments.environment_service import EnvironmentService
 from app.services.agents.agent_service import AgentService
+from app.models.agents.agent_details import AgentDetailsPublic
+from app.services.agents.agent_details.service import (
+    AGENT_NOT_FOUND_DETAIL,
+    AgentDetailsNotFoundError,
+    AgentDetailsService,
+    cache_headers,
+    etag_matches,
+)
 from app.services.credentials.credentials_service import CredentialsService
 from app.services.agents.agent_scheduler_service import AgentSchedulerService, ScheduleError
 from app.services.agents.agent_handover_service import AgentHandoverService, HandoverError
@@ -140,6 +148,39 @@ def read_agent(session: SessionDep, current_user: CurrentUser, id: uuid.UUID) ->
 
     # Return with clone info resolved
     return _agent_to_public(session, agent)
+
+
+@router.get(
+    "/{id}/details",
+    response_model=AgentDetailsPublic,
+    responses={304: {"description": "Not modified (`If-None-Match` matched the ETag)"}},
+)
+def get_agent_details(
+    session: SessionDep,
+    current_user: CurrentUser,
+    response: Response,
+    id: uuid.UUID,
+    if_none_match: str | None = Header(default=None),
+) -> AgentDetailsPublic | Response:
+    """
+    The agent's Details page: its own ``docs/AGENT_DETAILS.html`` / ``.md``
+    when usable, else the generated summary (always in ``generated``).
+
+    Live data for an own agent or publisher install (``revision_number`` null,
+    custom file from the env cache, the last copy while the env is off); an
+    installed bundle reads its custom file from the installed revision. Never
+    starts an environment. 404 unless the caller owns the agent (or is an
+    active superuser). Send the ETag back as ``If-None-Match`` to get a 304.
+    """
+    try:
+        details = AgentDetailsService.for_agent(session, current_user, id)
+    except AgentDetailsNotFoundError:
+        raise HTTPException(status_code=404, detail=AGENT_NOT_FOUND_DETAIL)
+    headers = cache_headers(details.etag)
+    if etag_matches(if_none_match, details.etag):
+        return Response(status_code=304, headers=headers)
+    response.headers.update(headers)
+    return details
 
 
 @router.post(

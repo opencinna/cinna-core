@@ -115,7 +115,7 @@ class CatalogItemService:
     def get(session: Session, user: User, item_uuid: uuid.UUID) -> CatalogItemDetail:
         """One item with its versions (newest first). 404 unless the caller
         has at least ``use``; a superuser sees any item as ``maintain``."""
-        spec, item, access = CatalogItemService._visible_item(session, user, item_uuid)
+        spec, item, access = CatalogItemService.visible_item(session, user, item_uuid)
         if spec is BUNDLE:
             base = CatalogItemService._project_bundles(session, user, [(item, access)])[0]
             revisions = CatalogItemService._bundle_revisions(session, item)
@@ -127,7 +127,7 @@ class CatalogItemService:
     @staticmethod
     def get_item(session: Session, user: User, item_uuid: uuid.UUID) -> CatalogItem:
         """One item without its versions."""
-        spec, item, access = CatalogItemService._visible_item(session, user, item_uuid)
+        spec, item, access = CatalogItemService.visible_item(session, user, item_uuid)
         return CatalogItemService.project(session, user, spec, item, access)
 
     @staticmethod
@@ -215,9 +215,12 @@ class CatalogItemService:
     # ── Access ─────────────────────────────────────────────────────
 
     @staticmethod
-    def _visible_item(
+    def visible_item(
         session: Session, user: User, item_uuid: uuid.UUID
     ) -> tuple[CatalogKindSpec, Any, str]:
+        """The item and the caller's access, or ``CatalogNotFoundError`` with
+        the shared 404 body when they have no ``use`` (superusers see all).
+        Every read of one item goes through here, so 404 parity holds."""
         spec, item = CatalogAccessService.resolve_item(session, item_uuid)
         access = CatalogAccessService.effective_access(session, spec, item, user)
         if access is None and user.is_superuser and user.is_active:

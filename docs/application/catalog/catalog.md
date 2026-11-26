@@ -143,6 +143,7 @@ row. It replaces the former admin team library page.
 
 - [Agent Bundles](../../agents/agent_bundles/agent_bundles.md), [Agent Skills](../../agents/agent_skills/agent_skills.md), [Desktop Agents](desktop_agents.md): the three kinds and their publish paths.
 - [Local Agent Kit](../local_agent_kit/local_agent_kit.md): the desktop-side contract that reports local installs and pins catalog skills.
+- [Agent Details](agent_details.md): each agent version has a Details document (the publisher's page or a platform summary), shown on the install and catalog pages.
 - [Event Bus](../realtime_events/event_bus_system.md): `catalog.updated`, `catalog.granted`.
 - [User Roles](../user_roles/user_roles.md): role principals in grants.
 - [Addons Directory](../addons_directory/addons_directory.md): catalog skills the caller may see are listed there for Cinna Desktop; publish, delist and grant changes refresh it.

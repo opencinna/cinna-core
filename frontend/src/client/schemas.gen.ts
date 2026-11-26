@@ -8788,6 +8788,76 @@ export const AgentDelegationReportSchema = {
     title: 'AgentDelegationReport'
 } as const;
 
+export const AgentDetailsGeneratedSchema = {
+    properties: {
+        format: {
+            type: 'string',
+            const: 'markdown',
+            title: 'Format'
+        },
+        content: {
+            type: 'string',
+            title: 'Content'
+        }
+    },
+    type: 'object',
+    required: ['format', 'content'],
+    title: 'AgentDetailsGenerated',
+    description: 'The platform summary, always present (the "Platform summary" switch).'
+} as const;
+
+export const AgentDetailsPublicSchema = {
+    properties: {
+        source: {
+            type: 'string',
+            enum: ['custom', 'generated'],
+            title: 'Source'
+        },
+        format: {
+            type: 'string',
+            enum: ['html', 'markdown'],
+            title: 'Format'
+        },
+        content: {
+            type: 'string',
+            title: 'Content'
+        },
+        generated: {
+            '$ref': '#/components/schemas/AgentDetailsGenerated'
+        },
+        warnings: {
+            items: {
+                type: 'string',
+                enum: ['both_present', 'too_large', 'invalid_encoding']
+            },
+            type: 'array',
+            title: 'Warnings'
+        },
+        revision_number: {
+            anyOf: [
+                {
+                    type: 'integer'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Revision Number'
+        },
+        etag: {
+            type: 'string',
+            title: 'Etag'
+        }
+    },
+    type: 'object',
+    required: ['source', 'format', 'content', 'generated', 'warnings', 'revision_number', 'etag'],
+    title: 'AgentDetailsPublic',
+    description: `What a client shows. With \`\`source="generated"\`\`, \`\`content\`\` equals
+\`\`generated.content\`\`. \`\`revision_number\`\` is null for live data (own agent,
+publisher install) and the version's number otherwise. \`\`etag\`\` is also
+sent as the \`\`ETag\`\` header; \`\`If-None-Match\`\` with it answers 304.`
+} as const;
+
 export const AgentEnvActionLogPublicSchema = {
     properties: {
         id: {

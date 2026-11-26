@@ -216,6 +216,7 @@ tests/
                            #   install/upgrade, manifest capture, three documented DB seams
                            #   (force_marketplace_type, force_plugin_type, orphan_plugin_link)
     addons.py              # agent addons projection: get/refresh, row lookups
+    agent_details.py       # GET /agents/{id}/details wrapper; resets the Details cache's process-global 30 s rate limiter
     message.py             # get_messages_by_role(), list_messages()
     knowledge_source.py    # create/get/list/update/delete/enable/disable_knowledge_source()
 ```

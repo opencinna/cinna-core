@@ -10,15 +10,17 @@
  * mutation is in flight, mirroring the previous wizard's confirm step.
  */
 import { useMutation } from "@tanstack/react-query"
+import { Plug } from "lucide-react"
 import { useState } from "react"
 
 import {
-  CatalogService,
   type AICredentialSelections,
   type CatalogInstallContext,
+  CatalogService,
   type InstallContextSpec,
   type InstallCredentialSelection,
 } from "@/client"
+import { Button } from "@/components/ui/button"
 import {
   Card,
   CardContent,
@@ -26,7 +28,6 @@ import {
   CardHeader,
   CardTitle,
 } from "@/components/ui/card"
-import { Button } from "@/components/ui/button"
 import useCustomToast from "@/hooks/useCustomToast"
 
 import { InstallAICredentialSection } from "./InstallAICredentialSection"
@@ -82,10 +83,7 @@ export function InstallSetupForm({ context }: InstallSetupFormProps) {
     use_publisher_ai: ai_provided_by_publisher,
   })
 
-  const updateChoice = (
-    specName: string,
-    next: ServiceCredentialChoice,
-  ) => {
+  const updateChoice = (specName: string, next: ServiceCredentialChoice) => {
     setServiceChoices((prev) => ({ ...prev, [specName]: next }))
   }
 
@@ -128,10 +126,7 @@ export function InstallSetupForm({ context }: InstallSetupFormProps) {
         payload[spec.name] = { mode: "publisher_provides" }
         continue
       }
-      if (
-        choice.mode === "use_suggested" &&
-        spec.suggested_credential_id
-      ) {
+      if (choice.mode === "use_suggested" && spec.suggested_credential_id) {
         payload[spec.name] = {
           mode: "use_existing",
           credential_id: spec.suggested_credential_id,
@@ -154,8 +149,11 @@ export function InstallSetupForm({ context }: InstallSetupFormProps) {
   return (
     <div className="space-y-4">
       <Card>
-        <CardHeader>
-          <CardTitle className="text-base">Service credentials</CardTitle>
+        <CardHeader className="pb-3">
+          <CardTitle className="flex items-center gap-2 min-w-0">
+            <Plug className="h-5 w-5 shrink-0" />
+            Service credentials
+          </CardTitle>
           <CardDescription>
             {service_specs.length === 0
               ? "This bundle does not require any service credentials."
@@ -169,9 +167,7 @@ export function InstallSetupForm({ context }: InstallSetupFormProps) {
               <InstallServiceCredentialItem
                 key={spec.name}
                 spec={spec}
-                choice={
-                  serviceChoices[spec.name] ?? initialChoiceForSpec(spec)
-                }
+                choice={serviceChoices[spec.name] ?? initialChoiceForSpec(spec)}
                 onChange={(next) => updateChoice(spec.name, next)}
               />
             ))}

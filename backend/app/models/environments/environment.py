@@ -108,6 +108,16 @@ class AgentEnvironment(SQLModel, table=True):
     cli_commands_parsed: list | None = Field(default=None, sa_column=Column(JSON, nullable=True))
     cli_commands_fetched_at: datetime | None = Field(default=None, sa_column=Column(DateTime(timezone=True), nullable=True))
     cli_commands_error: str | None = Field(default=None, sa_column=Column(sa.String(256), nullable=True))
+    # Agent Details cache (docs/AGENT_DETAILS.html / .md in workspace). Stores
+    # the RESOLVED winner of the two files (format + raw text) plus the C1
+    # warning codes; the C4 HTML normalisation runs at serve time, so a rule
+    # change needs no refetch. Both NULL = no usable custom file known.
+    # Refreshed by ``AgentDetailsCacheService``; read without starting the env.
+    agent_details_format: str | None = Field(default=None, sa_column=Column(sa.String(16), nullable=True))
+    agent_details_content: str | None = Field(default=None, sa_column=Column(Text, nullable=True))
+    agent_details_warnings: list | None = Field(default=None, sa_column=Column(JSON, nullable=True))
+    agent_details_fetched_at: datetime | None = Field(default=None, sa_column=Column(DateTime(timezone=True), nullable=True))
+    agent_details_error: str | None = Field(default=None, sa_column=Column(sa.String(256), nullable=True))
     # Agent skills index cache (from workspace ``skills/`` + plugin skills, as
     # reported by env-core ``GET /config/skills``). Mirrors the CLI-commands
     # cache above: env-authoritative, pull-only, refreshed by

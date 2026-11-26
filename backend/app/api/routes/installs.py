@@ -9,6 +9,7 @@ import uuid
 
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Response, status
 from pydantic import BaseModel
+from starlette.concurrency import run_in_threadpool
 from sqlmodel import select
 
 from app.api.deps import CurrentUser, SessionDep, require_developer
@@ -131,6 +132,13 @@ async def publish_agent(
         if bundle is not None
         else []
     )
+    # Problems with the custom Details file the snapshot carries
+    # (docs/AGENT_DETAILS.*): non-blocking, told to the publisher only.
+    from app.services.agents.agent_details.service import AgentDetailsService
+
+    # Sync file reads on the new snapshot: off the event loop.
+    details_notices = await run_in_threadpool(AgentDetailsService.publish_notices, revision)
+    notices = [*notices, *details_notices]
     return _revision_to_public(revision, install_count, publish_notices=notices)
 
 

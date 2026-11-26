@@ -153,6 +153,7 @@ rules above are what keeps keys and credentials out.
   a remote like any other; the shared tree format is tree v3 (the kit folder as-is).
 - [Local Agent Kit](../local_agent_kit/local_agent_kit.md): contract `shared_remote`, the policy data
   (`never_travels`, `secret_files`) and the manifest schema the hook validates against.
+- [Agent Details](agent_details.md): Details at a version reads the shared repo at that version's commit.
 - [Event Bus](../realtime_events/event_bus_system.md): `catalog.updated`, `catalog.granted`.
 - [User Roles](../user_roles/user_roles.md): role principals use `User.role` values.
 - [Plugin Marketplaces](../plugin_marketplaces/plugin_marketplaces.md): mirrors of marketplaces are planned.

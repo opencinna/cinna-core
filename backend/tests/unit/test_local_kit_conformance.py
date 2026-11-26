@@ -165,7 +165,7 @@ def _load(rel: str):
 def test_contract_version_is_coherent_across_the_four_carriers() -> None:
     # LocalAgentKitService 503s the contract when these disagree.
     file_version = (KIT_DIR / "CONTRACT_VERSION").read_text(encoding="utf-8").strip()
-    assert file_version == "1.27.1"
+    assert file_version == "1.28.0"
     assert _load("kit.json")["contract_version"] == file_version
     assert _load("layout.json")["contract_version"] == file_version
     changelog = (KIT_DIR / "CHANGELOG.md").read_text(encoding="utf-8")
@@ -391,3 +391,25 @@ def test_guide_04_declares_a_bearer_slot_with_one_field() -> None:
     entry = changelog.split("## 1.23.0 — ", 1)[1].split("\n## ", 1)[0]
     assert "api_token_headers" in entry
     assert "HELPER_VERSION" in entry
+
+
+def test_layout_declares_the_agent_details_files_and_guide_16_is_shipped() -> None:
+    layout = _load("layout.json")
+    assert layout["agent"]["details_files"] == [
+        "docs/AGENT_DETAILS.html",
+        "docs/AGENT_DETAILS.md",
+    ]
+    docs_role = next(r for r in layout["agent"]["roles"] if r["path"] == "docs")
+    assert "AGENT_DETAILS" in docs_role["description"]
+    guide = (KIT_DIR / "guides" / "16-agent-details.md").read_text(encoding="utf-8")
+    # copied raw into the cloud prompts, where no placeholder is rendered
+    assert "{{" not in guide
+    templates = Path(__file__).resolve().parents[2] / "app" / "env-templates"
+    platform_copy = (
+        templates
+        / "platform-knowledge-env/app/workspace/knowledge/local-kit/guides/16-agent-details.md"
+    )
+    prompt_copy = templates / "app_core_base/core/prompts/AGENT_DETAILS_GUIDE.md"
+    for copy in (platform_copy, prompt_copy):
+        if copy.exists():  # absent when the tests run outside the repo tree
+            assert guide in copy.read_text(encoding="utf-8")

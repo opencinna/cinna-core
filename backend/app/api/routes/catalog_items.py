@@ -15,9 +15,10 @@ Registered before ``catalog.router`` so ``/catalog/items/...`` is not read as
 import uuid
 from typing import Any, Literal
 
-from fastapi import APIRouter, BackgroundTasks, HTTPException, Query, Response, status
+from fastapi import APIRouter, BackgroundTasks, Header, HTTPException, Query, Response, status
 
 from app.api.deps import CurrentUser, SessionDep
+from app.models.agents.agent_details import AgentDetailsPublic
 from app.models.catalog.catalog_access import CatalogGrant, CatalogGrantIn
 from app.models.catalog.catalog_local_install import LocalInstallIn
 from app.models.catalog.catalog_item import (
@@ -26,6 +27,11 @@ from app.models.catalog.catalog_item import (
     CatalogItemsPublic,
     CatalogItemUpdate,
     DesktopAgentCreate,
+)
+from app.services.agents.agent_details.service import (
+    AgentDetailsService,
+    cache_headers,
+    etag_matches,
 )
 from app.services.catalog.catalog_access_service import BUNDLE, CatalogAccessService
 from app.services.catalog.catalog_events import CatalogEvents
@@ -90,6 +96,38 @@ def get_catalog_item(
         return CatalogItemService.get(session, current_user, item_uuid)
     except CatalogError as exc:
         raise _http_error(exc)
+
+
+@router.get(
+    "/items/{item_uuid}/details",
+    response_model=AgentDetailsPublic,
+    responses={304: {"description": "Not modified (`If-None-Match` matched the ETag)"}},
+)
+def get_catalog_item_details(
+    item_uuid: uuid.UUID,
+    session: SessionDep,
+    current_user: CurrentUser,
+    response: Response,
+    revision_number: int | None = Query(default=None, ge=1),
+    if_none_match: str | None = Header(default=None),
+) -> AgentDetailsPublic | Response:
+    """The Details page of one agent version (default: the latest): the
+    publisher's ``docs/AGENT_DETAILS.html`` / ``.md`` when usable, else the
+    generated summary (always in ``generated``). Cloud and desktop agents.
+    404 with the ``GET /catalog/items/{item_uuid}`` body when the caller
+    cannot use the item, for a skill, and for an unknown ``revision_number``.
+    Send the ETag back as ``If-None-Match`` to get a 304."""
+    try:
+        details = AgentDetailsService.for_catalog_item(
+            session, current_user, item_uuid, revision_number
+        )
+    except CatalogError as exc:
+        raise _http_error(exc)
+    headers = cache_headers(details.etag)
+    if etag_matches(if_none_match, details.etag):
+        return Response(status_code=304, headers=headers)
+    response.headers.update(headers)
+    return details
 
 
 @router.patch("/items/{item_uuid}", response_model=CatalogItem)

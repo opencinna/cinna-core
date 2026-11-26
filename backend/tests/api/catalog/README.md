@@ -145,6 +145,18 @@ User Groups (P2) — group principal on grants:
   `use` + group `edit` = `edit`, revoking one keeps the other; `catalog.granted`
   reaches members. Groups are built with `tests/utils/user_group.py`.
 
+Agent Details (`docs/plans/agent_details_plan.md` §8):
+- `catalog_item_details_test.py` — `GET /catalog/items/{uuid}/details` for a
+  cloud bundle: generated sections in C4 order with no prompt / schedule prompt
+  / credential secret text; custom md/html from the publish snapshot (CSP
+  normalisation); precedence and limits with the matching `publish_notices`
+  sentences; `revision_number` pin; byte-identical 404s (no access, unknown
+  uuid, unknown revision, skill); ETag / 304. Custom files are written into the
+  publisher's host workspace (`tests/utils/skill_catalog.workspace_root`).
+- `catalog_desktop_details_test.py` — a desktop version's Details read the
+  full `cinna-agent.json` and `docs/` at its commit, over real git.
+  Live-agent Details: `tests/api/agents/core/agents_details_test.py`.
+
 Unit (no database): `tests/unit/test_push_policy_bound_manifest_id.py` (the
 policy's bound manifest id), `tests/unit/test_desktop_bundle_id.py` (minting).
 

@@ -11,11 +11,11 @@
  * deleted in this phase.
  */
 import { useQuery } from "@tanstack/react-query"
-import { MessageCircle, Wrench } from "lucide-react"
+import { KeyRound, MessageCircle, Wrench } from "lucide-react"
 
 import {
-  AiCredentialsService,
   type AICredentialSelections,
+  AiCredentialsService,
   type InstallContextAIPublisherSummaries,
 } from "@/client"
 import {
@@ -60,8 +60,11 @@ export function InstallAICredentialSection({
     const build = aiPublisherSummaries.building
     return (
       <Card>
-        <CardHeader>
-          <CardTitle className="text-base">AI credentials</CardTitle>
+        <CardHeader className="pb-3">
+          <CardTitle className="flex items-center gap-2 min-w-0">
+            <KeyRound className="h-5 w-5 shrink-0" />
+            AI credentials
+          </CardTitle>
           <CardDescription>
             Provided by the publisher — no action needed and billed to the
             publisher.
@@ -96,8 +99,8 @@ export function InstallAICredentialSection({
           )}
           {!conv && !build && (
             <p className="text-sm text-muted-foreground">
-              Publisher AI credential summary is unavailable; the install
-              will still link the publisher's keys.
+              Publisher AI credential summary is unavailable; the install will
+              still link the publisher's keys.
             </p>
           )}
         </CardContent>
@@ -123,8 +126,11 @@ export function InstallAICredentialSection({
 
   return (
     <Card>
-      <CardHeader>
-        <CardTitle className="text-base">AI credentials</CardTitle>
+      <CardHeader className="pb-3">
+        <CardTitle className="flex items-center gap-2 min-w-0">
+          <KeyRound className="h-5 w-5 shrink-0" />
+          AI credentials
+        </CardTitle>
         <CardDescription>
           Pick an AI credential per mode, or leave on "Use my defaults" to
           inherit your default credentials.
@@ -135,9 +141,9 @@ export function InstallAICredentialSection({
           <p className="text-sm text-muted-foreground">Loading...</p>
         ) : credentials.length === 0 ? (
           <p className="text-sm text-muted-foreground">
-            You don't have any AI credentials yet. Add one in Settings -
-            AI Credentials before installing, or proceed and the install
-            will use placeholders.
+            You don't have any AI credentials yet. Add one in Settings - AI
+            Credentials before installing, or proceed and the install will use
+            placeholders.
           </p>
         ) : (
           <>
@@ -150,10 +156,7 @@ export function InstallAICredentialSection({
                   <p className="text-xs text-muted-foreground mb-1">
                     Conversation
                   </p>
-                  <Select
-                    value={conversation}
-                    onValueChange={handleConvChange}
-                  >
+                  <Select value={conversation} onValueChange={handleConvChange}>
                     <SelectTrigger className="h-8">
                       <SelectValue placeholder="Use my defaults" />
                     </SelectTrigger>
@@ -181,13 +184,8 @@ export function InstallAICredentialSection({
                   <Wrench className="h-3.5 w-3.5 text-orange-500" />
                 </div>
                 <div className="min-w-0 flex-1">
-                  <p className="text-xs text-muted-foreground mb-1">
-                    Building
-                  </p>
-                  <Select
-                    value={building}
-                    onValueChange={handleBuildChange}
-                  >
+                  <p className="text-xs text-muted-foreground mb-1">Building</p>
+                  <Select value={building} onValueChange={handleBuildChange}>
                     <SelectTrigger className="h-8">
                       <SelectValue placeholder="Use my defaults" />
                     </SelectTrigger>

@@ -115,6 +115,7 @@ Rule 4 is what makes `GetTask` safe to poll immediately after a send returns: a 
 - Public card exposes: name, URL, securitySchemes, `supportsAuthenticatedExtendedCard=true`
 - Extended card exposes: full skills, description, extensions, capabilities
 - Both card types include `securitySchemes` with Bearer JWT authentication
+- [Agent Details](../../catalog/agent_details.md) is not the A2A extended card (`agent/getAuthenticatedExtendedCard`): it is a separate readable page per agent, served by `GET .../details`, and does not change either card.
 
 ### a2a_config Structure
 

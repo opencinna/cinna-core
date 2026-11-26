@@ -114,6 +114,9 @@ def cinna_desktop_discovery(session: SessionDep) -> dict:
         "desktop_auth_enabled": settings.DESKTOP_AUTH_ENABLED,
         # Artifacts API version (D13); absent on cores without the feature.
         "artifacts": 1,
+        # Agent Details API version (GET .../details); a client shows the
+        # Details button only when this flag is present.
+        "agent_details": 1,
         # Canonical web origin, taken from FRONTEND_HOST (may differ from the
         # backend origin above). A share link copied from another origin that
         # serves the same SPA (alias domain, misconfigured/default
@@ -347,6 +350,7 @@ async def lifespan(app: FastAPI):
     from app.services.agents.agent_skills_service import AgentSkillsService
     from app.services.agents.agent_status_service import AgentStatusService
     from app.services.agents.cli_commands_service import CLICommandsService
+    from app.services.agents.agent_details.cache import AgentDetailsCacheService
 
     # Bidirectional prompt files: reconcile after a building session completes
     # (STREAM_COMPLETED) and after a watched-file change (WORKSPACE_FILES_CHANGED,
@@ -380,7 +384,13 @@ async def lifespan(app: FastAPI):
         "status": AgentStatusService.handle_post_action_event,
         "cli_commands": CLICommandsService.handle_post_action_event,
         "skills": AgentSkillsService.handle_post_action_event,
+        # Both reserved Details paths feed one cache, so they share a handler.
+        "agent_details_html": AgentDetailsCacheService.handle_post_action_event,
+        "agent_details_md": AgentDetailsCacheService.handle_post_action_event,
     }
+    # Register each distinct handler once per event: two registry entries
+    # sharing a handler must not fetch twice for one event.
+    _registered_handlers: set = set()
     for synced_file in pull_only_files():
         handler = _PULL_ONLY_HANDLERS.get(synced_file.key)
         if handler is None:
@@ -389,6 +399,9 @@ async def lifespan(app: FastAPI):
                 synced_file.key,
             )
             continue
+        if handler in _registered_handlers:
+            continue
+        _registered_handlers.add(handler)
         for _event_type in _POST_ACTION_EVENTS:
             event_service.register_handler(
                 event_type=_event_type,

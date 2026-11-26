@@ -56,6 +56,8 @@ _WATCHED_FILES = [
     "docs/REFINER_PROMPT.md",
     "docs/CLI_COMMANDS.yaml",
     "app-data/storage/STATUS.md",
+    "docs/AGENT_DETAILS.html",
+    "docs/AGENT_DETAILS.md",
     "skills/",
 ]
 # How often to poll for mtime changes (seconds)

@@ -204,6 +204,7 @@ content.
   - **`WORKFLOW_PROMPT.md`** - Describes the workflow's purpose, capabilities, and execution guidelines
   - **`ENTRYPOINT_PROMPT.md`** - Defines how this workflow should be invoked (trigger messages for scheduled/interactive modes)
   - **`REFINER_PROMPT.md`** - Instructions for refining incoming task descriptions (default values, mandatory fields, enhancement guidelines)
+  - **`AGENT_DETAILS.md` / `AGENT_DETAILS.html`** - Optional reader-facing Details page. Write one only when the user asks; read `/app/core/prompts/AGENT_DETAILS_GUIDE.md` first.
   - **IMPORTANT**: Update these files as you develop the workflow to reflect its actual capabilities
 
 - **`/app/workspace/skills/`** - **Agent skills**: reusable, self-contained procedures the model can pull in on demand

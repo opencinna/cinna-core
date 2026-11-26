@@ -127,6 +127,15 @@ class TestSyncedFilesRegistryDriftGuard:
         assert "app-data/storage/STATUS.md" in pull_only
         assert "docs/CLI_COMMANDS.yaml" in pull_only
 
+    def test_agent_details_files_are_pull_only(self):
+        """Both reserved Details paths are pull-only registry entries (Agent
+        Details plan §4); the watched-files drift test above covers env-core."""
+        by_path = {f.rel_path: f for f in SYNCED_FILES}
+        assert by_path["docs/AGENT_DETAILS.html"].sync_class == "pull_only"
+        assert by_path["docs/AGENT_DETAILS.html"].key == "agent_details_html"
+        assert by_path["docs/AGENT_DETAILS.md"].sync_class == "pull_only"
+        assert by_path["docs/AGENT_DETAILS.md"].key == "agent_details_md"
+
     def test_registry_keys_are_unique(self):
         """Every SyncedFile.key must be unique across the registry."""
         keys = [f.key for f in SYNCED_FILES]

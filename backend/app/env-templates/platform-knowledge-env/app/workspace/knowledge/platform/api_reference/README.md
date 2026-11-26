@@ -34,7 +34,7 @@ Routes marked *Not available via `cinna api`* are refused by the account CLI esc
 | Agent Tasks | [agent_tasks.md](./agent_tasks.md) | 20 |
 | Agent Webhooks | [agent_webhooks.md](./agent_webhooks.md) | 9 |
 | Agentic Teams | [agentic_teams.md](./agentic_teams.md) | 18 |
-| Agents | [agents.md](./agents.md) | 42 |
+| Agents | [agents.md](./agents.md) | 43 |
 | Ai Credentials | [ai_credentials.md](./ai_credentials.md) | 15 |
 | App Auth | [app_auth.md](./app_auth.md) | 9 |
 | App Data | [app_data.md](./app_data.md) | 3 |
@@ -42,7 +42,7 @@ Routes marked *Not available via `cinna api`* are refused by the account CLI esc
 | Artifacts | [artifacts.md](./artifacts.md) | 14 |
 | Brand Theme | [brand_theme.md](./brand_theme.md) | 8 |
 | Bundles | [bundles.md](./bundles.md) | 9 |
-| Catalog | [catalog.md](./catalog.md) | 14 |
+| Catalog | [catalog.md](./catalog.md) | 15 |
 | Cli | [cli.md](./cli.md) | 73 |
 | Credentials | [credentials.md](./credentials.md) | 28 |
 | Desktop Auth | [desktop_auth.md](./desktop_auth.md) | 9 |

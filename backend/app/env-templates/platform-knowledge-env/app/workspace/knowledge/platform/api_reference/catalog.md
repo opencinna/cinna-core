@@ -63,6 +63,19 @@ Auto-generated from OpenAPI spec. Tag: `catalog`
 
 ---
 
+## GET `/api/v1/catalog/items/{item_uuid}/details`
+**Get Catalog Item Details**
+
+**Path parameters:**
+- `item_uuid`: uuid
+
+**Query parameters:**
+- `revision_number`: integer | null
+
+**Response:** `AgentDetailsPublic`
+
+---
+
 ## GET `/api/v1/catalog/items/{item_uuid}/grants`
 **List Catalog Item Grants**
 

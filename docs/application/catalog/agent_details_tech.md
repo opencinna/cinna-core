@@ -1,0 +1,108 @@
+# Agent Details: Technical Reference
+
+Business rules: [Agent Details](agent_details.md).
+
+## File Locations
+
+- Models: `backend/app/models/agents/agent_details.py` (`AgentDetailsPublic`, `AgentDetailsGenerated`, `DetailsWarning`); cache columns on `backend/app/models/environments/environment.py` (`AgentEnvironment`)
+- Package `backend/app/services/agents/agent_details/`:
+  - `custom_file.py`: reserved paths, `FileProbe`, `resolve_custom`, `normalise_html`, `serve_content` (pure)
+  - `cadence.py`: `describe_cron` (pure)
+  - `generator.py`: `DetailsFacts`, `render_markdown` (pure)
+  - `service.py`: `AgentDetailsService` (catalog, desktop commit and live paths), `cache_headers`, `etag_matches`
+  - `cache.py`: `AgentDetailsCacheService` (live env cache)
+- Routes: `backend/app/api/routes/catalog_items.py` (`get_catalog_item_details`), `backend/app/api/routes/agents.py` (`get_agent_details`), publish notices in `backend/app/api/routes/installs.py`
+- Registry: `backend/app/services/environments/synced_files.py` (`agent_details_html`, `agent_details_md`, pull-only); handler wiring in `backend/app/main.py`; env-core watch list in `backend/app/env-templates/app_core_base/core/main.py` (`_WATCHED_FILES`)
+- Git blob read: `GitRepoStorage.read_blob_at` in `backend/app/services/library/git_repo_storage.py`
+- Migration: `backend/app/alembic/versions/32f96c9f24b7_add_agent_details_cache_to_agent_.py`
+- Builder prompt: `backend/app/env-templates/app_core_base/core/prompts/AGENT_DETAILS_GUIDE.md` (generated copy of kit guide 16, see [Local Agent Kit tech](../local_agent_kit/local_agent_kit_tech.md)); pointer line in `BUILDING_AGENT.md`
+- Frontend: `frontend/src/components/AgentDetails/` (`AgentDetailsCard`, `AgentDetailsBody`, `AgentDetailsView`, `AgentDetailsMarkdown`, `AgentDetailsExpandDialog`, `AgentDetailsPreviewCard`, `useAgentDetails.ts`); hosts `frontend/src/components/Install/InstallPage.tsx`, `frontend/src/routes/_layout/catalog/items/$uuid.tsx`, `frontend/src/components/Agents/AgentBundleTab.tsx`
+- Tests: `backend/tests/api/agents/core/agents_details_test.py`, `backend/tests/api/catalog/catalog_item_details_test.py`, `backend/tests/api/catalog/catalog_desktop_details_test.py`, `backend/tests/unit/test_agent_details_cache.py`, `backend/tests/unit/test_agent_details_generator.py`, `backend/tests/unit/test_agent_details_resolution.py`, helper `backend/tests/utils/agent_details.py`; e2e `frontend/tests/e2e/agentDetails.e2e.mjs`
+
+## API (JWT; desktop and mobile OAuth tokens included)
+
+| Route | Notes |
+|-------|-------|
+| `GET /api/v1/catalog/items/{item_uuid}/details?revision_number=` | `AgentDetailsPublic`; `revision_number` int >= 1, default latest catalog version. 404 `{"detail": "Catalog item not found"}` (same body as `GET /catalog/items/{item_uuid}`) for no access, unknown uuid, a skill, no catalog versions, an unknown or non-catalog `revision_number`. Access goes through `CatalogItemService.visible_item` |
+| `GET /api/v1/agents/{id}/details` | `AgentDetailsPublic`; owner or active superuser, else 404 `{"detail": "Agent not found"}` (where `read_agent` answers 400 to a non-owner) |
+
+Both send `ETag` and `Cache-Control: private, no-cache`; an `If-None-Match` containing the ETag (comma
+separated list allowed) answers 304 with the same headers. The ETag is `"sha256-<hex>"` of the canonical
+JSON of the body without `etag`. The web client never sends `If-None-Match`.
+
+`AgentDetailsPublic`: `source` (`custom`|`generated`), `format` (`html`|`markdown`), `content`, `generated`
+(`{format: "markdown", content}`), `warnings` (`both_present`|`too_large`|`invalid_encoding`),
+`revision_number` (null for live data), `etag`. With `source="generated"`, `content` equals
+`generated.content`. The shape is the cross-repo contract, so no extra keys.
+
+Discovery: `GET /.well-known/cinna-desktop` (`cinna_desktop_discovery` in `app/main.py`) adds
+`"agent_details": 1`.
+
+## Resolution (`custom_file.py`)
+
+`FileProbe(exists, size, data)`: `data` is read bounded to `MAX_DETAILS_BYTES + 1` (1 MiB cap) and is
+`None` when missing or already over the cap by `size`. `resolve_custom(html, md)` returns
+`CustomResolution(format, text, warnings, rejected)`: HTML first, then markdown; oversize gives
+`too_large`; a failed strict UTF-8 decode or a NUL byte gives `invalid_encoding`; whitespace-only is absent;
+two present files add `both_present`. `rejected` (path to code) feeds publish notices only.
+`normalise_html` inserts `CSP_META_TAG` right after the opening `<head>` (ignoring `<head>` inside comments;
+a missing head is created after any BOM, doctype, comments and opening `<html>` tag, else at the start) plus
+`VIEWPORT_META_TAG` unless a viewport meta exists. Normalisation runs at serve time, so a rule change needs
+no refetch. Every data path hands probes to `resolve_custom`, so precedence lives in one place.
+
+## Sources per path (`service.py`)
+
+| Path | Entry | Custom file | Facts |
+|------|-------|-------------|-------|
+| Cloud catalog version | `for_catalog_item` -> `_facts_from_revision` | revision snapshot tree (`_probe_snapshot_file`) | revision columns (`description`, `entrypoint_prompt`, `example_prompts`, `schedules`, `skills_summary`, `required_credential_specs`, `plugin_specs`, `release_notes`, `webapp_enabled`, `agent_api_enabled`), `docs/CLI_COMMANDS.yaml` from the snapshot; plugin descriptions and MCP server names from the current marketplace plugin row, plugins ordered by name; dashboards = skills with `has_dashboards`; no webhooks, no handovers | <!-- nocheck -->
+| Desktop catalog version | `_facts_from_desktop_commit` | `GitRepoStorage.read_blob_at(git_repo_id, git_commit_sha, path, cap)` | full `cinna-agent.json` and `docs/` blobs at the commit (the stored `revision.manifest` is a projection without schedules, handovers, features and MCP servers); handovers listed by `target_slug` for entries without `target_kind` |
+| Own agent / publisher install | `for_agent` -> `_facts_from_agent` | `_custom_from_cache` (env columns) | `Agent` row, schedules with a paused flag, env skills and CLI-command caches, enabled plugin links (catalog skill pins excluded), enabled webhooks and handover targets, credential specs from `PublishService.collect_credential_specs` |
+| Installed bundle | `for_agent` with `_installed_revision` | installed revision snapshot (or git commit for a desktop revision) | live facts, but credentials from the installed revision's `required_credential_specs` (live links point at the installer's own credentials) and `revision_number` is the installed revision's |
+
+`for_catalog_item` picks `bundle.latest_revision_id` when it is a catalog-origin revision
+(`CATALOG_REVISION_ORIGINS`), else the highest catalog-origin number. A revision with `snapshot_path` is a
+cloud revision; without it, a desktop one. Cadence is built from `cron_string` only
+(`describe_cron`; unknown shapes read "On a custom schedule (`<cron>` UTC)").
+
+`generator.render_markdown(DetailsFacts)`: sections in fixed order (About, How to start, Things you can ask,
+Commands, Runs on its own, Skills and plugins, Connects to, Also offers, What's new); empty sections are
+dropped, none at all gives `EMPTY_SUMMARY`. `DetailsFacts` has no prompt or secret field. Author text is
+escaped (`\ [ ] < >`), block markers neutralised.
+
+## Live cache (`cache.py`)
+
+Columns on `agent_environment` (all nullable, no backfill): `agent_details_format` (String 16),
+`agent_details_content` (Text, raw winner), `agent_details_warnings` (JSON), `agent_details_fetched_at`,
+`agent_details_error` (String 256, `adapter_error`). Same shape as the CLI-commands cache.
+
+- `AgentDetailsCacheService.fetch(env)`: probes both paths through the env adapter, resolves, persists. Both
+  absent clears the cache. An adapter error records `agent_details_error` and keeps the previous copy.
+- `refresh_after_action(env, force)`: best-effort; skipped inside a 30 s per-env window (process-global
+  `_rate_limit_lock`) unless `force`.
+- `handle_post_action_event(event_data)`: forced when `changed_files` names `docs/AGENT_DETAILS.html` or <!-- nocheck -->
+  `.md` (env-core watches both; only environments rebuilt with the two watched paths report them, others rely on the post-action pull). Registered in the `app/main.py` lifespan for each pull-only `SyncedFile`
+  key through `_PULL_ONLY_HANDLERS`; the two keys share one handler, so the loop registers each distinct
+  handler once per event.
+- Readers use `_custom_from_cache`; the adapter is never called on a read.
+
+## Publish notices
+
+`AgentDetailsService.publish_notices(revision) -> list[str]`: resolves the new snapshot and returns one
+sentence per problem. `publish_agent` in `installs.py` appends them to the existing `publish_notices`
+response field (no new field). Git-source auto-publish (`GitSourceService`, push with `also_publish_bundle`)
+logs them with `logger.warning`.
+
+## Frontend
+
+`useAgentDetails.ts`: `useCatalogItemDetails(itemUuid, revisionNumber?)` (key
+`["catalog","items",uuid,"details",rev|"latest"]`, keeps the previous version's data while a pinned one
+loads) and `useAgentDetails(agentId)` (key `["agent", id, "details"]`, covered by publish invalidation). A 404
+resolves to `null` and the card hides; other errors retry once.
+`AgentDetailsView` renders HTML in `<iframe srcDoc sandbox="allow-popups allow-popups-to-escape-sandbox"
+referrerPolicy="no-referrer">` with an explicit white background (a frame follows the OS colour scheme, not
+the app skin); markdown goes through `AgentDetailsMarkdown`, a dedicated `react-markdown` + `rehype-sanitize`
+file (never `rehype-raw`; http(s) links only, opened outside the app; images as alt text).
+
+## Migration
+
+One migration, `32f96c9f24b7`, down revision `9986644467ab`: five nullable columns on `agent_environment`.

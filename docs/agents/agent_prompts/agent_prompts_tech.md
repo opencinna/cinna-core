@@ -146,7 +146,7 @@ The `AgentEnvironment` table (defined in `backend/app/models/environments/enviro
 `backend/app/services/environments/synced_files.py`
 
 - `SyncedFile(key, rel_path, sync_class)` — frozen dataclass; `sync_class` is `"bidirectional"` or `"pull_only"`
-- `SYNCED_FILES` — 5 entries: three bidirectional prompt docs + `"cli_commands"` (`docs/CLI_COMMANDS.yaml`) + `"status"` (`app-data/storage/STATUS.md`) <!-- nocheck -->
+- `SYNCED_FILES` — 7 file entries (plus the `skills/` directory entry): three bidirectional prompt docs + `"cli_commands"` (`docs/CLI_COMMANDS.yaml`) + `"status"` (`app-data/storage/STATUS.md`) + `"agent_details_html"` / `"agent_details_md"` (`docs/AGENT_DETAILS.html` / `.md`, both pull-only, one shared cache handler; see [Agent Details](../../application/catalog/agent_details_tech.md)) <!-- nocheck -->
 - `watched_rel_paths()` — all `rel_path`s; mirrors env-core `_WATCHED_FILES` (drift is caught by a unit test)
 - `bidirectional_files()` / `pull_only_files()` — filtered views
 

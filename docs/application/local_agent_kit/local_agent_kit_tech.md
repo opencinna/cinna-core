@@ -437,6 +437,11 @@ fails when the prompt no longer contains the guide verbatim, and
 `test_the_design_guide_carries_the_advisor_table` pins the §0 heading the other
 channels' copied tables point at.
 
+`sync_details_guide_prompt()` does the same for guide 16 (`guides/16-agent-details.md`), writing
+`backend/app/env-templates/app_core_base/core/prompts/AGENT_DETAILS_GUIDE.md` behind the same
+"generated, do not edit" comment and with the same `{{` refusal; `BUILDING_AGENT.md` points at
+`/app/core/prompts/AGENT_DETAILS_GUIDE.md`. See [Agent Details](../catalog/agent_details_tech.md).
+
 Step `[3/4]`, `sync_local_agent_kit()`:
 
 - Clears (`rmtree`) and rebuilds only `knowledge/local-kit/` — `knowledge/platform/`

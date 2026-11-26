@@ -14,8 +14,9 @@ import { catalogVersionLabel } from "@/utils/catalogItems"
 /**
  * The right column of the desktop agent's detail route: what changed in the
  * shown version. Release notes are commit-message prose, not markdown, so they
- * are kept as written (`whitespace-pre-wrap`) rather than rendered. The only
- * card in its column (§2 A card under a document).
+ * are kept as written (`whitespace-pre-wrap`) rather than rendered. The last
+ * card in its column, under the fixed-height Details card: its height is user
+ * content, so nothing may sit below it (§2 A card under a document).
  */
 export function ReleaseNotesCard({
   revision,

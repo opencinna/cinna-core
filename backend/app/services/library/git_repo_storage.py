@@ -29,6 +29,7 @@ from pathlib import Path
 
 from app.core.config import settings
 from app.models.library.git_repo import GitRepoKind
+from app.services.agents.agent_details.custom_file import FileProbe
 
 logger = logging.getLogger(__name__)
 
@@ -326,6 +327,40 @@ class GitRepoStorage:
         except (UnicodeDecodeError, ValueError):
             return None
         return project_manifest(document)
+
+    @staticmethod
+    def read_blob_at(
+        repo_id: uuid.UUID, sha: str, path: str, max_bytes: int
+    ) -> FileProbe:
+        """The file at ``path`` in commit ``sha``, bounded to ``max_bytes``.
+
+        ``exists=False`` for a missing repo, commit or path (or a path that is
+        not a blob); a blob over ``max_bytes`` comes back with its ``size`` and
+        no ``data``. Never raises for a missing object; a git timeout raises
+        :class:`GitRepoStorageError`.
+        """
+        repo = GitRepoStorage.repo_path(repo_id)
+        if (
+            not repo.exists()
+            or not _is_hex_sha(sha)
+            or not path
+            or path.startswith("/")
+            or ".." in path.split("/")
+        ):
+            return FileProbe(exists=False)
+        size = GitRepoStorage._run(["cat-file", "-s", f"{sha}:{path}"], cwd=repo, check=False)
+        if size.returncode != 0:
+            return FileProbe(exists=False)
+        try:
+            blob_size = int(size.stdout.strip())
+        except ValueError:
+            return FileProbe(exists=False)
+        if blob_size > max_bytes:
+            return FileProbe(exists=True, size=blob_size)
+        blob = GitRepoStorage._run(["cat-file", "blob", f"{sha}:{path}"], cwd=repo, check=False)
+        if blob.returncode != 0:
+            return FileProbe(exists=False)
+        return FileProbe(exists=True, size=blob_size, data=blob.stdout)
 
 
 def project_manifest(document: object) -> dict | None:
