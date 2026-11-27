@@ -117,10 +117,24 @@ loads) and `useAgentDetails(agentId)` (key `["agent", id, "details"]`, covered b
 resolves to `null` and the card hides; other errors retry once.
 `AgentDetailsCard` takes `variant` (`card` default, `plain` for the catalog item page: no card or header, Expand only). `useRefreshAgentDetails(agentId)` is a mutation on `POST /agents/{id}/details/refresh` (404 resolves to `null`) that writes its result into the `useAgentDetails` query entry. `AgentDetailsPreviewCard` Refresh calls it (`isRefreshing` = mutation pending or query fetching). `AgentDetailsOwnerDialog` (opened from the settings Information card in `AgentConfigTab`) mounts its body only while open, fires the mutation once per open, shows a loading state instead of cached data, then `AgentDetailsBody` with the Publisher's page / Platform summary switch (generated-only pages get a hint to ask the building agent for a custom page).
 `AgentDetailsView` renders HTML in `<iframe srcDoc sandbox="allow-popups allow-popups-to-escape-sandbox"
-referrerPolicy="no-referrer">` with an explicit white background (a frame follows the OS colour scheme, not
-the app skin); markdown goes through `AgentDetailsMarkdown`, a dedicated `react-markdown` + `rehype-sanitize`
+referrerPolicy="no-referrer">` on a canvas that follows the scheme the page renders in: `bg-white` for an
+effectively light page, `bg-background` (the app's dark page surface) for a dark-capable page in a dark app;
+markdown goes through `AgentDetailsMarkdown`, a dedicated `react-markdown` + `rehype-sanitize`
 file (never `rehype-raw`; http(s) links only, opened outside the app; images as alt text).
 Before `srcDoc`, `frameLinks.ts` (`neutraliseFrameLinks`, `DOMParser`, memoised on content) makes the frame never navigate (C5): `https:` `<a>`/`<area>` get `target="_blank" rel="noopener noreferrer"`, `#fragment` links stay, every other href is removed, `<base>` and form actions are dropped (test: `npm run test:agent-details:ui`).
+Then `frameTheme.ts` (`applyFrameTheme(html, resolvedTheme)` with `resolvedTheme` from `useTheme()`; the memo
+is keyed on content and resolved theme, so a theme change makes a new `srcDoc`) rewrites the page for the app
+theme (C6). `frameScheme` decides the effective scheme: the page's theme when the document mentions
+`prefers-color-scheme`, `color-scheme` or `light-dark(` anywhere, otherwise `light`. In `<style>` contents and
+`media` attributes each `(prefers-color-scheme: dark|light)` becomes `(min-width: 0px)` when it names the
+effective scheme and `(max-width: 0px)` otherwise (valid features, so `not` and query lists still evaluate;
+the bare `(prefers-color-scheme)` stays). A `color-scheme` declaration in `<style>` or `style=""` naming both
+`light` and `dark` becomes `color-scheme: <effective>`; a single-scheme value stays. Every
+`<meta name="color-scheme">` is replaced by one with the effective scheme directly after the CSP meta, which
+stays first. Body text is never touched. Fixtures with the expected outcome per theme are in
+`frontend/tests/fixtures/agentDetailsTheme/` (unit test: `tests/agentDetailsFrameTheme.test.mjs`, part of
+`npm run test:agent-details:ui`; the e2e spec `tests/e2e/agentDetails.e2e.mjs` renders each fixture with the
+app theme opposite to the browser's and switches theme with the pane open).
 
 ## Migration
 

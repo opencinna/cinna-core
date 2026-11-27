@@ -2,8 +2,11 @@ import { useMemo } from "react"
 
 import type { AgentDetailsPublic } from "@/client"
 
+import { useTheme } from "@/components/theme-provider"
+
 import { AgentDetailsMarkdown } from "./AgentDetailsMarkdown"
 import { neutraliseFrameLinks } from "./frameLinks"
+import { applyFrameTheme, frameScheme } from "./frameTheme"
 
 /** Which of the two documents the reader picked (S4). */
 export type AgentDetailsShown = "custom" | "generated"
@@ -44,11 +47,19 @@ export function AgentDetailsView({
   const expanded = size === "expanded"
   const showGenerated = shown === "generated" || details.source === "generated"
   const isFrame = !showGenerated && details.format === "html"
+  const { resolvedTheme } = useTheme()
   // C5: no in-frame navigation after the initial load (see frameLinks.ts).
+  // C6: the page follows the app's theme (see frameTheme.ts); a theme change
+  // makes a new srcDoc, so the frame renders again.
   const frameDoc = useMemo(
-    () => (isFrame ? neutraliseFrameLinks(details.content) : ""),
-    [isFrame, details.content],
+    () =>
+      isFrame
+        ? applyFrameTheme(neutraliseFrameLinks(details.content), resolvedTheme)
+        : "",
+    [isFrame, details.content, resolvedTheme],
   )
+  const darkCanvas =
+    isFrame && frameScheme(details.content, resolvedTheme) === "dark"
 
   if (isFrame) {
     return (
@@ -60,11 +71,13 @@ export function AgentDetailsView({
           sandbox={DETAILS_FRAME_SANDBOX}
           referrerPolicy="no-referrer"
           title={`Details of ${subjectName}`}
-          // A page with no background of its own is transparent in a frame,
-          // so on the dark skin its default black text sits on the dark card.
-          // White is the canvas the same page gets in a browser tab; the
-          // document's own background still paints over it.
-          className="block h-full w-full bg-white"
+          // A page with no background of its own is transparent in a frame.
+          // The canvas follows the scheme the page renders in (C6 step 5):
+          // white for a light page, the way a browser tab shows it, so a page
+          // with no dark styles keeps its dark text readable in a dark app;
+          // the app's dark page surface (`bg-background`) for a dark-capable
+          // page in a dark app. The document's own background paints over it.
+          className={`block h-full w-full ${darkCanvas ? "bg-background" : "bg-white"}`}
         />
       </div>
     )

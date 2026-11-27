@@ -87,10 +87,17 @@ after(async () => {
  * built image, sign in through the form. Move around with `open` (in-app
  * navigation) afterwards, never `page.goto`, which reloads.
  */
-async function signedInPage(t) {
+async function signedInPage(t, { colorScheme, theme } = {}) {
   const context = await browser.newContext({
     viewport: { width: 1440, height: 1000 },
+    ...(colorScheme ? { colorScheme } : {}),
   })
+  // The app's own theme setting, read by ThemeProvider on mount.
+  if (theme) {
+    await context.addInitScript((value) => {
+      localStorage.setItem("vite-ui-theme", value)
+    }, theme)
+  }
   let page
   t.after(async () => {
     // E2E_SHOTS=<dir> keeps the last frame of every test, for a failure.
@@ -388,3 +395,82 @@ test("bundle tab: the owner's preview shows warnings only when there are some", 
     await page.context().close()
   }
 })
+
+// C6 (V2, V3): the publisher's page follows the app's theme, not the
+// browser's. Each fixture opens with the app theme opposite to the browser's
+// preference, then the theme is switched with the Details pane open.
+const THEME_FIXTURES = [
+  { file: "A-media-query.html", darkCapable: true },
+  { file: "B-light-dark.html", darkCapable: true },
+  { file: "C-no-dark.html", darkCapable: false },
+  { file: "D-mixed.html", darkCapable: true },
+]
+const themeFixture = (file) =>
+  readFileSync(
+    path.join(here, "..", "fixtures", "agentDetailsTheme", file),
+    "utf8",
+  )
+
+/** The scheme the frame's document renders in, and the frame's canvas class. */
+async function frameState(details) {
+  const iframe = details.locator("iframe")
+  await iframe.waitFor()
+  const srcdoc = await iframe.getAttribute("srcdoc")
+  const meta = srcdoc.match(/<meta name="color-scheme" content="(\w+)">/)?.[1]
+  const canvas = (await iframe.getAttribute("class")).includes("bg-background")
+    ? "dark"
+    : "light"
+  return { meta, canvas }
+}
+
+async function switchTheme(page, mode) {
+  await page.getByTestId("user-menu").click()
+  await page.getByText("Appearance", { exact: true }).hover()
+  await page.getByTestId(`${mode}-mode`).click()
+  await page.keyboard.press("Escape")
+}
+
+for (const { file, darkCapable } of THEME_FIXTURES) {
+  for (const [appTheme, browserScheme] of [
+    ["dark", "light"],
+    ["light", "dark"],
+  ]) {
+    test(`install page: ${file} with app ${appTheme}, browser ${browserScheme}, then switched`, async (t) => {
+      const items = await api("/catalog/items?kind=agent&runs_on=cloud")
+      const item = items.data[0]
+      if (!item) return t.skip("no cloud agent in the catalog")
+
+      const page = await signedInPage(t, {
+        colorScheme: browserScheme,
+        theme: appTheme,
+      })
+      await stubDetails(page, "**/api/v1/catalog/items/*/details**", {
+        ...detailsBody(),
+        content: themeFixture(file),
+      })
+      await open(page, `/catalog/agents/install/${item.id}`)
+      const details = cardTitled(page, "Details")
+      await details.waitFor()
+
+      const expect = (theme) => (darkCapable ? theme : "light")
+      assert.deepEqual(await frameState(details), {
+        meta: expect(appTheme),
+        canvas: expect(appTheme),
+      })
+      const name = `agent-details-theme-${file.slice(0, 1)}-app-${appTheme}-browser-${browserScheme}`
+      await capture(page, name, { element: '[data-slot="card"]:has(iframe)' })
+
+      // V3: switching the theme with the pane open renders the page again.
+      const other = appTheme === "dark" ? "light" : "dark"
+      await switchTheme(page, other)
+      await page.waitForFunction(
+        (want) => document.documentElement.classList.contains(want),
+        other,
+      )
+      assert.deepEqual(await frameState(details), {
+        meta: expect(other),
+        canvas: expect(other),
+      })
+    })
+  }
+}
