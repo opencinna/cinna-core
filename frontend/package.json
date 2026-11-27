@@ -13,6 +13,7 @@
     "test:skill-credentials:ui": "node --test tests/skillInstallDialog.test.mjs",
     "test:acp:ui": "node --test tests/acpConnectors.test.mjs",
     "test:artifacts:e2e": "node --test tests/e2e/artifacts.e2e.mjs",
+    "test:agent-details:ui": "node --test tests/agentDetailsFrameLinks.test.mjs",
     "test:agent-details:e2e": "node --test tests/e2e/agentDetails.e2e.mjs",
     "test:desktop-download:ui": "node --test tests/desktopDownloadSection.test.mjs",
     "test:oauth-callback:ui": "node --test tests/oauthCallback.test.mjs",

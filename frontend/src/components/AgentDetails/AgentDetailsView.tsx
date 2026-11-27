@@ -1,6 +1,9 @@
+import { useMemo } from "react"
+
 import type { AgentDetailsPublic } from "@/client"
 
 import { AgentDetailsMarkdown } from "./AgentDetailsMarkdown"
+import { neutraliseFrameLinks } from "./frameLinks"
 
 /** Which of the two documents the reader picked (S4). */
 export type AgentDetailsShown = "custom" | "generated"
@@ -40,14 +43,20 @@ export function AgentDetailsView({
 }: AgentDetailsViewProps) {
   const expanded = size === "expanded"
   const showGenerated = shown === "generated" || details.source === "generated"
+  const isFrame = !showGenerated && details.format === "html"
+  // C5: no in-frame navigation after the initial load (see frameLinks.ts).
+  const frameDoc = useMemo(
+    () => (isFrame ? neutraliseFrameLinks(details.content) : ""),
+    [isFrame, details.content],
+  )
 
-  if (!showGenerated && details.format === "html") {
+  if (isFrame) {
     return (
       <div
         className={`${expanded ? EXPANDED_HEIGHT : "h-[420px]"} overflow-hidden rounded-md border`}
       >
         <iframe
-          srcDoc={details.content}
+          srcDoc={frameDoc}
           sandbox={DETAILS_FRAME_SANDBOX}
           referrerPolicy="no-referrer"
           title={`Details of ${subjectName}`}

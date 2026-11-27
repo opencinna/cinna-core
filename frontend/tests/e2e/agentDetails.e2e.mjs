@@ -138,14 +138,14 @@ async function open(page, route) {
 const SUMMARY_HEADING = "E2E platform summary heading"
 const PAGE_HEADING = "E2E publisher page heading"
 
-function detailsBody({ source = "custom", warnings = [] } = {}) {
+function detailsBody({ source = "custom", warnings = [], extra = "" } = {}) {
   const generated = `## ${SUMMARY_HEADING}\n\nGenerated from the agent's settings.`
   return {
     source,
     format: source === "custom" ? "html" : "markdown",
     content:
       source === "custom"
-        ? `<!doctype html><html><head><meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; img-src data:; font-src data:; base-uri 'none'; form-action 'none'"></head><body><h1>${PAGE_HEADING}</h1><script>document.body.dataset.ran = "yes"</script></body></html>`
+        ? `<!doctype html><html><head><meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; img-src data:; font-src data:; base-uri 'none'; form-action 'none'"></head><body><h1>${PAGE_HEADING}</h1>${extra}<script>document.body.dataset.ran = "yes"</script></body></html>`
         : generated,
     generated: { format: "markdown", content: generated },
     warnings,
@@ -239,6 +239,44 @@ test("install page: Details sits above Service credentials, sandboxed, with the 
   await details.getByRole("tab", { name: "Publisher's page" }).click()
   await details.locator("iframe").waitFor()
   await capture(page, "agent-details-install", { widths: [1440, 1024] })
+})
+
+test("install page: a link in the publisher's page opens a new tab, never the frame", async (t) => {
+  const items = await api("/catalog/items?kind=agent&runs_on=cloud")
+  const item = items.data[0]
+  if (!item) return t.skip("no cloud agent in the catalog")
+
+  const page = await signedInPage(t)
+  await page
+    .context()
+    .route("https://example.com/**", (route) =>
+      route.fulfill({ contentType: "text/html", body: "<p>outside</p>" }),
+    )
+  await stubDetails(
+    page,
+    "**/api/v1/catalog/items/*/details**",
+    detailsBody({
+      extra:
+        '<a href="https://example.com/docs">Docs</a> <a href="/settings">Relative</a>',
+    }),
+  )
+  await open(page, `/catalog/agents/install/${item.id}`)
+  const iframe = cardTitled(page, "Details").locator("iframe")
+  await iframe.waitFor()
+  const frame = await iframe.elementHandle().then((h) => h.contentFrame())
+  await frame.getByRole("heading", { name: PAGE_HEADING }).waitFor()
+
+  const [popup] = await Promise.all([
+    page.context().waitForEvent("page"),
+    frame.getByRole("link", { name: "Docs" }).click(),
+  ])
+  await popup.waitForLoadState()
+  assert.equal(popup.url(), "https://example.com/docs")
+  // The relative link has no href left, so clicking it goes nowhere.
+  await frame.getByText("Relative").click()
+  await page.waitForTimeout(300)
+  assert.equal(frame.url(), "about:srcdoc", "the frame never navigates")
+  await frame.getByRole("heading", { name: PAGE_HEADING }).waitFor()
 })
 
 test("install page: a generated summary shows no switch", async (t) => {

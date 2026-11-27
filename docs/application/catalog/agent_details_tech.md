@@ -28,7 +28,7 @@ Business rules: [Agent Details](agent_details.md).
 | `GET /api/v1/agents/{id}/details` | `AgentDetailsPublic`; owner or active superuser, else 404 `{"detail": "Agent not found"}` (where `read_agent` answers 400 to a non-owner) |
 
 Both send `ETag` and `Cache-Control: private, no-cache`; an `If-None-Match` containing the ETag (comma
-separated list allowed) answers 304 with the same headers. The ETag is `"sha256-<hex>"` of the canonical
+separated list allowed; RFC 9110 weak comparison, so `W/` prefixes and `*` match) answers 304 with the same headers. The ETag is `"sha256-<hex>"` of the canonical
 JSON of the body without `etag`. The web client never sends `If-None-Match`.
 
 `AgentDetailsPublic`: `source` (`custom`|`generated`), `format` (`html`|`markdown`), `content`, `generated`
@@ -116,6 +116,7 @@ resolves to `null` and the card hides; other errors retry once.
 referrerPolicy="no-referrer">` with an explicit white background (a frame follows the OS colour scheme, not
 the app skin); markdown goes through `AgentDetailsMarkdown`, a dedicated `react-markdown` + `rehype-sanitize`
 file (never `rehype-raw`; http(s) links only, opened outside the app; images as alt text).
+Before `srcDoc`, `frameLinks.ts` (`neutraliseFrameLinks`, `DOMParser`, memoised on content) makes the frame never navigate (C5): `https:` `<a>`/`<area>` get `target="_blank" rel="noopener noreferrer"`, `#fragment` links stay, every other href is removed, `<base>` and form actions are dropped (test: `npm run test:agent-details:ui`).
 
 ## Migration
 
