@@ -87,11 +87,50 @@ const PROVISION_ERROR_COPY: Record<string, string> = {
   mint_failed: "The provider refused to create the key.",
   provider_error: "The provider returned an unexpected response.",
   invalid_admin_secret: "The provider rejected the admin key.",
+  provider_unreachable: "The provider could not be reached.",
+  rate_limited: "The provider is rate-limiting requests. Try again shortly.",
+  no_project_configured: "This provider has no project configured.",
+  project_not_found: "The provider could not find the configured project.",
+  key_limit_not_configured: "This provider has no spend limit per key set.",
+  no_secret_returned: "The provider created the key but did not return it.",
+  child_create_failed:
+    "The key was created but could not be saved for this person.",
+  // A chat-only mint. The copy says what Cinna asked for, never what the
+  // vendor enforces — that has not been verified.
+  scopes_rejected:
+    "The provider refused the chat-only permissions Cinna asked for. No key was created.",
+  scoped_key_failed: "The provider refused to create the chat-only key.",
+  full_key_delete_failed:
+    "The provider would not delete the temporary full-access key, so the new key was discarded.",
+  scoped_mint_cleanup_failed:
+    "A failed attempt left an account at the provider. It is removed on the next try.",
+  no_service_account_id:
+    "The provider did not say which account the key belongs to.",
+  no_key_handle:
+    "The provider returned a key Cinna could not track, so it was discarded.",
+  project_spend_limit_exceeded:
+    "The provider project has reached its spend limit, so no key was created.",
+  organization_spend_limit_exceeded:
+    "The provider organization has reached its spend limit, so no key was created.",
+  incomplete_external_ref:
+    "The key's provider record is incomplete, so it could not be updated.",
 }
 
-export function describeProvisionError(code: string | null | undefined): string {
+const STALE_PREFIX = "stale_"
+
+export function describeProvisionError(
+  code: string | null | undefined,
+): string {
   if (!code) return "No reason was recorded."
-  return PROVISION_ERROR_COPY[code] ?? code
+  const known = PROVISION_ERROR_COPY[code]
+  if (known) return known
+  // `stale_<code>`: removing this person's previous key at the provider failed
+  // with `<code>`, so no new key was made. The base code says why.
+  if (code.startsWith(STALE_PREFIX)) {
+    const base = PROVISION_ERROR_COPY[code.slice(STALE_PREFIX.length)]
+    if (base) return `The previous key could not be removed first. ${base}`
+  }
+  return code
 }
 
 /**

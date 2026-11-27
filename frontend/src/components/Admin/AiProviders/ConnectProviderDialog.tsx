@@ -5,21 +5,22 @@ import { useEffect, useId, useMemo, useRef, useState } from "react"
 import {
   AdminAiProvidersService,
   AdminLlmProvidersService,
-  type AICredentialType,
-  type AIProviderConfigInput,
   type AIProviderCreate,
   type AIProviderKind,
+  type AIProviderType,
 } from "@/client"
 import type { ApiError } from "@/client/core/ApiError"
+import {
+  AdminConfigFieldInput,
+  configFieldError,
+  configPayload,
+  NULL_OPTION_VALUE,
+} from "@/components/Admin/AiProviders/AdminConfigFieldInput"
 import {
   EMPTY_PROVISIONING_POLICY,
   ProvisioningPolicyFields,
   type ProvisioningPolicyValue,
 } from "@/components/Admin/AiProviders/ProvisioningPolicyFields"
-import {
-  adminConfigFields,
-  useProviderAdapters,
-} from "@/components/Admin/LlmProviders/useProviderAdapters"
 import {
   AI_PROVIDER_KINDS,
   AI_PROVIDERS_QUERY_KEY,
@@ -29,6 +30,11 @@ import {
   parseAvailableModels,
   stripProviderPrefix,
 } from "@/components/Admin/LlmProviders/providerTypes"
+import {
+  adminConfigFields,
+  chatOnlyMode,
+  useProviderAdapters,
+} from "@/components/Admin/LlmProviders/useProviderAdapters"
 import { Button } from "@/components/ui/button"
 import {
   Dialog,
@@ -94,7 +100,7 @@ const EMPTY_STATE: CreateState = {
 export function ConnectProviderDialog() {
   const [isOpen, setIsOpen] = useState(false)
   const [step, setStep] = useState<Step>(1)
-  const [type, setType] = useState<AICredentialType | null>(null)
+  const [type, setType] = useState<AIProviderType | null>(null)
   const [kind, setKind] = useState<AIProviderKind>("fixed_key")
   const [state, setState] = useState<CreateState>(EMPTY_STATE)
   const [errors, setErrors] = useState<Record<string, string>>({})
@@ -128,6 +134,17 @@ export function ConnectProviderDialog() {
     [adapter, isMinted],
   )
   const vendor = type ? typeLabel(type) : ""
+  // Offered only where the server will accept it: a type that cannot be
+  // connected (MiniMax) stays in the registry for existing Providers' labels.
+  const connectable = adapters.filter((entry) => entry.connectable)
+  const supportsFixedKey = (candidate: AIProviderType) =>
+    adapterFor(candidate)?.supports_fixed_key !== false
+  const chatOnly = chatOnlyMode(adapter, kind)
+  // A fixed endpoint (OpenRouter) is a fact, not a field.
+  const showBaseUrl = !!adapter?.requires_base_url && !adapter.fixed_base_url
+  // Whether the adapter's config carries a per-key spend limit — the one case
+  // where Cinna *sets* a limit rather than only reading the project's.
+  const setsKeyLimit = configFields.some((field) => field.name === "limit_usd")
 
   const reset = () => {
     setStep(1)
@@ -150,6 +167,10 @@ export function ConnectProviderDialog() {
   // provider an admin ever connects: the feature's headline scenario.
   useEffect(() => {
     if (type && isMinted && !supportsMinting(type)) setKind("fixed_key")
+    // The mirror: a type that only mints (OpenRouter) selects Per-user keys.
+    if (type && !isMinted && !supportsFixedKey(type) && supportsMinting(type)) {
+      setKind("minted")
+    }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [type, isMinted, adapters.length])
 
@@ -158,6 +179,26 @@ export function ConnectProviderDialog() {
   // The ref is what makes "until": without it the first suggestion makes `name`
   // non-empty forever, so switching OpenAI → Anthropic afterwards ships a
   // provider still called "OpenAI keys".
+  // Config fields start on the schema's stated default, where it states one
+  // (§1: everything with a sensible default is pre-filled). Only blank fields
+  // are seeded, so a value the admin typed survives a kind toggle.
+  useEffect(() => {
+    const seeded: Record<string, string> = {}
+    for (const field of configFields) {
+      if (field.default === undefined) continue
+      seeded[field.name] =
+        field.default === null ? NULL_OPTION_VALUE : String(field.default)
+    }
+    if (Object.keys(seeded).length === 0) return
+    setState((current) => {
+      const config = { ...current.config }
+      for (const [name, value] of Object.entries(seeded)) {
+        if ((config[name] ?? "") === "") config[name] = value
+      }
+      return { ...current, config }
+    })
+  }, [configFields])
+
   const autoNameRef = useRef("")
   useEffect(() => {
     if (!type) return
@@ -183,10 +224,15 @@ export function ConnectProviderDialog() {
     // `canProbe` already requires a type, and `probeDisabled` is derived from
     // it — but a cast would make this the one place a future caller could send
     // `null` as a vendor and get a confusing 422 back instead of a stack.
-    if (!type) return Promise.reject(new Error("Choose a type first."))
+    // The probe speaks the *credential* type (what the member key is), which
+    // the adapter names; the Provider type is a superset of it.
+    const credentialType = adapter?.credential_type
+    if (!credentialType) {
+      return Promise.reject(new Error("Choose a type first."))
+    }
     return AdminLlmProvidersService.testManagedAiCredentialConnection({
       requestBody: {
-        type,
+        type: credentialType,
         api_key: state.secret.trim(),
         base_url: state.base_url.trim() || undefined,
       },
@@ -227,16 +273,15 @@ export function ConnectProviderDialog() {
           ? "An administration key is required"
           : "An API key is required"
       }
-      if (adapter?.requires_base_url && state.base_url.trim() === "") {
+      if (showBaseUrl && state.base_url.trim() === "") {
         next.base_url = "Base URL is required for this type"
       }
       if (adapter?.requires_model && state.model.trim() === "") {
         next.model = "Model is required for this type"
       }
       for (const field of configFields) {
-        if (field.required && (state.config[field.name] ?? "").trim() === "") {
-          next[`config.${field.name}`] = `${field.label} is required`
-        }
+        const message = configFieldError(field, state.config[field.name])
+        if (message) next[`config.${field.name}`] = message
       }
     }
     setErrors(next)
@@ -254,33 +299,25 @@ export function ConnectProviderDialog() {
       setStep(2)
       return
     }
-    // Built from the adapter's own field names, not a hardcoded list. Phase 4
-    // made a misspelled config key a 422 rather than a silent drop, so a field
-    // this renderer gets wrong now fails loudly instead of landing on the two
-    // fields that decide which project keys are minted into.
-    const config: Record<string, string | null> = {}
-    for (const field of configFields) {
-      config[field.name] = (state.config[field.name] ?? "").trim() || null
-    }
     const availableModels = parseAvailableModels(state.available_models)
     const body: AIProviderCreate = {
       name: state.name.trim(),
       kind,
       type,
       secret: state.secret.trim(),
-      // The double cast is deliberate and the specification requires it: the
-      // payload's keys come from the adapter's `admin_config_schema`, and
-      // naming `organization_id` / `project_id` in the client is exactly what
-      // that rule forbids. `AIProviderConfigInput` is a closed two-field shape,
-      // so a future adapter field would land as a 422 naming the key rather
-      // than being dropped silently — which is the behaviour Phase 4 chose.
+      // Sent only where the admin had the choice; otherwise the server applies
+      // the type's own default (and refuses a value the type cannot honour).
+      chat_only: chatOnly === "editable" ? state.chat_only : undefined,
+      // Built from the adapter's own field names, not a hardcoded list (see
+      // `configPayload`). Blank fields are left out so the server fills in
+      // the adapter's defaults.
       config: isMinted
-        ? (config as unknown as AIProviderConfigInput)
+        ? configPayload(configFields, state.config, { omitEmpty: true })
         : undefined,
-      base_url: adapter?.requires_base_url
-        ? state.base_url.trim() || undefined
+      base_url: showBaseUrl ? state.base_url.trim() || undefined : undefined,
+      model: adapter?.requires_model
+        ? state.model.trim() || undefined
         : undefined,
-      model: adapter?.requires_model ? state.model.trim() || undefined : undefined,
       auto_provision_roles: state.auto_provision_roles,
       set_as_default: state.set_as_default,
       set_user_sdk_defaults: state.set_user_sdk_defaults,
@@ -327,19 +364,25 @@ export function ConnectProviderDialog() {
           <DialogHeader>
             <p className="text-xs text-muted-foreground">
               <span
-                className={step === 1 ? "font-medium text-foreground" : undefined}
+                className={
+                  step === 1 ? "font-medium text-foreground" : undefined
+                }
               >
                 1 Source
               </span>
               {" · "}
               <span
-                className={step === 2 ? "font-medium text-foreground" : undefined}
+                className={
+                  step === 2 ? "font-medium text-foreground" : undefined
+                }
               >
                 2 Key
               </span>
               {" · "}
               <span
-                className={step === 3 ? "font-medium text-foreground" : undefined}
+                className={
+                  step === 3 ? "font-medium text-foreground" : undefined
+                }
               >
                 3 Who gets one
               </span>
@@ -382,13 +425,19 @@ export function ConnectProviderDialog() {
                   connected. Refresh and try again.
                 </p>
               ) : (
-                <div className="flex flex-wrap gap-2">
-                  {adapters.map((entry) => (
+                <div
+                  role="radiogroup"
+                  aria-label="Type"
+                  className="flex flex-wrap gap-2"
+                >
+                  {connectable.map((entry) => (
+                    // biome-ignore lint/a11y/useSemanticElements: a one-of-n pill picker (§2 Choice-control ARIA); a native radio cannot carry the P4 pill skin.
                     <button
                       key={entry.type}
                       type="button"
+                      role="radio"
                       onClick={() => setType(entry.type)}
-                      aria-pressed={type === entry.type}
+                      aria-checked={type === entry.type}
                       className={cn(
                         "inline-flex items-center gap-1.5 rounded-full border px-3 py-1.5 text-sm font-medium transition-colors",
                         type === entry.type
@@ -414,13 +463,19 @@ export function ConnectProviderDialog() {
               <Label className="text-sm font-medium">
                 Kind <span className="text-destructive">*</span>
               </Label>
-              <div className="grid gap-2">
+              <div role="radiogroup" aria-label="Kind" className="grid gap-2">
                 {AI_PROVIDER_KINDS.map((entry) => {
-                  const unavailable =
+                  const mintedUnavailable =
                     entry.value === "minted" &&
                     (!type || !supportsMinting(type))
+                  const fixedUnavailable =
+                    entry.value === "fixed_key" &&
+                    !!type &&
+                    !supportsFixedKey(type)
+                  const unavailable = mintedUnavailable || fixedUnavailable
                   return (
                     <div key={entry.value} className="space-y-1">
+                      {/* biome-ignore lint/a11y/useSemanticElements: one-of-n tiles (§2 Choice-control ARIA); a native radio cannot carry the tile skin. */}
                       <button
                         type="button"
                         role="radio"
@@ -448,7 +503,14 @@ export function ConnectProviderDialog() {
                           a sentence. The vendor case is composed from the
                           adapter's own label and `supports_minting`, so a sixth
                           adapter needs no copy change here. */}
-                      {unavailable && adaptersReady && (
+                      {fixedUnavailable && adaptersReady && adapter && (
+                        <p className="px-3 text-xs text-muted-foreground">
+                          {vendor} providers create a key for each person. For
+                          one shared {vendor} key, connect it as{" "}
+                          {typeLabel(adapter.credential_type)}.
+                        </p>
+                      )}
+                      {mintedUnavailable && adaptersReady && (
                         <p className="px-3 text-xs text-muted-foreground">
                           {type ? (
                             <>
@@ -517,7 +579,15 @@ export function ConnectProviderDialog() {
               )}
             </div>
 
-            {adapter?.requires_base_url && (
+            {adapter?.fixed_base_url && (
+              <p className="text-xs text-muted-foreground">
+                Base URL:{" "}
+                <span className="font-mono break-all">
+                  {adapter.fixed_base_url}
+                </span>
+              </p>
+            )}
+            {showBaseUrl && (
               <div className="space-y-2">
                 <Label htmlFor={`${fieldId}-base-url`}>
                   Base URL <span className="text-destructive">*</span>
@@ -554,51 +624,31 @@ export function ConnectProviderDialog() {
             {isMinted && (
               <>
                 {configFields.map((field) => (
-                  <div key={field.name} className="space-y-2">
-                    <Label htmlFor={`${fieldId}-${field.name}`}>
-                      {field.label}
-                      {field.required && (
-                        <span className="text-destructive"> *</span>
-                      )}
-                    </Label>
-                    <Input
-                      id={`${fieldId}-${field.name}`}
-                      inputMode={
-                        field.type === "integer" ? "numeric" : undefined
-                      }
-                      value={state.config[field.name] ?? ""}
-                      onChange={(event) =>
-                        patch({
-                          config: {
-                            ...state.config,
-                            [field.name]: event.target.value,
-                          },
-                        })
-                      }
-                    />
-                    {field.help && (
-                      <p className="text-xs text-muted-foreground">
-                        {field.help}
-                      </p>
-                    )}
-                    {errors[`config.${field.name}`] && (
-                      <p className="text-xs text-destructive">
-                        {errors[`config.${field.name}`]}
-                      </p>
-                    )}
-                  </div>
+                  <AdminConfigFieldInput
+                    key={field.name}
+                    field={field}
+                    id={`${fieldId}-${field.name}`}
+                    value={state.config[field.name] ?? ""}
+                    onChange={(next) =>
+                      patch({
+                        config: { ...state.config, [field.name]: next },
+                      })
+                    }
+                    error={errors[`config.${field.name}`]}
+                  />
                 ))}
-                {/* §9's rule: read, never written. The other half — set a
-                    limit, in the vendor's console — is already carried by the
-                    adapter's own `help` for the project field above, so this
-                    says only the part that is Cinna's to state rather than
-                    repeating the sentence 40 words later. There is no
-                    spend-limit input anywhere: the number lives in the vendor's
-                    console and a copy here would be a second one. */}
-                <p className="text-xs text-muted-foreground">
-                  Cinna only ever reads the project's monthly spend limit —
-                  it never sets one, and never stores a copy of it.
-                </p>
+                {/* §9's rule for a project-capped vendor (OpenAI): read,
+                    never written — the number lives in the vendor's console.
+                    Only for an adapter whose config declares no per-key
+                    limit; one that does (OpenRouter) has Cinna set it, so the
+                    sentence would be false there, and its field help says
+                    what the limit does. */}
+                {!setsKeyLimit && (
+                  <p className="text-xs text-muted-foreground">
+                    Cinna only ever reads the project's monthly spend limit — it
+                    never sets one, and never stores a copy of it.
+                  </p>
+                )}
               </>
             )}
           </fieldset>
@@ -614,6 +664,8 @@ export function ConnectProviderDialog() {
               onChange={patch}
               idPrefix={`${fieldId}-policy`}
               type={type ?? undefined}
+              vendorLabel={vendor}
+              chatOnlyMode={chatOnly}
               conflict={conflict}
               probeModels={probeModels}
               probeDisabled={!canProbe || isSaving}

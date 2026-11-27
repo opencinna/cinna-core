@@ -217,6 +217,8 @@ def test_the_adapter_list_offers_openrouter_and_closes_minimax(
     assert fields["limit_usd"]["type"] == "number"
     assert fields["limit_usd"]["required"] is True
     assert fields["limit_reset"]["type"] == "select"
+    assert fields["limit_usd"]["default"] == 10
+    assert fields["limit_reset"]["default"] == "monthly"
 
     # ── Phase 2: Scoping per type ────────────────────────────────────────
     assert by_type["openai"]["supports_scoped_keys"] is True

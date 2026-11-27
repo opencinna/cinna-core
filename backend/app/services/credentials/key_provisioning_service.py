@@ -616,6 +616,10 @@ class KeyProvisioningService:
             MembershipProvisioningStatus.PROVISIONED.value, None,
             key_access(minted.external_ref),
         )
+        await self._catch_up_key_policy(
+            session, provider, provisioner, secret, claim,
+            dict(minted.external_ref or {}),
+        )
 
     async def _notify(
         self,
@@ -732,8 +736,8 @@ class KeyProvisioningService:
         """Push the Provider's current per-key policy onto every key it minted.
 
         Background, after the edit's commit. A mint already in flight read the
-        old config and may settle with the old limit; its ref records the limit
-        it carries (accepted risk, plan §13).
+        old config; once it settles ``provisioned`` it re-reads the Provider and
+        applies the newer limit itself (``_catch_up_key_policy``).
         """
         create_task_with_error_logging(
             self._reapply_policy(provider_id), "reapply_key_policy"
@@ -766,41 +770,110 @@ class KeyProvisioningService:
         ).all()
         updated = 0
         for membership in rows:
-            ref = dict(membership.external_key_ref or {})
-            original_ref = dict(ref)
-            membership_id = membership.id
-            user_id = membership.user_id
-            try:
-                await provisioner.apply_key_policy(secret, ref, config)
-            except ProviderAdminError as exc:
-                await self._emit_policy_reapply_failed(
-                    session, user_id, parent.id, ref, exc.code
-                )
-                continue
-            ref["limit_usd"] = config.get("limit_usd")
-            ref["limit_reset"] = config.get("limit_reset")
-            # Conditional on the row still holding the same key — the ref
-            # read before the vendor call, compared whole. A rotate that
-            # re-minted meanwhile owns a new ref; writing the stale one over
-            # it would leave the new key live with nothing naming it.
-            session.execute(
-                sa.update(ManagedAICredentialMembership)
-                .where(
-                    col(ManagedAICredentialMembership.id) == membership_id,
-                    col(ManagedAICredentialMembership.status)
-                    == MembershipProvisioningStatus.PROVISIONED.value,
-                    sa.cast(
-                        col(ManagedAICredentialMembership.external_key_ref),
-                        JSONB,
-                    )
-                    == sa.cast(original_ref, JSONB),
-                )
-                .values(external_key_ref=ref)
-                .execution_options(synchronize_session=False)
-            )
-            session.commit()
-            updated += 1
+            if await self._apply_policy_to_key(
+                session,
+                provisioner,
+                secret,
+                config,
+                membership_id=membership.id,
+                user_id=membership.user_id,
+                parent_id=parent.id,
+                ref=dict(membership.external_key_ref or {}),
+            ):
+                updated += 1
         return updated
+
+    async def _apply_policy_to_key(
+        self,
+        session: Session,
+        provisioner: KeyProvisioner,
+        secret: str,
+        config: dict,
+        *,
+        membership_id: uuid.UUID,
+        user_id: uuid.UUID,
+        parent_id: uuid.UUID,
+        ref: dict,
+    ) -> bool:
+        """Push ``config``'s per-key policy onto one provisioned key.
+
+        On a vendor refusal the key keeps its old limit and the holder's feed
+        records ``policy_reapply_failed``. Returns whether the vendor accepted.
+        """
+        original_ref = dict(ref)
+        ref = dict(ref)
+        try:
+            await provisioner.apply_key_policy(secret, ref, config)
+        except ProviderAdminError as exc:
+            await self._emit_policy_reapply_failed(
+                session, user_id, parent_id, ref, exc.code
+            )
+            return False
+        ref["limit_usd"] = config.get("limit_usd")
+        ref["limit_reset"] = config.get("limit_reset")
+        # Conditional on the row still holding the same key — the ref read
+        # before the vendor call, compared whole. A rotate that re-minted
+        # meanwhile owns a new ref; writing the stale one over it would leave
+        # the new key live with nothing naming it.
+        session.execute(
+            sa.update(ManagedAICredentialMembership)
+            .where(
+                col(ManagedAICredentialMembership.id) == membership_id,
+                col(ManagedAICredentialMembership.status)
+                == MembershipProvisioningStatus.PROVISIONED.value,
+                sa.cast(
+                    col(ManagedAICredentialMembership.external_key_ref),
+                    JSONB,
+                )
+                == sa.cast(original_ref, JSONB),
+            )
+            .values(external_key_ref=ref)
+            .execution_options(synchronize_session=False)
+        )
+        session.commit()
+        return True
+
+    async def _catch_up_key_policy(
+        self,
+        session: Session,
+        provider: AIProvider,
+        provisioner: KeyProvisioner,
+        secret: str,
+        claim: "_MintClaim",
+        minted_ref: dict,
+    ) -> None:
+        """Bring a just-settled key onto a policy edited while it was minting.
+
+        The mint read ``provider.config`` before the vendor call, and an edit's
+        re-apply only touches ``provisioned`` rows, so an edit landing in that
+        window would otherwise leave the new key on the old limit until the
+        next edit. Re-read the Provider; if its limit differs from what the
+        mint applied (recorded on the ref), push it now.
+        """
+        if "limit_usd" not in minted_ref and "limit_reset" not in minted_ref:
+            return  # this provisioner sets no per-key policy
+        try:
+            session.refresh(provider)
+        except Exception:
+            # Deleted meanwhile: the parent's deletion sweep owns the key now.
+            restore_session(session)
+            return
+        config = dict(provider.config or {})
+        if (
+            config.get("limit_usd") == minted_ref.get("limit_usd")
+            and config.get("limit_reset") == minted_ref.get("limit_reset")
+        ):
+            return
+        await self._apply_policy_to_key(
+            session,
+            provisioner,
+            secret,
+            config,
+            membership_id=claim.membership_id,
+            user_id=claim.user_id,
+            parent_id=claim.parent_id,
+            ref=minted_ref,
+        )
 
     async def _emit_policy_reapply_failed(
         self,

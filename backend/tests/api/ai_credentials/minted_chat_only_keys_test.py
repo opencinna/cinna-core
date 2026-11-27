@@ -661,3 +661,64 @@ def test_a_limit_reapply_never_overwrites_a_key_rotated_under_it(
     assert row["provisioning_status"] == "provisioned"
     assert row["key_reference"] == "hash_2"
     assert _desktop_keys(client, user["headers"]) == ["sk-or-v1-minted-2"]
+
+
+def test_a_limit_edited_during_a_mint_reaches_the_new_key(
+    client: TestClient, superuser_token_headers: dict[str, str]
+) -> None:
+    """
+    1. Grant; while the mint awaits ``POST /keys`` (config already read, $10 /
+       monthly), the admin edits the limit to $25 / weekly and that edit's
+       re-apply runs — it finds no ``provisioned`` key to update.
+    2. The mint settles ``provisioned`` with the old limit, re-reads the
+       Provider, and pushes the new limit onto the key it just made.
+    3. A later refused re-apply reports the ref as carrying $25: the row
+       records the limit the key actually has.
+    """
+    provider_id = connect_openrouter_provider(client, superuser_token_headers)["id"]
+    user = _new_user(client)
+
+    def edit_limit_mid_mint() -> None:
+        edited = client.patch(
+            f"{PROVIDER_BASE}/{provider_id}",
+            headers=superuser_token_headers,
+            json={"config": {"limit_usd": 25, "limit_reset": "weekly"}},
+        )
+        assert edited.status_code == 200, edited.text
+        # The edit's re-apply runs now, inside the mint's vendor await. A
+        # thread, because this hook is called from inside the draining loop.
+        worker = threading.Thread(target=drain_tasks)
+        worker.start()
+        worker.join()
+
+    with stub_minting_providers(openrouter={"on_mint": edit_limit_mid_mint}) as (
+        _probes,
+        provisioning,
+    ):
+        membership_id = _grant_one(
+            client, superuser_token_headers, provider_id, user
+        )
+        drain_tasks()
+
+    assert provisioning.calls[0].json_body["limit"] == 10  # read before the edit
+    assert provisioning.patched == [
+        ("hash_1", {"limit": 25, "limit_reset": "weekly"})
+    ]
+    row = ai_key_row(client, superuser_token_headers, membership_id)
+    assert row["provisioning_status"] == "provisioned"
+    assert row["key_reference"] == "hash_1"
+
+    with stub_minting_providers(openrouter={"patch_status": 500}):
+        edited = client.patch(
+            f"{PROVIDER_BASE}/{provider_id}",
+            headers=superuser_token_headers,
+            json={"config": {"limit_usd": 30, "limit_reset": "weekly"}},
+        )
+        assert edited.status_code == 200, edited.text
+        drain_tasks()
+    refused = _security_events(
+        client, user["headers"], "admin.ai_credential.policy_reapply_failed"
+    )
+    assert len(refused) == 1, refused
+    assert refused[0]["details"]["external_key_ref"]["limit_usd"] == 25
+    assert refused[0]["details"]["external_key_ref"]["limit_reset"] == "weekly"

@@ -4,12 +4,14 @@ import { Loader2 } from "lucide-react"
 
 import type { AdminAIKeyRow } from "@/client"
 import { RowInfo } from "@/components/Common/ListRow"
+import { RelativeTime } from "@/components/Common/RelativeTime"
 import { Badge } from "@/components/ui/badge"
 import {
   describeProvisionError,
   membershipStatusMeta,
 } from "@/utils/keyProvisioning"
 import { getProviderTypeLabel } from "../LlmProviders/providerTypes"
+import { AccessBadge } from "./AccessBadge"
 import { KeyRowActions } from "./KeyRowActions"
 import { SharedKeyRowActions } from "./SharedKeyRowActions"
 
@@ -19,16 +21,6 @@ const TONE_CLASS = {
   ok: "bg-success",
   error: "bg-destructive",
 } as const
-
-function formatDate(value: string): string {
-  const date = new Date(value)
-  if (Number.isNaN(date.getTime())) return value
-  return date.toLocaleDateString(undefined, {
-    year: "numeric",
-    month: "short",
-    day: "numeric",
-  })
-}
 
 /**
  * Whose key this is.
@@ -110,6 +102,14 @@ function StatusCell({ row }: { row: AdminAIKeyRow }) {
           {describeProvisionError(row.provision_error)}
         </div>
       )}
+      {/* Queued with a reason: an attempt failed and the row is in back-off
+          (a cleanup the vendor refused). Muted. Not while `minting`: Retry
+          keeps the old reason, which would read as the live attempt's. */}
+      {row.provisioning_status === "pending" && row.provision_error && (
+        <div className="truncate text-xs text-muted-foreground">
+          {describeProvisionError(row.provision_error)}
+        </div>
+      )}
     </div>
   )
 }
@@ -161,10 +161,20 @@ export const keyColumns: ColumnDef<AdminAIKeyRow>[] = [
   {
     id: "type",
     header: "Type",
+    // The Provider's type when the key came from one (an OpenRouter key's
+    // credential type is `openai_compatible`, which is not what the admin
+    // connected), else the credential's. The access fact rides here rather
+    // than in a seventh column, which would push the table into a horizontal
+    // scroll at 1024.
     cell: ({ row }) => (
-      <Badge variant="secondary">
-        {getProviderTypeLabel(row.original.type)}
-      </Badge>
+      <div className="flex flex-wrap items-center gap-1">
+        <Badge variant="secondary" className="h-5">
+          {getProviderTypeLabel(
+            row.original.provider_type ?? row.original.type,
+          )}
+        </Badge>
+        <AccessBadge access={row.original.access} />
+      </div>
     ),
   },
   {
@@ -176,9 +186,11 @@ export const keyColumns: ColumnDef<AdminAIKeyRow>[] = [
     id: "created",
     header: "Created",
     cell: ({ row }) => (
-      <span className="text-sm text-muted-foreground">
-        {formatDate(row.original.created_at)}
-      </span>
+      <RelativeTime
+        timestamp={row.original.created_at}
+        showTooltip
+        className="text-sm text-muted-foreground"
+      />
     ),
   },
   {

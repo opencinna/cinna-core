@@ -1,7 +1,7 @@
 import { ChevronDown, ChevronRight, ExternalLink } from "lucide-react"
 import { useState } from "react"
 
-import type { AICredentialTestResult, AICredentialType } from "@/client"
+import type { AICredentialTestResult, AIProviderType } from "@/client"
 import { ModelOverrideField } from "@/components/Admin/LlmProviders/ModelOverrideField"
 import {
   type AutoProvisionConflict,
@@ -10,6 +10,7 @@ import {
   providerModelsDocUrl,
   SDK_MODE_OPTIONS,
 } from "@/components/Admin/LlmProviders/providerTypes"
+import type { ChatOnlyMode } from "@/components/Admin/LlmProviders/useProviderAdapters"
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert"
 import { Checkbox } from "@/components/ui/checkbox"
 import { Input } from "@/components/ui/input"
@@ -26,6 +27,12 @@ import { USER_ROLE_OPTIONS } from "@/utils/userRoles"
  * with.
  */
 export interface ProvisioningPolicyValue {
+  /**
+   * Whether keys this Provider creates are asked for with chat-only access.
+   * Meaningful only where `chatOnlyMode` is not `hidden`; the host decides
+   * whether to send it.
+   */
+  chat_only: boolean
   auto_provision_roles: string[]
   set_as_default: boolean
   set_user_sdk_defaults: boolean
@@ -40,6 +47,8 @@ export interface ProvisioningPolicyValue {
 }
 
 export const EMPTY_PROVISIONING_POLICY: ProvisioningPolicyValue = {
+  // On for a new Provider: the narrower key is the one to start from.
+  chat_only: true,
   auto_provision_roles: [],
   set_as_default: false,
   set_user_sdk_defaults: false,
@@ -57,7 +66,16 @@ interface ProvisioningPolicyFieldsProps {
   /** Unique per host instance; every control id is derived from it. */
   idPrefix: string
   /** The provider's vendor, for the vendor's own model-list link. */
-  type: AICredentialType | undefined
+  type: AIProviderType | undefined
+  /** The vendor's display label, for the *Chat features only* helper. */
+  vendorLabel: string
+  /** How *Chat features only* shows, from the adapter (`chatOnlyMode`). */
+  chatOnlyMode: ChatOnlyMode
+  /**
+   * The edit sheet's case: the switch changes keys created from now on, and
+   * the helper says so. Off in the create wizard, where no key exists yet.
+   */
+  chatOnlyAppliesForward?: boolean
   /** The 409 the server raises when another provider owns a claimed slot. */
   conflict: AutoProvisionConflict | null
   /** Fetch a live model list for the two override pickers. */
@@ -75,7 +93,7 @@ interface ProvisioningPolicyFieldsProps {
 }
 
 /**
- * The five blocks that say who receives this provider's key, shared verbatim
+ * The blocks (five, six with *Chat features only*) that say who receives this provider's key, shared verbatim
  * by the create wizard's last step and the edit sheet's last section.
  *
  * One component rather than two, because the two surfaces must not drift in
@@ -100,6 +118,9 @@ export function ProvisioningPolicyFields({
   onChange,
   idPrefix,
   type,
+  vendorLabel,
+  chatOnlyMode,
+  chatOnlyAppliesForward = false,
   conflict,
   probeModels,
   probeDisabled,
@@ -154,8 +175,9 @@ export function ProvisioningPolicyFields({
         </div>
         <p className="text-xs text-muted-foreground">
           Applied when an account is created. Changing someone's role later
-          never grants or revokes a key — use <strong>Apply to existing
-          users</strong> for accounts that already exist.
+          never grants or revokes a key — use{" "}
+          <strong>Apply to existing users</strong> for accounts that already
+          exist.
         </p>
         {conflict && (
           <Alert variant="destructive">
@@ -166,6 +188,37 @@ export function ProvisioningPolicyFields({
           </Alert>
         )}
       </div>
+
+      {/* 1a — what each new key is asked for. Above the default switch, in
+          its skeleton. The copy describes what Cinna *asks* the vendor for,
+          never what the vendor enforces: that has not been verified. */}
+      {chatOnlyMode !== "hidden" && (
+        <div className="flex items-start justify-between gap-4 rounded-md border p-3">
+          <div className="min-w-0 space-y-0.5">
+            <Label
+              htmlFor={`${idPrefix}-chat-only`}
+              className="text-sm font-medium"
+            >
+              Chat features only
+            </Label>
+            <p className="text-xs text-muted-foreground">
+              {chatOnlyMode === "locked"
+                ? `${vendorLabel} keys can only call models, so this is always on.`
+                : `Asks ${vendorLabel} for keys limited to the chat features Cinna uses.${
+                    chatOnlyAppliesForward
+                      ? " Changes apply to keys created from now on; rotate a key to change its access."
+                      : ""
+                  }`}
+            </p>
+          </div>
+          <Switch
+            id={`${idPrefix}-chat-only`}
+            disabled={disabled || chatOnlyMode === "locked"}
+            checked={chatOnlyMode === "locked" || value.chat_only}
+            onCheckedChange={(checked) => onChange({ chat_only: checked })}
+          />
+        </div>
+      )}
 
       {/* 2 — the "extra key" switch (§9's headline configuration) */}
       <div className="flex items-start justify-between gap-4 rounded-md border p-3">

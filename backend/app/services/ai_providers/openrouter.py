@@ -122,6 +122,7 @@ class OpenRouterKeyProvisioner:
                     "label": "Spend limit per key (USD)",
                     "type": "number",
                     "required": True,
+                    "default": _DEFAULT_LIMIT_USD,
                     "help": (
                         "Set on every key this provider creates. Changing it "
                         "updates the keys members already hold."
@@ -133,6 +134,7 @@ class OpenRouterKeyProvisioner:
                     "type": "select",
                     "options": [*_LIMIT_RESETS, None],
                     "required": False,
+                    "default": _DEFAULT_LIMIT_RESET,
                 },
             ]
         }

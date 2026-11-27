@@ -1,7 +1,6 @@
 import { useQuery } from "@tanstack/react-query"
-
+import type { AIProviderType } from "@/client"
 import { AdminAiProvidersService, type ProviderAdapterPublic } from "@/client"
-import type { AICredentialType } from "@/client"
 import { getProviderTypeLabel } from "./providerTypes"
 
 /**
@@ -32,7 +31,7 @@ export const PROVIDER_ADAPTERS_QUERY_KEY = [
 export interface UseProviderAdaptersResult {
   adapters: ProviderAdapterPublic[]
   /** The adapter for a type, or `undefined` while the list is still loading. */
-  adapterFor: (type: AICredentialType) => ProviderAdapterPublic | undefined
+  adapterFor: (type: AIProviderType) => ProviderAdapterPublic | undefined
   /**
    * The vendor's display label.
    *
@@ -40,7 +39,7 @@ export interface UseProviderAdaptersResult {
    * before this query answers, and the case where it errors outright, are both
    * real: a fallback of `type` renders `minimax` to an administrator.
    */
-  typeLabel: (type: AICredentialType) => string
+  typeLabel: (type: AIProviderType) => string
   /**
    * Whether per-user keys can be minted for this type.
    *
@@ -55,7 +54,7 @@ export interface UseProviderAdaptersResult {
    * `false` while the list is loading, so a control gated on it stays off
    * until the server has actually said yes. Loading is not a yes.
    */
-  supportsMinting: (type: AICredentialType) => boolean
+  supportsMinting: (type: AIProviderType) => boolean
   isPending: boolean
   isError: boolean
 }
@@ -70,15 +69,15 @@ export function useProviderAdapters(enabled = true): UseProviderAdaptersResult {
   })
 
   const adapters = data?.data ?? []
-  const adapterFor = (type: AICredentialType) =>
+  const adapterFor = (type: AIProviderType) =>
     adapters.find((adapter) => adapter.type === type)
 
   return {
     adapters,
     adapterFor,
-    typeLabel: (type: AICredentialType) =>
+    typeLabel: (type: AIProviderType) =>
       adapterFor(type)?.label ?? getProviderTypeLabel(type),
-    supportsMinting: (type: AICredentialType) =>
+    supportsMinting: (type: AIProviderType) =>
       adapterFor(type)?.supports_minting === true,
     isPending: enabled && isPending,
     isError,
@@ -98,20 +97,47 @@ export interface AdminConfigField {
   label: string
   required: boolean
   help?: string
-  /** `"integer"` renders a number input and submits a number. */
+  /**
+   * `"integer"` and `"number"` render a number input and submit a number;
+   * `"select"` renders a `Select` over `options`. Anything else is text.
+   */
   type?: string
+  /**
+   * The choices of a `"select"` field, in the schema's order. A `null` entry
+   * is a real wire value ("never", for a limit that does not reset), so it is
+   * kept rather than filtered out.
+   */
+  options?: (string | null)[]
+  /**
+   * The value a new Provider starts with, when the schema states one. The
+   * create wizard pre-fills it; absent means the field starts blank.
+   */
+  default?: string | number | null
+}
+
+/** Whether a config field submits a number rather than a string. */
+export function isNumericConfigField(field: AdminConfigField): boolean {
+  return field.type === "integer" || field.type === "number"
 }
 
 /** The declared fields, or `[]` for an adapter that cannot mint. */
 export function adminConfigFields(
   adapter: ProviderAdapterPublic | undefined,
 ): AdminConfigField[] {
-  const raw = (adapter?.admin_config_schema as { fields?: unknown } | null)?.fields
+  const raw = (adapter?.admin_config_schema as { fields?: unknown } | null)
+    ?.fields
   if (!Array.isArray(raw)) return []
   return raw.flatMap((entry) => {
     if (!entry || typeof entry !== "object") return []
     const field = entry as Record<string, unknown>
-    if (typeof field.name !== "string" || typeof field.label !== "string") return []
+    if (typeof field.name !== "string" || typeof field.label !== "string")
+      return []
+    const options = Array.isArray(field.options)
+      ? field.options.filter(
+          (option): option is string | null =>
+            option === null || typeof option === "string",
+        )
+      : undefined
     return [
       {
         name: field.name,
@@ -119,7 +145,37 @@ export function adminConfigFields(
         required: field.required === true,
         help: typeof field.help === "string" ? field.help : undefined,
         type: typeof field.type === "string" ? field.type : undefined,
+        options,
+        default:
+          field.default === null ||
+          typeof field.default === "string" ||
+          typeof field.default === "number"
+            ? field.default
+            : undefined,
       },
     ]
   })
+}
+
+/**
+ * How the *Chat features only* control shows for a Provider, from its adapter
+ * alone — never from a client-side list of vendor types.
+ *
+ * - `hidden` — a `fixed_key` Provider (its key is pasted, not created, so
+ *   there is nothing to ask the vendor for), an adapter that cannot ask for a
+ *   narrower key, or no adapter yet (loading is not a yes).
+ * - `locked` — the vendor's keys can only call models anyway, so the setting
+ *   is on and cannot be turned off.
+ * - `editable` — the admin chooses.
+ */
+export type ChatOnlyMode = "hidden" | "editable" | "locked"
+
+export function chatOnlyMode(
+  adapter: ProviderAdapterPublic | undefined,
+  kind: string,
+): ChatOnlyMode {
+  if (!adapter || kind !== "minted" || !adapter.supports_scoped_keys) {
+    return "hidden"
+  }
+  return adapter.scoped_keys_forced ? "locked" : "editable"
 }

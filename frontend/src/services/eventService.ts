@@ -103,6 +103,11 @@ export const EventTypes = {
   IMPROVEMENT_REQUEST_CREATED: "improvement_request_created",
   IMPROVEMENT_REQUEST_UPDATED: "improvement_request_updated",
 
+  // Per-user AI key provisioning — emitted to the acting admin's room on every
+  // status step of an interactive mint (grant / retry / rotate). Drives the
+  // keys list and the provision dialog's live result step.
+  AI_KEY_PROVISIONING_UPDATED: "ai_key_provisioning_updated",
+
   // Generic notification
   NOTIFICATION: "notification",
 } as const

@@ -4,35 +4,40 @@ import { useEffect, useMemo, useRef, useState } from "react"
 import {
   AdminAiProvidersService,
   AdminLlmProvidersService,
-  type AIProviderConfigInput,
   type AIProviderPublic,
   type AIProviderUpdate,
 } from "@/client"
 import type { ApiError } from "@/client/core/ApiError"
 import {
+  AdminConfigFieldInput,
+  configFieldError,
+  configPayload,
+  sameConfigValue,
+} from "@/components/Admin/AiProviders/AdminConfigFieldInput"
+import {
   ProvisioningPolicyFields,
   type ProvisioningPolicyValue,
 } from "@/components/Admin/AiProviders/ProvisioningPolicyFields"
 import {
-  adminConfigFields,
-  useProviderAdapters,
-} from "@/components/Admin/LlmProviders/useProviderAdapters"
-import {
   AI_PROVIDERS_QUERY_KEY,
-  aiProviderKindLabel,
   type AutoProvisionConflict,
+  aiProviderKindLabel,
   MANAGED_CREDENTIALS_QUERY_PREFIX,
   parseAutoProvisionConflict,
   parseAvailableModels,
   stripProviderPrefix,
 } from "@/components/Admin/LlmProviders/providerTypes"
+import {
+  adminConfigFields,
+  chatOnlyMode,
+  useProviderAdapters,
+} from "@/components/Admin/LlmProviders/useProviderAdapters"
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
 import { LoadingButton } from "@/components/ui/loading-button"
 import { Separator } from "@/components/ui/separator"
-import { Skeleton } from "@/components/ui/skeleton"
 import {
   Sheet,
   SheetContent,
@@ -41,6 +46,7 @@ import {
   SheetHeader,
   SheetTitle,
 } from "@/components/ui/sheet"
+import { Skeleton } from "@/components/ui/skeleton"
 import useCustomToast from "@/hooks/useCustomToast"
 import { handleError } from "@/utils"
 
@@ -69,6 +75,7 @@ function providerToState(provider: AIProviderPublic): EditState {
     base_url: provider.base_url ?? "",
     model: provider.model ?? "",
     config,
+    chat_only: provider.chat_only ?? false,
     auto_provision_roles: [...(provider.auto_provision_roles ?? [])],
     set_as_default: provider.set_as_default ?? false,
     set_user_sdk_defaults: provider.set_user_sdk_defaults ?? false,
@@ -149,6 +156,13 @@ export function EditProviderSheet({
     () => (isMinted ? adminConfigFields(adapter) : []),
     [adapter, isMinted],
   )
+  const chatOnly = chatOnlyMode(adapter, provider.kind)
+  // A per-key spend limit in the config means Cinna *sets* the limit (and
+  // re-applies a change to every key), which is the opposite of the
+  // read-only project limit the other minted vendor has.
+  const setsKeyLimit = configFields.some((field) => field.name === "limit_usd")
+  // A fixed endpoint (OpenRouter) is a fact, not a field.
+  const showBaseUrl = !!adapter?.requires_base_url && !adapter.fixed_base_url
 
   useEffect(() => {
     if (!open) return
@@ -172,7 +186,9 @@ export function EditProviderSheet({
     AdminLlmProvidersService.testManagedAiCredentialConnection({
       managedCredentialId: provider.owned_credential_id,
       requestBody: {
-        type: provider.type,
+        // The member key's type, which the probe speaks; the Provider type is
+        // a superset of it.
+        type: provider.credential_type,
         base_url: state.base_url.trim() || undefined,
       },
     })
@@ -211,16 +227,15 @@ export function EditProviderSheet({
     if (!adaptersReady) return
     const nextErrors: Record<string, string> = {}
     if (state.name.trim() === "") nextErrors.name = "Name is required"
-    if (adapter?.requires_base_url && state.base_url.trim() === "") {
+    if (showBaseUrl && state.base_url.trim() === "") {
       nextErrors.base_url = "Base URL is required for this type"
     }
     if (adapter?.requires_model && state.model.trim() === "") {
       nextErrors.model = "Model is required for this type"
     }
     for (const field of configFields) {
-      if (field.required && (state.config[field.name] ?? "").trim() === "") {
-        nextErrors[`config.${field.name}`] = `${field.label} is required`
-      }
+      const message = configFieldError(field, state.config[field.name])
+      if (message) nextErrors[`config.${field.name}`] = message
     }
     setErrors(nextErrors)
     if (Object.keys(nextErrors).length > 0) return
@@ -241,20 +256,19 @@ export function EditProviderSheet({
       configFields.length > 0 &&
       configFields.some(
         (field) =>
-          (state.config[field.name] ?? "") !== (opened.config[field.name] ?? ""),
+          !sameConfigValue(state.config[field.name], opened.config[field.name]),
       )
     ) {
       // Built from the schema's own field names, never from a hardcoded list:
       // the adapter says which keys its configuration has, and this sends
-      // exactly those. A key it does not declare is a 422 rather than a silent
-      // drop, which is why the shape must come from the schema.
-      const config: Record<string, string | null> = {}
-      for (const field of configFields) {
-        config[field.name] = (state.config[field.name] ?? "").trim() || null
-      }
-      // Double cast, deliberately: see the same site in `ConnectProviderDialog`
-      // — the keys come from the adapter's schema and must not be named here.
-      body.config = config as unknown as AIProviderConfigInput
+      // exactly those. An update replaces the config as sent, so a blank
+      // field goes as `null`.
+      body.config = configPayload(configFields, state.config, {
+        omitEmpty: false,
+      })
+    }
+    if (chatOnly === "editable" && state.chat_only !== opened.chat_only) {
+      body.chat_only = state.chat_only
     }
     if (!sameSet(state.auto_provision_roles, opened.auto_provision_roles)) {
       body.auto_provision_roles = state.auto_provision_roles
@@ -276,7 +290,9 @@ export function EditProviderSheet({
     // Diffed as parsed lists rather than as raw text: reflowing the textarea's
     // whitespace is not a change, and sending one writes through to members.
     const nextAvailable = parseAvailableModels(state.available_models)
-    if (!sameSet(nextAvailable, parseAvailableModels(opened.available_models))) {
+    if (
+      !sameSet(nextAvailable, parseAvailableModels(opened.available_models))
+    ) {
       body.available_models = nextAvailable
     }
     for (const field of [
@@ -374,7 +390,15 @@ export function EditProviderSheet({
               </p>
             )}
 
-            {adapter?.requires_base_url && (
+            {adapter?.fixed_base_url && (
+              <p className="text-xs text-muted-foreground">
+                Base URL:{" "}
+                <span className="font-mono break-all">
+                  {adapter.fixed_base_url}
+                </span>
+              </p>
+            )}
+            {showBaseUrl && (
               <div className="space-y-2">
                 <Label htmlFor={`edit-${provider.id}-base-url`}>
                   Base URL <span className="text-destructive">*</span>
@@ -412,43 +436,30 @@ export function EditProviderSheet({
             {isMinted ? (
               <>
                 {configFields.map((field) => (
-                  <div key={field.name} className="space-y-2">
-                    <Label htmlFor={`edit-${provider.id}-${field.name}`}>
-                      {field.label}
-                      {field.required && (
-                        <span className="text-destructive"> *</span>
-                      )}
-                    </Label>
-                    <Input
-                      id={`edit-${provider.id}-${field.name}`}
-                      inputMode={field.type === "integer" ? "numeric" : undefined}
-                      value={state.config[field.name] ?? ""}
-                      disabled={isSaving}
-                      onChange={(event) =>
-                        patch({
-                          config: {
-                            ...state.config,
-                            [field.name]: event.target.value,
-                          },
-                        })
-                      }
-                    />
-                    {field.help && (
-                      <p className="text-xs text-muted-foreground">
-                        {field.help}
-                      </p>
-                    )}
-                    {errors[`config.${field.name}`] && (
-                      <p className="text-xs text-destructive">
-                        {errors[`config.${field.name}`]}
-                      </p>
-                    )}
-                  </div>
+                  <AdminConfigFieldInput
+                    key={field.name}
+                    field={field}
+                    id={`edit-${provider.id}-${field.name}`}
+                    value={state.config[field.name] ?? ""}
+                    disabled={isSaving}
+                    blankIsNull
+                    onChange={(next) =>
+                      patch({
+                        config: { ...state.config, [field.name]: next },
+                      })
+                    }
+                    error={errors[`config.${field.name}`]}
+                  />
                 ))}
-                <p className="text-xs text-muted-foreground">
-                  Cinna only ever reads the project's monthly spend limit —
-                  it never sets one, and never stores a copy of it.
-                </p>
+                {/* A per-key limit's own field help already says a change
+                    re-applies to existing keys; this sentence is for the
+                    adapters that leave the limit to the vendor's console. */}
+                {!setsKeyLimit && (
+                  <p className="text-xs text-muted-foreground">
+                    Cinna only ever reads the project's monthly spend limit — it
+                    never sets one, and never stores a copy of it.
+                  </p>
+                )}
                 <p className="text-xs text-muted-foreground">
                   Per-user keys are created and revoked one at a time, so there
                   is no single key here to replace.
@@ -490,6 +501,9 @@ export function EditProviderSheet({
               onChange={patch}
               idPrefix={`edit-${provider.id}`}
               type={provider.type}
+              vendorLabel={vendor}
+              chatOnlyMode={chatOnly}
+              chatOnlyAppliesForward
               conflict={conflict}
               probeModels={probeModels}
               probeDisabled={!canProbe || isSaving}

@@ -282,6 +282,7 @@ class StubOpenRouterProvisioner(OpenRouterKeyProvisioner):
         patch_status: int | None = None,
         omit_hash: bool = False,
         on_patch=None,
+        on_mint=None,
     ) -> None:
         self.recorder = recorder
         self.mint_status = mint_status
@@ -294,6 +295,10 @@ class StubOpenRouterProvisioner(OpenRouterKeyProvisioner):
         #: answers — the window in which a policy re-apply awaits the vendor
         #: and a concurrent rotate can re-mint the row under it.
         self.on_patch = on_patch
+        #: Called once, inside the first ``POST /keys`` and before it answers —
+        #: the window in which a mint has read the Provider's config and an
+        #: admin edit of that config can land.
+        self.on_mint = on_mint
 
     async def _call(
         self,
@@ -310,6 +315,9 @@ class StubOpenRouterProvisioner(OpenRouterKeyProvisioner):
             return {"data": []}
 
         if path == "/keys" and method == "POST":
+            if self.on_mint is not None:
+                hook, self.on_mint = self.on_mint, None
+                hook()
             if self.mint_status is not None:
                 raise _http_error(self.mint_status)
             index = len(self.recorder.minted) + 1

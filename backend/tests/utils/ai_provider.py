@@ -105,7 +105,7 @@ def stub_minting_providers(
 
     OpenRouter gets a :class:`StubOpenRouterProvisioner` configured by the
     ``openrouter`` dict (``mint_status``, ``revoke_status``, ``patch_status``,
-    ``omit_hash``, ``on_patch``); it shares the administration recorder.
+    ``omit_hash``, ``on_patch``, ``on_mint``); it shares the administration recorder.
 
     Yields both recorders: probes, and administration calls.
     """

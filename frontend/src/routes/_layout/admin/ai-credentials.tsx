@@ -1,22 +1,28 @@
-import { useQuery } from "@tanstack/react-query"
+import { useQuery, useQueryClient } from "@tanstack/react-query"
 import { createFileRoute, redirect, useNavigate } from "@tanstack/react-router"
-import { AlertTriangle } from "lucide-react"
+import { AlertTriangle, Plus } from "lucide-react"
 import { useCallback, useEffect, useState } from "react"
 
 import {
   AdminLlmProvidersService,
   type ManagedAICredentialPublic,
 } from "@/client"
+import { AI_KEYS_QUERY_PREFIX } from "@/components/Admin/AiKeys/aiKeys"
 import { KeysTab } from "@/components/Admin/AiKeys/KeysTab"
+import { ProvisionCredentialDialog } from "@/components/Admin/AiKeys/ProvisionCredentialDialog"
 import { ConnectProviderDialog } from "@/components/Admin/AiProviders/ConnectProviderDialog"
 import { ProvidersTab } from "@/components/Admin/AiProviders/ProvidersTab"
 import { ManagedCredentialDialog } from "@/components/Admin/LlmProviders/ManagedCredentialDialog"
-import { MANAGED_CREDENTIALS_QUERY_PREFIX } from "@/components/Admin/LlmProviders/providerTypes"
+import {
+  AI_PROVIDERS_QUERY_KEY,
+  MANAGED_CREDENTIALS_QUERY_PREFIX,
+} from "@/components/Admin/LlmProviders/providerTypes"
 import { HashTabs, type TabConfig } from "@/components/Common/HashTabs"
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert"
 import { Button } from "@/components/ui/button"
 import useAuth, { isLoggedIn } from "@/hooks/useAuth"
 import useCustomToast from "@/hooks/useCustomToast"
+import { EventTypes, useEventSubscription } from "@/hooks/useEventBus"
 import { usePageHeader } from "@/routes/_layout"
 import { APP_NAME } from "@/utils"
 
@@ -78,6 +84,30 @@ function AdminAiCredentials() {
   const { showSuccessToast } = useCustomToast()
   const search = Route.useSearch()
   const navigate = useNavigate()
+  const queryClient = useQueryClient()
+
+  // The header's "Provision credential" opens the source picker; choosing
+  // *Manually* there closes it and opens the manual form — chained, never
+  // stacked.
+  const [provisionOpen, setProvisionOpen] = useState(false)
+  const [manualOpen, setManualOpen] = useState(false)
+
+  // One subscription for the page: every step of an interactive mint this
+  // admin started (grant, retry, rotate) refetches the keys — the table and
+  // the provision dialog's live results both read under this prefix. A
+  // settled key also changes the providers' member counts and the records'
+  // key-state summaries. No toast: the rows are the feedback. The Keys tab's
+  // in-flight poll stays as the fallback for keys settled by the scheduler.
+  useEventSubscription(EventTypes.AI_KEY_PROVISIONING_UPDATED, (event) => {
+    void queryClient.invalidateQueries({ queryKey: AI_KEYS_QUERY_PREFIX })
+    const status = event.meta?.status
+    if (status === "provisioned" || status === "failed") {
+      void queryClient.invalidateQueries({ queryKey: AI_PROVIDERS_QUERY_KEY })
+      void queryClient.invalidateQueries({
+        queryKey: MANAGED_CREDENTIALS_QUERY_PREFIX,
+      })
+    }
+  })
 
   // The hand-off, latched out of the URL and then stripped from it, the same
   // way `credential/$credentialId` latches `?new=1`: a refresh or a Back must
@@ -206,7 +236,10 @@ function AdminAiCredentials() {
         </div>
         <div className="flex items-center gap-2">
           {tab === "keys" ? (
-            <ManagedCredentialDialog mode="create" />
+            <Button onClick={() => setProvisionOpen(true)}>
+              <Plus className="mr-2 h-4 w-4" />
+              Provision credential
+            </Button>
           ) : (
             <ConnectProviderDialog />
           )}
@@ -283,9 +316,25 @@ function AdminAiCredentials() {
           />
         )}
 
-        {/* Controlled, and mounted only while the hand-off is live: the page
-            header already carries this dialog's own uncontrolled instance for
-            an admin who came here to create a credential from scratch. */}
+        <ProvisionCredentialDialog
+          open={provisionOpen}
+          onOpenChange={setProvisionOpen}
+          onChooseManual={() => setManualOpen(true)}
+        />
+        {/* The manual create form, reached from the provision dialog's
+            *Manually* tile once that dialog has closed. Mounted only while
+            open, so each visit starts from an empty form. */}
+        {manualOpen && (
+          <ManagedCredentialDialog
+            mode="create"
+            open
+            onOpenChange={(open) => {
+              if (!open) setManualOpen(false)
+            }}
+          />
+        )}
+
+        {/* Controlled, and mounted only while the hand-off is live. */}
         {handoff && (
           <ManagedCredentialDialog
             mode="create"

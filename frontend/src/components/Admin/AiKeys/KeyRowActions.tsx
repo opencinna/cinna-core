@@ -15,10 +15,12 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog"
+import { Checkbox } from "@/components/ui/checkbox"
 import {
   DropdownMenuItem,
   DropdownMenuSeparator,
 } from "@/components/ui/dropdown-menu"
+import { Label } from "@/components/ui/label"
 import useCustomToast from "@/hooks/useCustomToast"
 import { handleError } from "@/utils"
 import {
@@ -26,6 +28,10 @@ import {
   blockedFromError,
   MANAGED_CREDENTIALS_QUERY_PREFIX,
 } from "../LlmProviders/providerTypes"
+import {
+  chatOnlyMode,
+  useProviderAdapters,
+} from "../LlmProviders/useProviderAdapters"
 import { AI_KEYS_QUERY_PREFIX } from "./aiKeys"
 
 /**
@@ -47,6 +53,18 @@ export function KeyRowActions({ row }: { row: AdminAIKeyRow }) {
   // Set only by a 409 on revoke: the impact is knowable only after the attempt,
   // so the dialog stays open and swaps its body for what came back.
   const [blocked, setBlocked] = useState<BlockedMember[] | null>(null)
+  // What the replacement key is asked for. Seeded from the Provider's current
+  // setting each time the confirm opens.
+  const [rotateChatOnly, setRotateChatOnly] = useState(false)
+
+  // Read only while the rotate confirm is open; the registry is cached for
+  // the page, so this is no extra request per row.
+  const { adapterFor, typeLabel } = useProviderAdapters(confirm === "rotate")
+  // A per-user row is always a minted key; the adapter decides the rest.
+  // `hidden` while the adapters list is loading, so nothing flickers on.
+  const rotateMode = row.provider_type
+    ? chatOnlyMode(adapterFor(row.provider_type), "minted")
+    : "hidden"
 
   const holder = row.holder_email ?? "this member"
 
@@ -63,7 +81,7 @@ export function KeyRowActions({ row }: { row: AdminAIKeyRow }) {
   const retryMutation = useMutation({
     mutationFn: () =>
       AdminAiKeysService.retryAiKey({ membershipId: membershipId! }),
-    onSuccess: () => showSuccessToast("Key creation queued again."),
+    onSuccess: () => showSuccessToast("Key creation started."),
     onError: (error: ApiError) => handleError.call(showErrorToast, error),
     onSettled: invalidate,
   })
@@ -78,12 +96,15 @@ export function KeyRowActions({ row }: { row: AdminAIKeyRow }) {
   })
 
   const rotateMutation = useMutation({
-    mutationFn: () =>
-      AdminAiKeysService.rotateAiKey({ membershipId: membershipId! }),
+    // A body only when the admin had the choice; otherwise the server
+    // applies the Provider's own setting.
+    mutationFn: (chatOnly: boolean | null) =>
+      AdminAiKeysService.rotateAiKey({
+        membershipId: membershipId!,
+        requestBody: chatOnly === null ? undefined : { chat_only: chatOnly },
+      }),
     onSuccess: () => {
-      showSuccessToast(
-        "Key rotation queued. A new key arrives within a minute.",
-      )
+      showSuccessToast("Key rotation started.")
       setConfirm(null)
     },
     onError: (error: ApiError) => handleError.call(showErrorToast, error),
@@ -139,7 +160,12 @@ export function KeyRowActions({ row }: { row: AdminAIKeyRow }) {
           <CheckCircle2 />
           Set as their default
         </DropdownMenuItem>
-        <DropdownMenuItem onClick={() => setConfirm("rotate")}>
+        <DropdownMenuItem
+          onClick={() => {
+            setRotateChatOnly(row.provider_chat_only === true)
+            setConfirm("rotate")
+          }}
+        >
           <RotateCw />
           Rotate key
         </DropdownMenuItem>
@@ -164,11 +190,36 @@ export function KeyRowActions({ row }: { row: AdminAIKeyRow }) {
           <AlertDialogHeader>
             <AlertDialogTitle>Rotate the key for {holder}?</AlertDialogTitle>
             <AlertDialogDescription>
-              Their current key is destroyed at the provider straight away. A
-              new one is created within a minute, and until it arrives they have
-              no key.
+              Their current key is destroyed at the provider straight away and a
+              new one is created now. Until it arrives they have no key.
             </AlertDialogDescription>
           </AlertDialogHeader>
+          {rotateMode !== "hidden" && (
+            <div className="space-y-1">
+              <div className="flex items-center gap-2">
+                <Checkbox
+                  id={`rotate-chat-only-${membershipId}`}
+                  checked={rotateMode === "locked" || rotateChatOnly}
+                  disabled={rotateMode === "locked" || rotateMutation.isPending}
+                  onCheckedChange={(checked) =>
+                    setRotateChatOnly(checked === true)
+                  }
+                />
+                <Label
+                  htmlFor={`rotate-chat-only-${membershipId}`}
+                  className="text-sm font-normal"
+                >
+                  Chat features only
+                </Label>
+              </div>
+              {rotateMode === "locked" && row.provider_type && (
+                <p className="pl-6 text-xs text-muted-foreground">
+                  {typeLabel(row.provider_type)} keys can only call models, so
+                  this is always on.
+                </p>
+              )}
+            </div>
+          )}
           <AlertDialogFooter>
             <AlertDialogCancel disabled={rotateMutation.isPending}>
               Cancel
@@ -177,7 +228,9 @@ export function KeyRowActions({ row }: { row: AdminAIKeyRow }) {
               disabled={rotateMutation.isPending}
               onClick={(event) => {
                 event.preventDefault()
-                rotateMutation.mutate()
+                rotateMutation.mutate(
+                  rotateMode === "editable" ? rotateChatOnly : null,
+                )
               }}
             >
               Rotate key

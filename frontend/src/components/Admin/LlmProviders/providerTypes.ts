@@ -1,4 +1,4 @@
-import type { AICredentialType } from "@/client"
+import type { AICredentialType, AIProviderType } from "@/client"
 import { ApiError } from "@/client/core/ApiError"
 import { userRoleLabel } from "@/utils/userRoles"
 
@@ -52,15 +52,20 @@ export const PROVIDER_TYPE_OPTIONS: {
  * otherwise have to open a query just to spell a word, and for the first paint
  * before that query answers.
  */
-const PROVIDER_TYPE_LABELS: Record<AICredentialType, string> = {
+const PROVIDER_TYPE_LABELS: Record<AIProviderType, string> = {
   anthropic: "Anthropic",
   openai: "OpenAI",
   openai_compatible: "OpenAI Compatible",
   google: "Google",
   minimax: "MiniMax",
+  openrouter: "OpenRouter",
 }
 
-export function getProviderTypeLabel(type: AICredentialType): string {
+/**
+ * Takes the **Provider** type vocabulary, a superset of the credential type,
+ * so a credential's `type` passes as well as a Provider's.
+ */
+export function getProviderTypeLabel(type: AIProviderType): string {
   // The `Record` above is the drift-catcher and stays that way. This fallback
   // is for the other case — a value off the wire outside the union, which the
   // compiler cannot rule out.
@@ -189,7 +194,7 @@ export function parseAvailableModels(raw: string | undefined): string[] {
 // Official "available models" documentation page per type. `openai_compatible`
 // has no canonical page (the model list depends on the configured endpoint),
 // so it is intentionally absent and the link is omitted for that type.
-const PROVIDER_MODELS_DOC_URL: Partial<Record<AICredentialType, string>> = {
+const PROVIDER_MODELS_DOC_URL: Partial<Record<AIProviderType, string>> = {
   anthropic: "https://platform.claude.com/docs/en/about-claude/models/overview",
   google: "https://ai.google.dev/gemini-api/docs/models",
   openai: "https://developers.openai.com/api/docs/models",
@@ -197,7 +202,7 @@ const PROVIDER_MODELS_DOC_URL: Partial<Record<AICredentialType, string>> = {
 
 /** The vendor's own model list page, or `undefined` when it has none. */
 export function providerModelsDocUrl(
-  type: AICredentialType | undefined,
+  type: AIProviderType | undefined,
 ): string | undefined {
   return type ? PROVIDER_MODELS_DOC_URL[type] : undefined
 }
