@@ -63,7 +63,30 @@ content sync, frontend surfaces, and tests.
   `<LocalAgentKitCard />` on the Interface tab
 - `frontend/nginx.conf` — `location ~ ^/agent-start(/|$)` proxy block
 
-### Tests
+#### The credential reader (`templates/agent/scripts/cinna_credentials.py`, `HELPER_VERSION` 1.29.0)
+
+Ships in every agent folder and is copied to `knowledge/local-kit/` by the sync. Besides the
+file chain (`CINNA_CREDENTIALS_PATH`, `credentials/credentials.json`, legacy root object,
+environment, `credentials/.env`) it has a broker source, used when `CINNA_CREDENTIALS_URL` is
+set (contract 1.29.0, Cinna Desktop's Credentials Lock; cloud never sets it):
+
+- **Env vars:** `CINNA_CREDENTIALS_URL`, `CINNA_CREDENTIALS_TOKEN`, `CINNA_CREDENTIALS_SCRATCH`;
+  `CINNA_CREDENTIALS_PATH` is ignored.
+- **`_broker_entries(url, label)`:** `POST {}` with the bearer, no proxy (`ProxyHandler({})`),
+  120 s timeout. Status -> error: `423` or connection refused -> `CredentialLocked`; `401`,
+  `403`, other statuses, unreachable or truncated answers, a body without a `credentials`
+  array -> `CredentialError`. The status decides; `detail.message` only enriches the text.
+- **Cache:** `_broker_cache`, `200` answers only, 5 s, keyed by (URL, bearer).
+- **Scratch files:** `_write_scratch_file` writes `<scratch>/<pid>/<id>.json` (`0700` / `0600`,
+  atomic replace); `_remove_scratch_files` runs at exit for the writing pid only.
+  `service_account_file_path(name)` is the public entry; unlocked it returns the key file
+  under `credentials/`.
+- **Errors:** `get_credential` / `has_credential` raise `CredentialLocked` and broker errors
+  even with `required=False`. Contract-side details:
+  [Desktop Credential Delivery](../desktop_credentials/desktop_credentials_tech.md).
+- **Tests:** `backend/tests/unit/test_local_kit_credentials_reader.py`.
+
+## Tests
 
 - `backend/tests/api/cli/test_local_agent_kit.py` — the serving side (routes,
   headers, negotiation, rate limit, caching, instance toggle, missing snapshot)

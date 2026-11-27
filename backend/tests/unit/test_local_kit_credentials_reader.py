@@ -19,6 +19,9 @@ from __future__ import annotations
 import importlib.util
 import json
 import os
+import socket
+import stat
+import types
 from pathlib import Path
 
 import pytest
@@ -66,7 +69,10 @@ def reader(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setattr(module, "CLOUD_CREDENTIALS", tmp_path / "credentials" / "credentials.json")
     monkeypatch.setattr(module, "LOCAL_ENV", tmp_path / "credentials" / ".env")
     monkeypatch.setattr(module, "MANIFEST", tmp_path / "cinna-agent.json")
-    monkeypatch.delenv("CINNA_CREDENTIALS_PATH", raising=False)
+    for var in ("CINNA_CREDENTIALS_PATH", "CINNA_CREDENTIALS_URL",
+                "CINNA_CREDENTIALS_TOKEN", "CINNA_CREDENTIALS_SCRATCH"):
+        monkeypatch.delenv(var, raising=False)
+    module._broker_cache.clear()
     for key in list(os.environ):
         if key.startswith(("GMAIL_", "ERP_", "CRM_", "API_TOKEN_", "VENDOR_")):
             monkeypatch.delenv(key)
@@ -220,10 +226,10 @@ import threading
 from contextlib import contextmanager
 
 
-def test_helper_version_is_1_23_0_and_not_ahead_of_the_contract(reader) -> None:
+def test_helper_version_is_1_29_0_and_not_ahead_of_the_contract(reader) -> None:
     # HELPER_VERSION names the contract the helper last changed in; later
     # contracts that leave the helper alone do not move it.
-    assert reader.HELPER_VERSION == "1.23.0"
+    assert reader.HELPER_VERSION == "1.29.0"
     if KIT_SOURCE == "docs":
         contract = (SCRIPT.parents[3] / "CONTRACT_VERSION").read_text().strip()
         as_tuple = lambda v: tuple(int(p) for p in v.split("."))  # noqa: E731
@@ -541,3 +547,370 @@ def test_api_token_headers_refuses_another_type(reader, monkeypatch) -> None:
     with pytest.raises(reader.CredentialError) as exc:
         reader.api_token_headers("Mailbox")
     assert "not 'api_token'" in str(exc.value)
+
+
+# ---------------------------------------------------------------------------
+# Credentials Lock (contract 1.29.0): the desktop loopback broker
+# ---------------------------------------------------------------------------
+
+_TOKEN = "broker-token-xyz"
+
+_SLOTS = [
+    {"name": "ERP DB", "type": "database", "service_uri": "erp", "env_prefix": "ERP_"},
+    {"name": "CRM DB", "type": "database", "service_uri": "crm", "env_prefix": "CRM_"},
+    {"name": "GCP", "type": "gcp_service_account", "service_uri": "gcp"},
+]
+
+
+def _erp_entry(password: str = "from-broker") -> dict:
+    return {"id": "erp-1", "name": "ERP DB", "type": "database", "service_uri": "erp",
+            "credential_data": {"password": password}}
+
+
+class _BrokerHandler(http.server.BaseHTTPRequestHandler):
+    def log_message(self, *args) -> None:  # silence
+        pass
+
+    def do_POST(self) -> None:
+        length = int(self.headers.get("Content-Length") or 0)
+        body = self.rfile.read(length)
+        self.server.hits.append({
+            "method": self.command,
+            "authorization": self.headers.get("Authorization"),
+            "body": body,
+        })
+        status, payload = self.server.reply
+        raw = payload if isinstance(payload, bytes) else json.dumps(payload).encode()
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(raw)))
+        self.end_headers()
+        self.wfile.write(raw)
+
+
+_CODES = {423: "credential_locked", 401: "not_held", 403: "bad_host"}
+
+
+@contextmanager
+def _broker(entries: list[dict] | None = None, status: int = 200):
+    httpd = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _BrokerHandler)
+    httpd.hits = []
+    if status == 200:
+        payload = {"credentials": entries if entries is not None else [], "generation": "g1"}
+    else:
+        payload = {"detail": {"code": _CODES.get(status, "error"), "message": f"refused {status}"}}
+    httpd.reply = (status, payload)
+    thread = threading.Thread(target=httpd.serve_forever, daemon=True)
+    thread.start()
+    try:
+        yield httpd
+    finally:
+        httpd.shutdown()
+        httpd.server_close()
+
+
+def _url(httpd) -> str:
+    return f"http://127.0.0.1:{httpd.server_address[1]}/credentials"
+
+
+def _free_port() -> int:
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        return sock.getsockname()[1]
+
+
+@pytest.fixture
+def locked(reader, monkeypatch: pytest.MonkeyPatch):
+    """The reader with a manifest declaring three slots and a token set."""
+    reader.MANIFEST.write_text(json.dumps({"credentials": _SLOTS}))
+    monkeypatch.setenv("CINNA_CREDENTIALS_TOKEN", _TOKEN)
+    return reader
+
+
+def test_broker_answer_is_used_and_request_is_post_bearer_empty_object(
+    locked, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    with _broker([_erp_entry()]) as httpd:
+        monkeypatch.setenv("CINNA_CREDENTIALS_URL", _url(httpd))
+        assert locked.get_credential("ERP DB", "password") == "from-broker"
+        assert locked.require_slot("erp") == {"password": "from-broker"}
+        assert len(httpd.hits) == 1  # the second read came from the cache
+        hit = httpd.hits[0]
+        assert hit["method"] == "POST"
+        assert hit["authorization"] == f"Bearer {_TOKEN}"
+        assert json.loads(hit["body"]) == {}
+
+
+def test_broker_beats_env_and_dotenv_and_ignores_every_credentials_file(
+    locked, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    injected = tmp_path / "injected.json"
+    injected.write_text(json.dumps([_erp_entry("from-path")]))
+    monkeypatch.setenv("CINNA_CREDENTIALS_PATH", str(injected))
+    locked.CLOUD_CREDENTIALS.write_text(json.dumps([_erp_entry("from-cloud-file")]))
+    (tmp_path / "credentials.json").write_text(
+        json.dumps({"ERP DB": {"password": "from-legacy"}, "CRM DB": {"password": "legacy-crm"}})
+    )
+    locked.LOCAL_ENV.write_text("ERP_PASSWORD=from-dotenv\nCRM_PASSWORD=crm-dotenv\n")
+    monkeypatch.setenv("ERP_PASSWORD", "from-env")
+    with _broker([_erp_entry()]) as httpd:
+        monkeypatch.setenv("CINNA_CREDENTIALS_URL", _url(httpd))
+        assert locked.get_credential("ERP DB", "password") == "from-broker"
+        # A slot the answer does not cover still falls back to env/.env, never to files.
+        assert locked.get_credential("CRM DB", "password") == "crm-dotenv"
+        monkeypatch.setenv("CRM_PASSWORD", "crm-env")
+        assert locked.get_credential("CRM DB", "password") == "crm-env"
+
+
+def test_broker_covered_slot_is_not_filled_from_env_when_entry_has_no_field(
+    locked, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("ERP_HOST", "env-host")
+    with _broker([_erp_entry()]) as httpd:
+        monkeypatch.setenv("CINNA_CREDENTIALS_URL", _url(httpd))
+        assert locked.get_credential("ERP DB", "host") is None
+
+
+def test_whitespace_url_counts_as_unset_and_files_are_read(
+    locked, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    locked.CLOUD_CREDENTIALS.write_text(json.dumps([_erp_entry("from-file")]))
+    monkeypatch.setenv("CINNA_CREDENTIALS_URL", "   ")
+    assert locked.get_credential("ERP DB", "password") == "from-file"
+
+
+def test_without_url_behaviour_is_unchanged(locked, monkeypatch: pytest.MonkeyPatch) -> None:
+    locked.CLOUD_CREDENTIALS.write_text(json.dumps([_erp_entry("from-file")]))
+    monkeypatch.setenv("ERP_PASSWORD", "from-env")
+    assert locked.get_credential("ERP DB", "password") == "from-file"
+    assert locked._broker_cache == {}
+    assert locked.get_credential("CRM DB", "password") is None
+
+
+def test_url_set_without_token_is_a_plain_credential_error(
+    locked, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("CINNA_CREDENTIALS_TOKEN", "")
+    monkeypatch.setenv("CINNA_CREDENTIALS_URL", "http://127.0.0.1:1/x")
+    with pytest.raises(locked.CredentialError) as exc:
+        locked.get_credential("ERP DB", "password")
+    assert not isinstance(exc.value, locked.CredentialLocked)
+
+
+def test_url_with_non_http_scheme_is_a_credential_error(
+    locked, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("CINNA_CREDENTIALS_URL", "file:///etc/passwd")
+    with pytest.raises(locked.CredentialError, match="http"):
+        locked.get_credential("ERP DB", "password")
+
+
+def test_broker_answer_is_cached_for_five_seconds_then_refetched(
+    locked, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    assert locked.BROKER_CACHE_SECONDS == 5.0
+    clock = [1000.0]
+    monkeypatch.setattr(locked, "time", types.SimpleNamespace(monotonic=lambda: clock[0]))
+    with _broker([_erp_entry()]) as httpd:
+        monkeypatch.setenv("CINNA_CREDENTIALS_URL", _url(httpd))
+        locked.get_credential("ERP DB", "password")
+        clock[0] += 4.9
+        locked.get_credential("ERP DB", "password")
+        assert len(httpd.hits) == 1
+        clock[0] += 0.2
+        locked.get_credential("ERP DB", "password")
+        assert len(httpd.hits) == 2
+
+
+def test_423_raises_credential_locked_naming_the_slot_and_is_not_cached(
+    locked, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    with _broker(status=423) as httpd:
+        monkeypatch.setenv("CINNA_CREDENTIALS_URL", _url(httpd))
+        with pytest.raises(locked.CredentialLocked) as exc:
+            locked.get_credential("ERP DB", "password")
+        assert "ERP DB" in str(exc.value)
+        assert locked._broker_cache == {}
+        # The user unlocks: the very next read asks again and succeeds.
+        httpd.reply = (200, {"credentials": [_erp_entry()], "generation": "g1"})
+        assert locked.get_credential("ERP DB", "password") == "from-broker"
+        assert len(httpd.hits) == 2
+
+
+def test_credential_locked_is_caught_as_credential_error_and_never_defaults(
+    locked, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    with _broker(status=423) as httpd:
+        monkeypatch.setenv("CINNA_CREDENTIALS_URL", _url(httpd))
+        assert issubclass(locked.CredentialLocked, locked.CredentialError)
+        with pytest.raises(locked.CredentialError):
+            locked.require_slot("erp")
+        with pytest.raises(locked.CredentialLocked):
+            locked.get_credential("ERP DB", "password", required=False, default="x")
+        with pytest.raises(locked.CredentialLocked):
+            locked.has_credential("ERP DB")
+        with pytest.raises(locked.CredentialLocked):
+            locked.service_account_file_path("gcp")
+
+
+@pytest.mark.parametrize("status", [401, 403])
+def test_401_and_403_are_a_plain_credential_error_and_not_cached(
+    locked, monkeypatch: pytest.MonkeyPatch, status: int
+) -> None:
+    with _broker(status=status) as httpd:
+        monkeypatch.setenv("CINNA_CREDENTIALS_URL", _url(httpd))
+        with pytest.raises(locked.CredentialError, match=str(status)) as exc:
+            locked.get_credential("ERP DB", "password")
+        assert type(exc.value) is locked.CredentialError
+        assert locked._broker_cache == {}
+
+
+def test_503_with_plain_string_detail_is_a_credential_error_and_not_cached(
+    locked, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    with _broker() as httpd:
+        httpd.reply = (503, {"detail": "service unavailable"})
+        monkeypatch.setenv("CINNA_CREDENTIALS_URL", _url(httpd))
+        with pytest.raises(locked.CredentialError) as exc:
+            locked.get_credential("ERP DB", "password")
+        assert type(exc.value) is locked.CredentialError
+        assert locked._broker_cache == {}
+
+
+@pytest.mark.parametrize(
+    "body", [b"<html>not json</html>", b"[1, 2]", b'{"generation": "g"}', b'{"credentials": "x"}']
+)
+def test_200_without_a_credentials_array_is_a_credential_error_and_not_cached(
+    locked, monkeypatch: pytest.MonkeyPatch, body: bytes
+) -> None:
+    with _broker() as httpd:
+        httpd.reply = (200, body)
+        monkeypatch.setenv("CINNA_CREDENTIALS_URL", _url(httpd))
+        with pytest.raises(locked.CredentialError) as exc:
+            locked.get_credential("ERP DB", "password")
+        assert type(exc.value) is locked.CredentialError
+        assert locked._broker_cache == {}
+
+
+def test_main_with_a_locked_broker_prints_the_message_and_returns_1(
+    locked, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture
+) -> None:
+    with _broker(status=423) as httpd:
+        monkeypatch.setenv("CINNA_CREDENTIALS_URL", _url(httpd))
+        assert locked.main() == 1
+        assert len(httpd.hits) == 1  # one prompt, not one per slot
+    assert "locked" in capsys.readouterr().out
+
+
+def test_main_with_a_401_returns_1_without_a_traceback(
+    locked, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture
+) -> None:
+    with _broker(status=401) as httpd:
+        monkeypatch.setenv("CINNA_CREDENTIALS_URL", _url(httpd))
+        assert locked.main() == 1
+    out = capsys.readouterr()
+    assert "401" in out.out + out.err
+    assert "Traceback" not in out.out + out.err
+
+
+def test_connection_refused_raises_credential_locked(
+    locked, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("CINNA_CREDENTIALS_URL", f"http://127.0.0.1:{_free_port()}/credentials")
+    with pytest.raises(locked.CredentialLocked, match="ERP DB"):
+        locked.get_credential("ERP DB", "password")
+    assert locked._broker_cache == {}
+
+
+def test_broker_is_reached_even_when_http_proxy_points_at_a_dead_port(
+    locked, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    dead = f"http://127.0.0.1:{_free_port()}"
+    for var in ("http_proxy", "HTTP_PROXY", "https_proxy", "HTTPS_PROXY", "all_proxy", "ALL_PROXY"):
+        monkeypatch.setenv(var, dead)
+    monkeypatch.setenv("no_proxy", "")
+    monkeypatch.setenv("NO_PROXY", "")
+    with _broker([_erp_entry()]) as httpd:
+        monkeypatch.setenv("CINNA_CREDENTIALS_URL", _url(httpd))
+        assert locked.get_credential("ERP DB", "password") == "from-broker"
+        assert len(httpd.hits) == 1
+
+
+def test_locked_service_account_file_is_written_0600_in_0700_dir_and_removed_at_exit(
+    locked, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    key = {"type": "service_account", "private_key": "pk"}
+    entry = {"id": "gcp-1", "name": "GCP", "type": "gcp_service_account",
+             "service_uri": "gcp", "service_account_file": key}
+    scratch = tmp_path / "scratch"
+    registered: list = []
+    monkeypatch.setattr(locked, "atexit", types.SimpleNamespace(register=registered.append))
+    monkeypatch.setenv("CINNA_CREDENTIALS_SCRATCH", str(scratch))
+    with _broker([entry]) as httpd:
+        monkeypatch.setenv("CINNA_CREDENTIALS_URL", _url(httpd))
+        path = Path(locked.service_account_file_path("gcp"))
+        again = Path(locked.service_account_file_path("GCP"))
+    assert path == again == scratch / str(os.getpid()) / "gcp-1.json"
+    assert json.loads(path.read_text()) == key
+    assert stat.S_IMODE(path.stat().st_mode) == 0o600
+    assert stat.S_IMODE(path.parent.stat().st_mode) == 0o700
+    assert registered == [locked._remove_scratch_files]  # registered once only
+    locked._remove_scratch_files()
+    assert not path.exists()
+    assert not path.parent.exists()
+
+
+def test_locked_service_account_file_path_without_scratch_raises_and_writes_nothing(
+    locked, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    entry = {"id": "gcp-1", "name": "GCP", "type": "gcp_service_account",
+             "service_uri": "gcp", "service_account_file": {"type": "service_account"}}
+    with _broker([entry]) as httpd:
+        monkeypatch.setenv("CINNA_CREDENTIALS_URL", _url(httpd))
+        with pytest.raises(locked.CredentialError, match="CINNA_CREDENTIALS_SCRATCH"):
+            locked.service_account_file_path("gcp")
+    assert not locked._scratch_files
+
+
+def test_unsafe_entry_id_is_a_credential_error_and_nothing_is_written(
+    locked, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    entry = {"id": "../x", "name": "GCP", "type": "gcp_service_account",
+             "service_uri": "gcp", "service_account_file": {"type": "service_account"}}
+    scratch = tmp_path / "scratch"
+    scratch.mkdir()
+    monkeypatch.setenv("CINNA_CREDENTIALS_SCRATCH", str(scratch))
+    with _broker([entry]) as httpd:
+        monkeypatch.setenv("CINNA_CREDENTIALS_URL", _url(httpd))
+        with pytest.raises(locked.CredentialError):
+            locked.service_account_file_path("gcp")
+    assert not [p for p in scratch.rglob("*") if p.is_file()]
+    assert not (tmp_path / "x.json").exists()
+
+
+def test_cleanup_does_not_remove_scratch_files_registered_under_another_pid(
+    locked, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    entry = {"id": "gcp-1", "name": "GCP", "type": "gcp_service_account",
+             "service_uri": "gcp", "service_account_file": {"type": "service_account"}}
+    pid = [os.getpid()]
+
+    class _OsProxy:
+        def __getattr__(self, name):
+            if name == "getpid":
+                return lambda: pid[0]
+            return getattr(os, name)
+
+    monkeypatch.setattr(locked, "atexit", types.SimpleNamespace(register=lambda fn: None))
+    monkeypatch.setattr(locked, "os", _OsProxy())
+    monkeypatch.setenv("CINNA_CREDENTIALS_SCRATCH", str(tmp_path / "scratch"))
+    with _broker([entry]) as httpd:
+        monkeypatch.setenv("CINNA_CREDENTIALS_URL", _url(httpd))
+        path = Path(locked.service_account_file_path("gcp"))
+    assert path.is_file()
+    pid[0] += 1  # a forked child inherits the registry but has another pid
+    locked._remove_scratch_files()
+    assert path.is_file()
+    pid[0] -= 1  # the owner exits: now it is removed
+    locked._remove_scratch_files()
+    assert not path.exists()

@@ -190,6 +190,21 @@ resp = requests.get(url, headers=headers, timeout=30)
 `require_credential()` raises with a message that names the slot and where to fix it
 — and never contains a value.
 
+**When Cinna Desktop locks the agent's credentials.** The folder then keeps no
+credential files; the shim asks the app for them when a script needs them, so
+the same call sites work unchanged. Two things differ for a script author:
+
+- A locked or declined read raises `CredentialLocked`, a subclass of
+  `CredentialError`, so `except CredentialError` already catches it. It, and any
+  other broker error, raises even from `get_credential(..., required=False)` and
+  `has_credential`: a default is never a stand-in for a declined credential. Let
+  it reach the person (it says what to do) instead of falling back to a guess.
+- A library that wants a service-account key file gets a path from
+  `service_account_file_path("gcp")`. Prefer passing the key as a dict
+  (`get_credential("gcp")` or `require_credential("gcp")`, then your library's
+  from-info call): the path form writes a `0600` file for the lifetime of the
+  process, and fails when the app offers no scratch folder.
+
 **Why the shim exists.** In the cloud the platform injects
 `credentials/credentials.json` and there is no `.env`. The shim prefers that file
 when it exists and falls back to `.env` locally, so the same call site works in both

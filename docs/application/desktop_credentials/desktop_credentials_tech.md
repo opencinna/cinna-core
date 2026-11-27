@@ -60,13 +60,45 @@
 
 - `docs/local_agent_kit/templates/agent/scripts/cinna_credentials.py` (mirrored to
   `backend/app/env-templates/platform-knowledge-env/app/workspace/knowledge/local-kit/templates/agent/scripts/cinna_credentials.py`
-  by `sync_platform_knowledge.py`) — `HELPER_VERSION = "1.23.0"` (kit contract 1.23.0: an `api_token` slot from env/`.env` also gets `http_header_name` / `http_header_value`, derived as core's `_process_api_token_credential` does; `api_token_headers(slot)`). Reads, in order:
+  by `sync_platform_knowledge.py`) — `HELPER_VERSION = "1.29.0"` (kit contract 1.29.0 adds the Credentials Lock broker reader, below; 1.23.0: an `api_token` slot from env/`.env` also gets `http_header_name` / `http_header_value`, derived as core's `_process_api_token_credential` does; `api_token_headers(slot)`). Reads, in order:
   `CINNA_CREDENTIALS_PATH` (if set), then `credentials/credentials.json` (array or `{"credentials":
   [...]}` envelope), then the legacy root object, then environment variables, then
   `credentials/.env`. `by_slot` / `require_slot` match on `service_uri` only, never on name or
   type. An attached entry the host could not deliver carries `unavailable_reason` (the Core refusal
   reason string, e.g. `local_use_not_allowed`); `_UNAVAILABLE_HINTS` turns it into a human sentence,
   and it blocks the environment-variable fallback exactly like a placeholder does.
+
+#### Credentials Lock broker (kit reader, contract 1.29.0)
+
+Cinna Desktop owns the broker and the env it sets; the kit reader is the consumer. Desktop's
+own `core.cinna_api` fork is separate, and core's env-side reader (a cloud environment) is
+unchanged: the cloud never sets these variables.
+
+- **Env** (set by Desktop for a locked agent): `CINNA_CREDENTIALS_URL` (full URL of the
+  loopback `POST /credentials/all`), `CINNA_CREDENTIALS_TOKEN` (per-agent bearer),
+  `CINNA_CREDENTIALS_SCRATCH` (a `0700` directory). `CINNA_CREDENTIALS_PATH` is not set, and
+  is ignored if it is. With the URL set and the token missing, or a non-http(s) URL, the
+  reader raises `CredentialError`.
+- **Request:** `POST {URL}`, body `{}`, bearer token, never through a proxy, 120 s timeout.
+- **Status mapping** (the status decides; `detail.message` / `detail.code` only add to the
+  error text): `200` -> `{"credentials": [...]}` used exactly like `credentials.json`, a side
+  file arriving inline as `service_account_file`; `423` and a refused connection ->
+  `CredentialLocked` (a `CredentialError` subclass); `401` (the agent does not hold its folder
+  now) and `403` (a refused Host or Origin) -> `CredentialError`; any other status, a
+  cut-off or unreachable broker, or an answer without a `credentials` array ->
+  `CredentialError`. Refusal bodies nest under `detail`.
+- **Cache:** a `200` answer only, per process, at most 5 s, keyed by (URL, bearer).
+- **Precedence:** a slot the answer covers is never filled from the environment or `.env`,
+  which still fill a slot it does not cover; no credential file is read.
+- **Scratch files:** `service_account_file_path(slot)` writes the inline key to
+  `$CINNA_CREDENTIALS_SCRATCH/<pid>/<id>.json` (directory `0700`, file `0600`), removed at
+  exit by the writing pid only (a forked child leaves its parent's); without the scratch
+  variable it raises. The entry id must be a safe file name.
+- **Errors reach callers:** `get_credential` and `has_credential` raise even with
+  `required=False`; the helper's `main()` prints the error once and returns 1 instead of
+  asking per slot.
+- A host that locks a folder must refuse when its helper reports a `HELPER_VERSION` older
+  than 1.29.0 (see the kit `CHANGELOG.md`).
 
 ### Migrations
 
