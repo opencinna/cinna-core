@@ -57,6 +57,7 @@ const FORCE_PRIVATE_TYPES = new Set<string>([
   "gcalendar_oauth_readonly",
   "gmeet_oauth",
   "gmeet_oauth_readonly",
+  "gtasks_oauth",
   "google_service_account",
 ])
 

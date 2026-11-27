@@ -86,6 +86,7 @@ class CredentialsService:
         "gcalendar_oauth_readonly": ["access_token", "refresh_token"],
         "gmeet_oauth": ["access_token", "refresh_token"],
         "gmeet_oauth_readonly": ["access_token", "refresh_token"],
+        "gtasks_oauth": ["access_token", "refresh_token"],
         "api_token": ["http_header_value"],
         "google_service_account": ["private_key", "private_key_id"],
         # ssh_key: belt-and-suspenders — these fields are already stripped by the
@@ -178,6 +179,14 @@ class CredentialsService:
             "granted_user_name"
         ],
         "gmeet_oauth_readonly": [
+            "access_token",
+            "token_type",
+            "expires_at",
+            "scope",
+            "granted_user_email",
+            "granted_user_name"
+        ],
+        "gtasks_oauth": [
             "access_token",
             "token_type",
             "expires_at",
@@ -1559,6 +1568,51 @@ If you need credentials for integrations (email, APIs, databases), ask the user 
                     lines.append("    participants = meet.conferenceRecords().participants().list(")
                     lines.append("        parent=record['name']")
                     lines.append("    ).execute()")
+                lines.append("")
+                lines.append("```")
+                lines.append("")
+            elif cred_type == "gtasks_oauth":
+                lines.append(f"### Google Tasks OAuth Credential: {cred_name}")
+                lines.append(f"**ID**: `{cred_id}`")
+                lines.append("")
+                lines.extend(CredentialsService._google_oauth_token_note_lines())
+                lines.append("")
+                lines.append("```python")
+                lines.append("from core.cinna_api import credentials")
+                lines.append("from google.oauth2.credentials import Credentials")
+                lines.append("from googleapiclient.discovery import build")
+                lines.append("")
+                lines.append("# Use Google Tasks API")
+                lines.append(f"token = credentials.access_token('{cred_id}', min_ttl=300)  # refreshes via the platform if needed")
+                lines.append("creds = Credentials(token=token)")
+                lines.append("service = build('tasks', 'v1', credentials=creds)")
+                lines.append("")
+                lines.append("# Example: List task lists")
+                lines.append("task_lists = service.tasklists().list(maxResults=20).execute()")
+                lines.append("for task_list in task_lists.get('items', []):")
+                lines.append("    print(task_list['id'], task_list['title'])")
+                lines.append("")
+                lines.append("# Example: List tasks in a task list ('@default' is the primary list)")
+                lines.append("tasks = service.tasks().list(tasklist='@default', showCompleted=False).execute()")
+                lines.append("for task in tasks.get('items', []):")
+                lines.append("    print(task['id'], task['title'], task.get('due'))")
+                lines.append("")
+                lines.append("# Example: Insert a task (due is an RFC 3339 timestamp)")
+                lines.append("new_task = service.tasks().insert(")
+                lines.append("    tasklist='@default',")
+                lines.append("    body={")
+                lines.append("        'title': 'Review report',")
+                lines.append("        'notes': 'Check the numbers before sending',")
+                lines.append("        'due': '2026-12-01T00:00:00.000Z',")
+                lines.append("    },")
+                lines.append(").execute()")
+                lines.append("")
+                lines.append("# Example: Mark a task as completed")
+                lines.append("service.tasks().patch(")
+                lines.append("    tasklist='@default',")
+                lines.append("    task=new_task['id'],")
+                lines.append("    body={'status': 'completed'},")
+                lines.append(").execute()")
                 lines.append("")
                 lines.append("```")
                 lines.append("")
@@ -3510,6 +3564,7 @@ If you need credentials for integrations (email, APIs, databases), ask the user 
         "gcalendar_oauth_readonly",
         "gmeet_oauth",
         "gmeet_oauth_readonly",
+        "gtasks_oauth",
     }
 
     # Required fields for each credential type to be considered "complete"
@@ -3525,6 +3580,7 @@ If you need credentials for integrations (email, APIs, databases), ask the user 
         "gcalendar_oauth_readonly": ["access_token"],
         "gmeet_oauth": ["access_token"],
         "gmeet_oauth_readonly": ["access_token"],
+        "gtasks_oauth": ["access_token"],
         "api_token": ["api_token"],  # Base requirement; api_token_template required only for custom type
         "google_service_account": ["type", "project_id", "private_key", "client_email"],
         "ssh_key": ["public_key", "private_key", "fingerprint", "key_type"],

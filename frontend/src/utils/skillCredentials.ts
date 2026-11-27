@@ -61,6 +61,7 @@ const CREDENTIAL_TYPE_LABELS: Record<CredentialType, string> = {
   gcalendar_oauth_readonly: "Google Calendar OAuth (Read-Only)",
   gmeet_oauth: "Google Meet OAuth",
   gmeet_oauth_readonly: "Google Meet OAuth (Read-Only)",
+  gtasks_oauth: "Google Tasks OAuth",
   google_service_account: "Google Service Account",
   api_token: "API Token",
   ssh_key: "SSH Key",

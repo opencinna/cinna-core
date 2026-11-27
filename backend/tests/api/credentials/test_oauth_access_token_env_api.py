@@ -332,7 +332,7 @@ def test_busy_lock_with_expired_token_is_502_refresh_in_progress(client, ctx, ex
     exchange.assert_not_called()
 
 
-@pytest.mark.parametrize("type_", ["gmeet_oauth", "gmeet_oauth_readonly"])
+@pytest.mark.parametrize("type_", ["gmeet_oauth", "gmeet_oauth_readonly", "gtasks_oauth"])
 def test_gmeet_types_refresh_and_push_without_refresh_token(client, ctx, exchange, type_):
     """Meet credentials are refreshable; the env copy carries no refresh_token."""
     cred = _oauth_credential(client, ctx.user_headers, expires_in=60, type_=type_)

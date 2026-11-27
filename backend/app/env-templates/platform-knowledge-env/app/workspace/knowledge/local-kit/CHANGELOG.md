@@ -16,6 +16,16 @@ folder role moved, or a manifest field changed meaning; a tool whose major is
 older than the folder's must refuse to operate it and ask to be updated.
 **Minor** bumps are additive and safe to ignore. See "Compatibility" below.
 
+## Google Tasks credential type
+
+No contract-version change. The credential `type` values gain `gtasks_oauth`
+(`cinna-agent.schema.json`, `kit.py`, `guides/04-credentials.md`,
+`guides/08-knowledge-and-local-skills.md`). Like every OAuth type it is brokered by
+the platform: the kit never fills it locally, so a slot of that type stays a
+placeholder until the agent runs in the cloud or Cinna Desktop attaches it. Nothing in
+an existing folder moves, and a tool that does not know the value still operates the
+folder, because the majors match.
+
 ## 1.28.0 — an agent can carry its own Details page
 
 Additive. Every 1.x folder stays valid; the file is optional.

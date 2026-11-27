@@ -171,6 +171,12 @@ def test_create_with_explicit_name_and_default_names_per_type(client: TestClient
     }
     assert names[r.json()["credential_id"]] == "Work mail"
     assert names[r2.json()["credential_id"]] == "Google Calendar"
+    r3 = _create(client, dh, "gtasks_oauth")
+    assert r3.status_code == 201, r3.text
+    names = {
+        c["id"]: c["name"] for c in client.get(f"{API}/credentials/", headers=uh).json()["data"]
+    }
+    assert names[r3.json()["credential_id"]] == "Google Tasks"
 
 
 def test_create_whitespace_name_falls_back_to_default_and_name_is_stripped(

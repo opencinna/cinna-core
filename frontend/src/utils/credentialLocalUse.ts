@@ -22,6 +22,7 @@ const LOCALLY_DELIVERABLE: Record<CredentialType, boolean> = {
   gcalendar_oauth_readonly: true,
   gmeet_oauth: true,
   gmeet_oauth_readonly: true,
+  gtasks_oauth: true,
   google_service_account: true,
   api_token: true,
   ssh_key: false,

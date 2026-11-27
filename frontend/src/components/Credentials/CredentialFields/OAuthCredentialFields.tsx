@@ -29,6 +29,7 @@ const CREDENTIAL_TYPE_NAMES: Record<string, string> = {
   gcalendar_oauth_readonly: "Google Calendar (Read-Only)",
   gmeet_oauth: "Google Meet",
   gmeet_oauth_readonly: "Google Meet (Read-Only)",
+  gtasks_oauth: "Google Tasks",
 }
 
 export function OAuthCredentialFields({

@@ -2,7 +2,7 @@
 
 ## Purpose
 
-Users grant Google service credentials (Gmail, Google Drive, Google Calendar, Google Meet) to agents through an OAuth flow. Instead of manually copying access tokens, users click "Grant from Google", complete authorization, and tokens are automatically stored, encrypted, refreshed, and synced to agent environments.
+Users grant Google service credentials (Gmail, Google Drive, Google Calendar, Google Meet, Google Tasks) to agents through an OAuth flow. Instead of manually copying access tokens, users click "Grant from Google", complete authorization, and tokens are automatically stored, encrypted, refreshed, and synced to agent environments.
 
 ## Supported OAuth Types & Scopes
 
@@ -16,6 +16,7 @@ Users grant Google service credentials (Gmail, Google Drive, Google Calendar, Go
 | `gcalendar_oauth_readonly` | Google Calendar | Read-only | `calendar.readonly` |
 | `gmeet_oauth` | Google Meet | Full | `meetings.space.created`, `meetings.space.settings`, `meetings.space.readonly` |
 | `gmeet_oauth_readonly` | Google Meet | Read-only | `meetings.space.readonly`, `drive.meet.readonly` |
+| `gtasks_oauth` | Google Tasks | Full | `tasks` |
 
 All scopes are under the `https://www.googleapis.com/auth/` prefix. Every type also requests `userinfo.email`, `userinfo.profile` and `openid`. Read-only variants provide safer access for monitoring/analysis agents.
 
@@ -29,6 +30,13 @@ Google Meet: `gmeet_oauth` creates and manages meeting spaces (Meet REST API v2)
 - Recordings, transcripts and smart notes are Workspace features, so they are likely unavailable for personal Gmail accounts (unconfirmed).
 - Transcript entries are deleted 30 days after the meeting ends.
 - Meetings with invitees go through `gcalendar_oauth`; the Meet types carry no Calendar coupling.
+
+Google Tasks: `gtasks_oauth` reads and writes task lists and tasks (Google Tasks API) and behaves like `gcalendar_oauth` (same authorize/callback flow, same safe env fields: `access_token`, `token_type`, `expires_at`, `scope`, `granted_user_email`, `granted_user_name`). There is no read-only variant (product decision: only full access is offered). The environment README has a `Google Tasks OAuth Credential` section with list task lists, list tasks, insert and complete examples.
+
+### Google-side prerequisites for Tasks
+
+- Enable the **Google Tasks API** in the Google Cloud project that owns the OAuth client.
+- Add `https://www.googleapis.com/auth/tasks` to the OAuth consent screen's scopes. It is a **sensitive** scope (not restricted), so production apps need Google sensitive-scope verification but no security assessment.
 
 ## User Flows
 

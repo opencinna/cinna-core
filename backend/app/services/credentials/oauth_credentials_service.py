@@ -158,6 +158,14 @@ OAUTH_SCOPES = {
         "https://www.googleapis.com/auth/userinfo.profile",
         "openid"
     ],
+    # Google Tasks: full read/write on task lists and tasks (a sensitive, not
+    # restricted, scope). No read-only variant.
+    "gtasks_oauth": [
+        "https://www.googleapis.com/auth/tasks",
+        "https://www.googleapis.com/auth/userinfo.email",
+        "https://www.googleapis.com/auth/userinfo.profile",
+        "openid"
+    ],
 }
 
 

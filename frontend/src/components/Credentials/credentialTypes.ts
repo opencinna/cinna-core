@@ -12,6 +12,7 @@ import {
   Key,
   KeyRound,
   KeySquare,
+  ListTodo,
   Mail,
   Network,
   Plug,
@@ -189,6 +190,13 @@ export const CREDENTIAL_TYPE_GROUPS: CredentialTypeGroup[] = [
         keywords:
           "google meet meeting video conference recordings transcripts notes participants drive oauth readonly",
         icon: Video,
+      },
+      {
+        type: "gtasks_oauth",
+        label: "Google Tasks",
+        defaultName: "Google Tasks",
+        keywords: "google tasks todo to-do list reminders oauth",
+        icon: ListTodo,
       },
       {
         type: "google_service_account",

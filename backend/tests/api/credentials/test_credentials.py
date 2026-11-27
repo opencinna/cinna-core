@@ -84,6 +84,7 @@ def test_create_credential_various_types(
         "gcalendar_oauth_readonly",
         "gmeet_oauth",
         "gmeet_oauth_readonly",
+        "gtasks_oauth",
     ]
     for cred_type in types_to_test:
         cred = create_random_credential(

@@ -87,6 +87,8 @@ function getCredentialTypeLabel(type: string): string {
       return "Google Meet OAuth"
     case "gmeet_oauth_readonly":
       return "Google Meet OAuth (Read-Only)"
+    case "gtasks_oauth":
+      return "Google Tasks OAuth"
     case "google_service_account":
       return "Google Service Account"
     case "api_token":
@@ -303,6 +305,7 @@ function OwnedCredentialView({
     "gcalendar_oauth_readonly",
     "gmeet_oauth",
     "gmeet_oauth_readonly",
+    "gtasks_oauth",
   ].includes(credential.type)
 
   // ssh_key has its own dedicated edit surface: public key + fingerprint are
@@ -483,7 +486,8 @@ function OwnedCredentialView({
                   credential.type === "gcalendar_oauth" ||
                   credential.type === "gcalendar_oauth_readonly" ||
                   credential.type === "gmeet_oauth" ||
-                  credential.type === "gmeet_oauth_readonly") && (
+                  credential.type === "gmeet_oauth_readonly" ||
+                  credential.type === "gtasks_oauth") && (
                   <OAuthCredentialForm
                     form={form}
                     credentialType={credential.type}

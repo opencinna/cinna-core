@@ -27,6 +27,7 @@ class CredentialType(str, Enum):
     GCALENDAR_OAUTH_READONLY = "gcalendar_oauth_readonly"
     GMEET_OAUTH = "gmeet_oauth"
     GMEET_OAUTH_READONLY = "gmeet_oauth_readonly"
+    GTASKS_OAUTH = "gtasks_oauth"
     GOOGLE_SERVICE_ACCOUNT = "google_service_account"
     API_TOKEN = "api_token"
     SSH_KEY = "ssh_key"

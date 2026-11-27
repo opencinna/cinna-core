@@ -41,6 +41,7 @@ Agents access user-provided credentials (email, APIs, databases, OAuth services)
 5. **gdrive_oauth / gdrive_oauth_readonly** - Google Drive OAuth
 6. **gcalendar_oauth / gcalendar_oauth_readonly** - Google Calendar OAuth
 7. **gmeet_oauth / gmeet_oauth_readonly** - Google Meet OAuth (full: create/manage meeting spaces, read spaces, conference records and participants; read-only: conference records, participants, recordings, transcripts, smart notes)
+8. **gtasks_oauth** - Google Tasks OAuth (full read/write on task lists and tasks; no read-only variant)
 8. **google_service_account** - Google Service Account (private key JSON)
 9. **api_token** - Generic API Token (Bearer or Custom template)
 10. **ssh_key** - SSH key pair (generated or imported) materialized into `~/.ssh/` inside the agent container for `git clone git@…`, `ssh …`, etc. See [SSH Key Credentials](ssh_key_credentials.md).
@@ -172,7 +173,7 @@ Credentials automatically sync to running agent environments when:
 - Refresh threshold: tokens expiring within 1800 seconds (30 minutes, `OAUTH_REFRESH_THRESHOLD_SECONDS`)
 - Refresh runs on sync, per stream turn and in a background sweep; see [OAuth Credentials](oauth_credentials.md)
 - Refresh failures are recorded on the credential but don't block streaming (graceful degradation); a rejected refresh token stops automatic retries until re-authorization
-- Supported OAuth types: gmail_oauth, gmail_oauth_readonly, gdrive_oauth, gdrive_oauth_readonly, gcalendar_oauth, gcalendar_oauth_readonly, gmeet_oauth, gmeet_oauth_readonly
+- Supported OAuth types: gmail_oauth, gmail_oauth_readonly, gdrive_oauth, gdrive_oauth_readonly, gcalendar_oauth, gcalendar_oauth_readonly, gmeet_oauth, gmeet_oauth_readonly, gtasks_oauth
 
 ## Architecture Overview
 

@@ -67,6 +67,7 @@ _DEFAULT_NAMES = {
     "gdrive_oauth": "Google Drive",
     "gcalendar_oauth": "Google Calendar",
     "gmeet_oauth": "Google Meet",
+    "gtasks_oauth": "Google Tasks",
 }
 
 

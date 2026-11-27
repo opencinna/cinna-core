@@ -36,6 +36,8 @@ function getCredentialTypeLabel(type: string): string {
       return "Google Meet OAuth"
     case "gmeet_oauth_readonly":
       return "Google Meet OAuth (Read-Only)"
+    case "gtasks_oauth":
+      return "Google Tasks OAuth"
     case "api_token":
       return "API Token"
     case "ssh_key":

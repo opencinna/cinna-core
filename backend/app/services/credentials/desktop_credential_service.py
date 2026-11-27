@@ -84,7 +84,7 @@ MATERIALIZE_OAUTH_MIN_TTL_SECONDS = 600
 
 # Credential types that work on a Desktop device: the delivered entry (plus,
 # for a service account, its full key JSON) is all a local agent needs.
-# - Google OAuth (gmail/gdrive/gcalendar/gmeet, incl. readonly): core-brokered.
+# - Google OAuth (gmail/gdrive/gcalendar/gmeet/gtasks, incl. readonly): core-brokered.
 #   The entry carries a short-lived access token only; the refresh token and
 #   the OAuth client secret stay in Core, and the Desktop gets later tokens
 #   from the access-token endpoint.
@@ -109,6 +109,7 @@ LOCALLY_COMPATIBLE_TYPES: frozenset[CredentialType] = frozenset(
         CredentialType.GCALENDAR_OAUTH_READONLY,
         CredentialType.GMEET_OAUTH,
         CredentialType.GMEET_OAUTH_READONLY,
+        CredentialType.GTASKS_OAUTH,
     }
 )
 

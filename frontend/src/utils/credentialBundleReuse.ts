@@ -19,6 +19,7 @@ const BUNDLE_REUSABLE: Record<CredentialType, boolean> = {
   gcalendar_oauth_readonly: false,
   gmeet_oauth: false,
   gmeet_oauth_readonly: false,
+  gtasks_oauth: false,
   google_service_account: false,
   api_token: false,
   ssh_key: false,
