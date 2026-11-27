@@ -34,7 +34,7 @@ Routes marked *Not available via `cinna api`* are refused by the account CLI esc
 | Agent Tasks | [agent_tasks.md](./agent_tasks.md) | 20 |
 | Agent Webhooks | [agent_webhooks.md](./agent_webhooks.md) | 9 |
 | Agentic Teams | [agentic_teams.md](./agentic_teams.md) | 18 |
-| Agents | [agents.md](./agents.md) | 43 |
+| Agents | [agents.md](./agents.md) | 44 |
 | Ai Credentials | [ai_credentials.md](./ai_credentials.md) | 15 |
 | App Auth | [app_auth.md](./app_auth.md) | 9 |
 | App Data | [app_data.md](./app_data.md) | 3 |

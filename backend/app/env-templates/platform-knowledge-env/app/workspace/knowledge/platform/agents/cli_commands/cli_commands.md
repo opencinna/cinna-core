@@ -114,7 +114,7 @@ commands:
 The backend refreshes the CLI commands cache at five points:
 
 1. **Environment activation** — immediately after the environment comes online (`ENVIRONMENT_ACTIVATED` event). `CLICommandsService.handle_post_action_event` is registered for this event via the Synced Workspace File Registry in `backend/app/main.py`.
-2. **Post-action** — after every session stream (`STREAM_COMPLETED`, `STREAM_ERROR`) including `/run:*` command streams, and after every scheduled execution (`CRON_COMPLETED_OK`, `CRON_TRIGGER_SESSION`, `CRON_ERROR`).
+2. **Post-action** — after every session stream (`STREAM_COMPLETED`, `STREAM_INTERRUPTED`, `STREAM_ERROR`) including `/run:*` command streams, and after every scheduled execution (`CRON_COMPLETED_OK`, `CRON_TRIGGER_SESSION`, `CRON_ERROR`).
 3. **After rebuild** — after a successful `/rebuild-env` operation completes.
 4. **File-watcher signal** — the env-core watcher polls `docs/CLI_COMMANDS.yaml` (along with prompt files and `STATUS.md`) every ~5 s and fires `WORKSPACE_FILES_CHANGED` with the changed paths whenever the file stabilises after a write. The CLI commands handler treats the file's presence in `changed_files` as direct evidence the cache is stale and **bypasses the rate limit** for that fetch — same auto-sync semantics the prompt files already use. <!-- nocheck -->
 5. **Explicit `/run` or `/run-list`** — falls back to the cached list when invoked; the watcher-driven refresh above is the primary source of truth.
