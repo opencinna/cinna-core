@@ -12,7 +12,7 @@ Read this before anything else in this file, because the word "provider" arrives
 
 | Term | What it names | Where it lives |
 |------|---------------|----------------|
-| **Type** | The **vendor**: `anthropic`, `openai`, `google`, `minimax`, `openai_compatible` | `AICredentialType` |
+| **Type** | The **vendor** as a Provider sees it: `anthropic`, `openai`, `openrouter`, `google`, `minimax`, `openai_compatible` (`AIProviderType`). The **credential type** (`AICredentialType`) is what a Provider's children are: the same set minus `openrouter`, whose children are `openai_compatible`. An adapter has both: `type` (credential type) and `provider_type` (defaults to `type.value`, `"openrouter"` for the OpenRouter adapter) | `AIProviderType` / `AICredentialType` |
 | **Adapter** | The server-side module that knows how to talk to one type | `app/services/ai_providers/*`, projected as `ProviderAdapterPublic` |
 | **Provider** | An **entity an administrator creates**: one key source plus the rule for who automatically gets a key from it | `AIProvider`, table `ai_provider`, surface `/admin/ai-providers` — see [admin_ai_credential_provisioning](admin_ai_credential_provisioning.md) |
 
@@ -34,11 +34,13 @@ The consequence for this file: nothing an adapter declares may be a function of 
 | `backend/app/services/ai_providers/__init__.py` | Package facade — re-exports the contract types and the registry functions |
 | `backend/app/services/ai_providers/base.py` | The `AIProviderAdapter` Protocol, `BaseProviderAdapter` (shared implementation), `ProbeResult`, the probe reason codes, `KeyClassification`, and the optional-capability types `KeyProvisioner` / `MintedKey` / `ProvisionScope` / `SpendLimitStatus` / `ProviderAdminError` |
 | `backend/app/services/ai_providers/registry.py` | `_ADAPTERS` (the one dict keyed on `AICredentialType`), `find_adapter` / `get_adapter` / `all_adapters` / `supported_types`, `UnknownProviderError`, and the `override_for_tests` seam |
+| (registry, Provider-type lookup) | `_PROVIDER_ADAPTERS` (keyed by Provider type string), `find_provider_adapter` / `all_provider_adapters`, and `_provider_overrides` — see [Registry](#registry-and-the-test-seam) |
 | `backend/app/services/ai_providers/_http.py` | Shared blocking-HTTP helpers: `get_json`, `ids_from_openai_shape`, `ok_result`, `map_auth_error`, `run_listing` (probes) and `_admin_error`, `_request_blocking`, `admin_request` (administration calls) |
 | `backend/app/services/ai_providers/anthropic.py` | `AnthropicAdapter` — the `sk-ant-oat` / `sk-ant-api` classification rule |
-| `backend/app/services/ai_providers/openai.py` | `OpenAIAdapter` **and** `OpenAIKeyProvisioner` — the only provisioner that exists |
+| `backend/app/services/ai_providers/openai.py` | `OpenAIAdapter` **and** `OpenAIKeyProvisioner`, including the pinned `CHAT_ONLY_SCOPES` and the chat-only mint sequence |
+| `backend/app/services/ai_providers/openrouter.py` | `OpenRouterAdapter` (extends `OpenAICompatibleAdapter`) **and** `OpenRouterKeyProvisioner` — the second provisioner |
 | `backend/app/services/ai_providers/google.py` | `GoogleAdapter` — the one adapter that lists through a vendor SDK (`google-genai`) |
-| `backend/app/services/ai_providers/minimax.py` | `MiniMaxAdapter` — catalog-only, no model-list endpoint |
+| `backend/app/services/ai_providers/minimax.py` | `MiniMaxAdapter` — catalog-only, no model-list endpoint; `connectable = False` (listed, but no new MiniMax Provider can be connected; existing ones keep working) |
 | `backend/app/services/ai_providers/openai_compatible.py` | `OpenAICompatibleAdapter` — a shape rather than a vendor |
 | `backend/tests/architecture/provider_adapter_registry_test.py` | The executable form of the package's property (below), plus contract-completeness checks over every registered adapter |
 | `backend/tests/unit/ai_provider_adapters_test.py` | Per-adapter unit tests (31) |
@@ -89,7 +91,11 @@ Neither is covered, deliberately: widening the predicate to catch string-keyed d
 | `requires_base_url` / `requires_model` | The server-side "which fields does this provider require" answer — the authority behind the 400s the create/update routes raise |
 | `supports_model_listing` | Whether the provider publishes a model-list endpoint at all |
 | `issues_oauth_tokens` | Whether `classify_key` can ever answer `is_oauth_token=True`. Exists for the callers that must **decrypt** a key in order to classify it: for an API-key-only provider the answer is known in advance and the decrypt is pure cost |
-| `key_provisioner` | `KeyProvisioner \| None`. Non-`None` on `OpenAIAdapter` alone — but see [Two kinds of `None`](#two-kinds-of-none) before reading the other four as one group |
+| `connectable` | `True` by default; `False` for MiniMax. `AIProvidersService.create` refuses a non-connectable type (`400`); the adapters endpoint still lists it so existing Providers keep a label |
+| `supports_fixed_key` | `True` by default; `False` for OpenRouter (minted only). `create` refuses `fixed_key` for it |
+| `fixed_base_url` | `None`, or the base URL the adapter fixes (OpenRouter). Create and PATCH refuse a different one; the owned credential gets this URL |
+| `provider_type` | `type.value` unless overridden (OpenRouter: `"openrouter"`) |
+| `key_provisioner` | `KeyProvisioner \| None`. Non-`None` on `OpenAIAdapter` and `OpenRouterAdapter` — but see [Two kinds of `None`](#two-kinds-of-none) before reading the other four as one group |
 
 ### Derived properties
 
@@ -98,6 +104,7 @@ Neither is covered, deliberately: widening the predicate to catch string-keyed d
 | `bag_keys` | The declared slots, in declaration order |
 | `catalog_engine_provider` | `sdk_engine.partition("/")` → `(engine, provider)`. Derived rather than declared: these were two separate five-entry tables in two modules holding the same mapping in two encodings |
 | `supports_minting` | `key_provisioner is not None` |
+| `supports_scoped_keys` / `scoped_keys_forced` | Read off the provisioner (`False` when there is none). OpenAI: scoped yes, forced no. OpenRouter: both yes |
 
 ### Behaviour
 
@@ -163,7 +170,11 @@ registry.find_adapter(cred_type)   # -> AIProviderAdapter | None   (unknown type
 registry.get_adapter(cred_type)    # -> AIProviderAdapter          (raises UnknownProviderError; unknown type is a bug)
 registry.all_adapters()            # -> list, in enum declaration order, overrides applied
 registry.supported_types()         # -> list[AICredentialType], in enum declaration order
+registry.find_provider_adapter(provider_type)  # -> adapter | None, keyed by Provider type (incl. "openrouter")
+registry.all_provider_adapters()   # -> list, declaration order, OpenRouter after OpenAI
 ```
+
+**Every minting call site resolves the provisioner from the Provider row** (`ai_providers_service.provisioner_for`), never from the credential type: an OpenRouter Provider's credential type is `openai_compatible`, which has no provisioner. `override_for_tests` writes the credential-type override and also the provider-type one; an adapter whose `provider_type != type.value` overrides **only** the provider lookup, so stubbing OpenRouter never replaces the plain `openai_compatible` adapter.
 
 `_coerce` accepts the enum, a plain string, or `None`, because rows load their `type` as either the enum or a string depending on the path and callers pass raw request values.
 
@@ -183,19 +194,20 @@ with registry.override_for_tests(for_all=stub):    # replaces every entry with o
 
 ---
 
-## The five adapters
+## The six adapters (five credential types)
 
 | Type | `label` | `account_config_display_name` / `slug` | `sdk_engine` | bag key | Lists models | OAuth | Mints |
 |------|---------|--------------------------------------|--------------|---------|--------------|-------|-------|
 | `ANTHROPIC` | Anthropic | Anthropic / `anthropic` | `claude-code/anthropic` | `anthropic_api_key` | yes | **yes** | no |
-| `MINIMAX` | MiniMax | MiniMax / `minimax` | `claude-code/minimax` | `minimax_api_key` | no (`NO_LIST_ENDPOINT`) | no | no |
+| `MINIMAX` | MiniMax | MiniMax / `minimax` | `claude-code/minimax` | `minimax_api_key` | no (`NO_LIST_ENDPOINT`) | no | no | Not connectable.
 | `OPENAI_COMPATIBLE` | OpenAI-Compatible | `""` (sentinel) / `openai_compatible` | `opencode/openai_compatible` | `openai_compatible_api_key` (+ base_url, model) | yes, needs base URL | no | no |
 | `OPENAI` | OpenAI | OpenAI / `openai` | `opencode/openai` | `openai_api_key` | yes | no | **yes** |
+| `openrouter` (Provider type; credential type `OPENAI_COMPATIBLE`) | OpenRouter | inherited from `openai_compatible` | `opencode/openai_compatible` | `openai_compatible_api_key` (+ base_url, model) | yes (inherited) | no | **yes** (minted only; `fixed_base_url` `https://openrouter.ai/api/v1`; requires `model`) |
 | `GOOGLE` | Google | **Gemini** / `gemini` | `opencode/google` | `google_api_key` | yes (via `google-genai`) | no | no |
 
 ### Two kinds of `None`
 
-The `Mints` column has one `yes` and four `no`s, and the four are **not the same fact**. The distinction is stated on `key_provisioner` in `base.py` and is repeated here because a reader who groups them will write the wrong sentence:
+The `Mints` column has two `yes`es (OpenAI, OpenRouter) and the rest `no`; the `no`s are **not the same fact**. The distinction is stated on `key_provisioner` in `base.py` and is repeated here because a reader who groups them will write the wrong sentence:
 
 - **Anthropic's `None` is permanent, and it is a fact about the provider rather than about us.** Its administration API can list and update API keys and cannot create them — in the API and in every SDK. No amount of work on this side changes that. Which is why an Anthropic key added by hand is a **first-class path**, not a fallback or a degraded mode, and why nothing here should ever be written that reads as "minting is coming for Anthropic".
 - **MiniMax, Google and `openai_compatible` are `None` because nobody has built one.** That is an absence of work, not a provider limitation, and a future pass may fill any of them in.
@@ -215,7 +227,11 @@ Two further notes worth keeping:
 
 | Method | Purpose |
 |--------|---------|
-| `mint(secret, *, label, scope) -> MintedKey` | Create one key. **Refuses to mint into an uncapped project.** Returns the key plus the handles needed to revoke it |
+| `mint(secret, *, label, scope, checkpoint=None) -> MintedKey` | Create one key. OpenAI **refuses to mint into an uncapped project**; OpenRouter bounds the key with the Provider's per-key limit. Returns the key plus the handles needed to revoke it. `scope.chat_only` asks for a chat-only key; `checkpoint` is an async callable `(partial_ref) -> bool` that records a partial ref under the held claim and returns False if the claim was lost |
+| `default_config() -> dict` | Config keys merged under what a create request omitted (OpenRouter: `limit_usd` 10, `limit_reset` `monthly`; OpenAI `{}`) |
+| `validate_config(config)` | Raises `ValueError(message)`; the per-type shape rule (OpenAI `project_id`; OpenRouter `limit_usd` > 0) |
+| `apply_key_policy(secret, external_ref, config)` | Re-apply the Provider's per-key policy to one existing key; a no-op where nothing applies (OpenAI) |
+| `supports_scoped_keys` / `scoped_keys_forced` | attributes, see above |
 | `revoke(secret, external_ref) -> None` | Destroy the key. A 404 is success — the thing we were asked to destroy is gone; treating it as a failure would make an already-revoked key retry forever |
 | `verify_admin_access(secret, config) -> str` | Read-only administration call. Returns the provider-side id it reached |
 | `verify_spend_limit(secret, config) -> SpendLimitStatus` | Read the project's cap |
@@ -241,7 +257,7 @@ Every caller asks this object; none re-derives the rule. `threshold_cents` is **
 
 ### `ProviderAdminError` codes
 
-Raised by `_http._admin_error` and by the provisioner itself. The provider's own response body is **never** stored — it is unbounded, occasionally echoes request material, and a reason code is what an operator can act on.
+Raised by `_http._admin_error` (which also sets the optional `http_status` on the error) and by the provisioner itself. The provider's own response body is **never** stored — it is unbounded, occasionally echoes request material, and a reason code is what an operator can act on.
 
 | Code | Source |
 |------|--------|
@@ -252,7 +268,12 @@ Raised by `_http._admin_error` and by the provisioner itself. The provider's own
 | `provider_error` | any other HTTP status, or an unexpected response shape |
 | `provider_unreachable` | an `httpx` transport failure (DNS, connect, read timeout) |
 | `no_project_configured` | the configuration is incomplete |
-| `no_secret_returned` | the create response's `api_key` was null |
+| `no_secret_returned` | the create response carried no key secret |
+| `no_service_account_id` / `no_key_handle` | (chat-only OpenAI) the create returned no service-account id, or a full-access `api_key` object with no id; (OpenRouter) the create returned no `data.hash` |
+| `scopes_rejected` / `scoped_key_failed` / `full_key_delete_failed` | a chat-only mint's scoped-key create answered `400` / failed otherwise / the full-access key delete failed; the service account is deleted |
+| `scoped_mint_cleanup_failed` | the service-account delete itself failed; the checkpointed ref still names it, so the row backs off to `pending` |
+| `claim_lost` | a checkpoint reported the claim gone; the account just created is deleted |
+| `key_limit_not_configured` | (OpenRouter) no usable `limit_usd` in the Provider's config |
 | `incomplete_external_ref` | a revoke was asked for with handles it cannot use |
 | `project_not_capped` | `mint` refused because `is_capped` was False |
 
@@ -266,7 +287,10 @@ All calls go over plain `httpx` against `https://api.openai.com/v1/organization`
 |------|----------|
 | `verify_admin_access` | `GET /projects/{project_id}` |
 | `verify_spend_limit` | `GET /projects/{project_id}/spend_limit` (`absent_on_404=True`) |
-| `mint` | `POST /projects/{project_id}/service_accounts` — `{name: label}` |
+| `mint` (full access) | `POST /projects/{project_id}/service_accounts` — `{name: label}` |
+| `mint` (chat-only, step 1) | the same create; its response `api_key` is a full-access key |
+| `mint` (chat-only, step 2) | `POST /projects/{project_id}/service_accounts/{id}/api_keys` — `{name, scopes: CHAT_ONLY_SCOPES}` (flat `value` / `id` in the response) |
+| `mint` (chat-only, step 3) | `DELETE /projects/{project_id}/api_keys/{full_key_id}` — expects `deleted: true` |
 | `revoke` | `DELETE /projects/{project_id}/service_accounts/{service_account_id}` (`absent_on_404=True`) |
 
 `_call` is **the one place this provisioner touches the network**, and that is what makes the class testable without a network and without patching a module attribute: `tests/stubs/key_provisioner_stub.py` subclasses it and overrides `_call` alone, so the spend-cap predicate, the null-secret rejection, the response parser and the external-ref shape all still run for real. A stub that replaced `mint` would be testing the stub.
@@ -276,7 +300,31 @@ Two details in `mint` that are load-bearing:
 - **`create_service_account_only` is deliberately not sent.** With it, the response's `api_key` is null and there is no secret to return.
 - **A null `api_key` is a hard failure (`no_secret_returned`), never an empty key.** An empty key stored on a child row is indistinguishable from a real one until the moment somebody uses it.
 
-The provider has two create endpoints returning the secret in two different places — creating a service account nests it at `api_key.value`, creating a key on an *existing* service account returns a flat top-level `value`. Only the first is used. If the second is ever added (for rotation) it needs its **own** parser: one that "handles both" reads whichever field it finds and cannot tell a shape change from a missing secret.
+The provider has two create endpoints returning the secret in two different places — creating a service account nests it at `api_key.value`, creating a key on an *existing* service account returns a flat top-level `value`. The chat-only path uses both and parses the second with its own parser (`_parse_scoped_key`). The rest of this paragraph predates that and is kept for the reason it gives: its **own** parser: one that "handles both" reads whichever field it finds and cannot tell a shape change from a missing secret.
+
+### Chat-only mint (OpenAI) and `CHAT_ONLY_SCOPES`
+
+`CHAT_ONLY_SCOPES` (pinned in `openai.py`): `api.model.read`, `api.model.audio.request`, `api.model.chat_completions.request`, `api.model.embeddings.request`, `api.model.images.request`, `api.model.realtime.request`, `api.responses.read`, `api.responses.write`. Pinned from the permissions of the project's member role (`GET /v1/organization/projects/{id}/roles`) and from free-endpoint probes; the paid endpoints are confirmed by live verification, not by this code. Containers stay reachable because the vendor gates them by `api.responses.read`.
+
+`mint` with `scope.chat_only` (D6), in order: create the service account; **checkpoint** the ref (`stage: service_account_created`, `access: "full"`, `scopes_granted: null`); create a scoped key on the account; delete the full-access key the create returned; return the scoped key. Branches: a null `api_key` on the create means no full key exists and the scoped key is the only one; an `api_key` object **without an id** deletes the whole service account and raises `no_key_handle`; no service-account id deletes the full key by id (best effort) and raises `no_service_account_id`; a checkpoint returning False deletes the account and raises `claim_lost`; a failure at the scoped create or the full-key delete deletes the account and raises `scopes_rejected` / `scoped_key_failed` / `full_key_delete_failed`; if that account delete fails, `scoped_mint_cleanup_failed` (the next attempt's stale revoke deletes the account from the checkpointed ref). `revoke` is unchanged: deleting the account kills every key on it.
+
+### `OpenRouterKeyProvisioner`
+
+Base `https://openrouter.ai/api/v1`, `Authorization: Bearer <management key>`, one `_call` seam like OpenAI's. `supports_scoped_keys = scoped_keys_forced = True` (inference-only keys).
+
+| Call | Endpoint |
+|------|----------|
+| `verify_admin_access` | `GET /keys` (returns `"openrouter"`) |
+| `verify_spend_limit` | no vendor call: capped iff the Provider's config has `limit_usd` > 0 (`threshold_cents = round(limit_usd * 100)`, `interval = limit_reset`) |
+| `mint` | `POST /keys` `{name, limit, limit_reset}` → `{data: {hash}, key}`. No `key` → `no_secret_returned`; no `data.hash` → `no_key_handle` (the key is discarded, not stored) |
+| `revoke` | `DELETE /keys/{key_hash}` (`absent_on_404=True`, so a 404 is success); no hash → `incomplete_external_ref` |
+| `apply_key_policy` | `PATCH /keys/{key_hash}` `{limit, limit_reset}`; never sends a null limit (that would remove the cap), `key_limit_not_configured` instead |
+
+`config_schema()` publishes `limit_usd` (`number`, required) and `limit_reset` (`select`: daily, weekly, monthly, null). The re-apply after a Provider edit and its conditional ref write live in `KeyProvisioningService.reapply_policy_now` (see the provisioning tech doc). A limit edited during an in-flight mint is applied by `_catch_up_key_policy` once the key settles `provisioned`; a vendor refusal leaves the key on its old limit and emits `policy_reapply_failed`. The admin form pre-fills both fields from the schema's `default`s (10, `monthly`).
+
+### `key_access(external_ref)`
+
+The only place the access rule is written: `access` in the ref wins; a ref without it is `chat_only` when `scopes_granted` is a non-empty list, else `full`; no ref gives `None`.
 
 ### `MintedKey.external_ref` shape
 
@@ -286,11 +334,14 @@ The provider has two create endpoints returning the secret in two different plac
   "service_account_id": "svc_acct_…",
   "api_key_id": "key_…",
   "scopes_requested": [],
-  "scopes_granted": null
+  "scopes_granted": null,
+  "access": "full"
 }
 ```
 
-`scopes_requested` / `scopes_granted` are recorded on **every** external ref even though we do not send `scopes` today — see [What a minted key carries](admin_ai_credential_provisioning.md#what-a-minted-key-carries). The shape stays true whether or not a later pass starts scoping, so no child ever claims a narrowness it does not have, and hardening is a change to two values rather than a rewrite of the record.
+A chat-only OpenAI ref carries `scopes_requested` and `scopes_granted` both set to `CHAT_ONLY_SCOPES` (`scopes_granted` is the requested list once the scoped create answered 200: the vendor echoes no scopes) and `"access": "chat_only"`. An OpenRouter ref is `{"key_hash", "limit_usd", "limit_reset", "scopes_requested": [], "scopes_granted": null, "access": "chat_only"}`. Refs from before `access` existed are read through `key_access`.
+
+`scopes_requested` / `scopes_granted` are recorded on **every** external ref; a full-access mint (`chat_only=false` or a legacy key) sends no `scopes` and records `scopes_granted: null`, a chat-only OpenAI mint sends `CHAT_ONLY_SCOPES` — see [What a minted key carries](admin_ai_credential_provisioning.md#what-a-minted-key-carries). Nothing here claims a chat-only key is verified narrowed. 
 
 ---
 
@@ -300,11 +351,12 @@ Superuser only. `ProviderAdaptersPublic` → `{ "data": [ProviderAdapterPublic],
 
 Handled by `list_provider_adapters` in `backend/app/api/routes/admin_ai_providers.py`, declared **above** `/{provider_id}` so the literal segment wins the match. It moved here from `/admin/provider-adapters` — a router deleted with `/admin/provider-admin-credentials` — **unchanged in shape**. It sits on the Providers router because that is the surface that consumes it, not because it describes a Provider: it describes the **types** a Provider may be created for.
 
-Derived from `registry.all_adapters()`, so a sixth type appears the moment its adapter is registered — no list to update, and no way for this endpoint to disagree with the validation it describes.
+Derived from `registry.all_provider_adapters()`, so a further type appears the moment its adapter is registered — no list to update, and no way for this endpoint to disagree with the validation it describes.
 
 | Field | Source |
 |-------|--------|
-| `type`, `label`, `account_config_display_name`, `account_config_slug`, `sdk_engine` | adapter attributes, verbatim |
+| `type` (`AIProviderType`), `credential_type` (`AICredentialType`), `label`, `account_config_display_name`, `account_config_slug`, `sdk_engine` | adapter attributes, verbatim (`type` is the adapter's `provider_type`) |
+| `connectable`, `supports_fixed_key`, `supports_scoped_keys`, `scoped_keys_forced`, `fixed_base_url` | adapter attributes / provisioner properties (`supports_fixed_key` is how a client knows OpenRouter is minted-only) |
 | `requires_base_url`, `requires_model`, `supports_model_listing`, `issues_oauth_tokens`, `supports_minting` | adapter attributes, verbatim |
 | `admin_config_schema` | `adapter.key_provisioner.config_schema()`, or `None` when the adapter cannot mint |
 
