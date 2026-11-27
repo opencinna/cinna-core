@@ -406,6 +406,8 @@ const THEME_FIXTURES = [
   { file: "B-light-dark.html", darkCapable: true, ownBackground: true },
   { file: "C-no-dark.html", darkCapable: false, ownBackground: false },
   { file: "D-mixed.html", darkCapable: true, ownBackground: true },
+  { file: "E-edge-cases.html", darkCapable: true, ownBackground: false },
+  { file: "F-not-dark-capable.html", darkCapable: false, ownBackground: false },
 ]
 const themeFixture = (file) =>
   readFileSync(

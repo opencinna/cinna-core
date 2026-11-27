@@ -6,9 +6,12 @@
  * Dark setting. Before the page goes into `srcDoc`, it is rewritten for the
  * app's resolved theme:
  *
- * 1. A page is dark-capable when it mentions `prefers-color-scheme`,
- *    `color-scheme` or `light-dark(` anywhere. A page that is not stays light
- *    in a dark app (its hard-coded dark text would vanish on a dark canvas).
+ * 1. A page is dark-capable when `prefers-color-scheme`, `color-scheme` or
+ *    `light-dark(` occurs in a `<style>`'s contents or a `style="…"` /
+ *    `media="…"` attribute, or it has a `<meta name="color-scheme">`. Body
+ *    text, hrefs and comments outside style do not count. A page that is not
+ *    stays light in a dark app (its hard-coded dark text would vanish on a
+ *    dark canvas). It is decided on the parsed page, before step 4.
  * 2. In `<style>` contents and `media="…"` attributes, each
  *    `(prefers-color-scheme: X)` becomes an always-true `(min-width: 0px)`
  *    when X is the effective scheme, else an always-false `(max-width: 0px)`.
@@ -35,17 +38,43 @@ const SCHEME_QUERY = /\(\s*prefers-color-scheme\s*:\s*(dark|light)\s*\)/gi
 
 /**
  * A `color-scheme` property (not the tail of `prefers-color-scheme` or of a
- * `--color-scheme` custom property): it starts after `{`, `;`, whitespace or
- * the start of the text, its value is keywords only, and it ends the
- * declaration (`!`, `;`, `}` or the end). So the words inside a comment
- * (the closing `*` follows) or a string (a quote follows) are not one.
+ * `--color-scheme` custom property): it starts after `{`, `;`, whitespace,
+ * the end of a comment (`*` then `/`) or the start of the text, its value is
+ * keywords only, and it ends the declaration (`!`, `;`, `}` or the end). So
+ * the words inside a comment (the closing `*` follows) or a string (a quote
+ * follows) are not one.
  */
 const SCHEME_DECLARATION =
-  /(^|[{;\s])color-scheme(\s*:\s*)([a-z-]+(?:\s+[a-z-]+)*)(?=\s*(?:!|;|}|$))/gi
+  /(^|[{;\s]|\*\/)color-scheme(\s*:\s*)([a-z-]+(?:\s+[a-z-]+)*)(?=\s*(?:!|;|}|$))/gi
+
+function isSchemeMeta(meta: Element): boolean {
+  return meta.getAttribute("name")?.trim().toLowerCase() === "color-scheme"
+}
+
+/** Step 1, on the parsed page: only styles and the scheme meta count. */
+function isDarkCapable(doc: Document): boolean {
+  const texts = [
+    ...[...doc.querySelectorAll("style")].map((style) => style.textContent),
+    ...[...doc.querySelectorAll("[style]")].map((el) =>
+      el.getAttribute("style"),
+    ),
+    ...[...doc.querySelectorAll("[media]")].map((el) =>
+      el.getAttribute("media"),
+    ),
+  ]
+  return (
+    texts.some((text) => DARK_CAPABLE.test(text ?? "")) ||
+    [...doc.querySelectorAll("meta[name]")].some(isSchemeMeta)
+  )
+}
+
+function parse(html: string): Document {
+  return new DOMParser().parseFromString(html, "text/html")
+}
 
 /** The scheme the page is rendered in for the app's resolved `theme`. */
 export function frameScheme(html: string, theme: FrameScheme): FrameScheme {
-  return DARK_CAPABLE.test(html) ? theme : "light"
+  return isDarkCapable(parse(html)) ? theme : "light"
 }
 
 function rewriteQueries(text: string, effective: FrameScheme): string {
@@ -67,10 +96,19 @@ function rewriteDeclarations(text: string, effective: FrameScheme): string {
   )
 }
 
-/** The page rewritten so it renders in the app's resolved `theme`. */
-export function applyFrameTheme(html: string, theme: FrameScheme): string {
-  const effective = frameScheme(html, theme)
-  const doc = new DOMParser().parseFromString(html, "text/html")
+/** The frame's document and the scheme its canvas must match. */
+export interface FrameDocument {
+  doc: string
+  scheme: FrameScheme
+}
+
+/**
+ * The page rewritten for the app's resolved `theme`, and the scheme it was
+ * rewritten for, decided on the same parse (so it equals the meta in `doc`).
+ */
+function themeFrame(html: string, theme: FrameScheme): FrameDocument {
+  const doc = parse(html)
+  const effective: FrameScheme = isDarkCapable(doc) ? theme : "light"
 
   // Only the style's own Text children: an SVG `<style>` may hold elements
   // too, which `textContent =` would flatten into text.
@@ -97,9 +135,7 @@ export function applyFrameTheme(html: string, theme: FrameScheme): string {
   }
 
   for (const meta of doc.querySelectorAll("meta[name]")) {
-    if (meta.getAttribute("name")?.trim().toLowerCase() === "color-scheme") {
-      meta.remove()
-    }
+    if (isSchemeMeta(meta)) meta.remove()
   }
   const schemeMeta = doc.createElement("meta")
   schemeMeta.setAttribute("name", "color-scheme")
@@ -113,29 +149,25 @@ export function applyFrameTheme(html: string, theme: FrameScheme): string {
   else doc.head.prepend(schemeMeta)
 
   const doctype = doc.doctype ? `<!DOCTYPE ${doc.doctype.name}>` : ""
-  return doctype + doc.documentElement.outerHTML
+  return { doc: doctype + doc.documentElement.outerHTML, scheme: effective }
 }
 
-/** The frame's document and the scheme its canvas must match. */
-export interface FrameDocument {
-  doc: string
-  scheme: FrameScheme
+/** The page rewritten so it renders in the app's resolved `theme`. */
+export function applyFrameTheme(html: string, theme: FrameScheme): string {
+  return themeFrame(html, theme).doc
 }
 
 /**
  * The publisher's page made ready for `srcDoc` (C5 + C6): links neutralised,
- * the scheme decided on that same text (so a removed href that mentioned
- * `color-scheme` cannot make the canvas disagree with the page), the theme
- * applied, and the links neutralised once more, since the theme pass
- * serialises again and the frame parses that last output.
+ * the theme applied to that text with the scheme decided on the same parse
+ * (so the canvas and the page's meta always agree), and the links
+ * neutralised once more, since the theme pass serialises again and the frame
+ * parses that last output.
  */
 export function frameDocument(
   content: string,
   theme: FrameScheme,
 ): FrameDocument {
-  const linked = neutraliseFrameLinks(content)
-  return {
-    doc: neutraliseFrameLinks(applyFrameTheme(linked, theme)),
-    scheme: frameScheme(linked, theme),
-  }
+  const themed = themeFrame(neutraliseFrameLinks(content), theme)
+  return { doc: neutraliseFrameLinks(themed.doc), scheme: themed.scheme }
 }

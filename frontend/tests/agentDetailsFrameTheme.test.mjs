@@ -194,6 +194,43 @@ for (const theme of ["light", "dark"]) {
       assert.equal(seen.bodyColor, "rgb(34, 34, 34)")
     }
   })
+
+  test(`E comments, strings and a comment-led declaration, theme=${theme}`, async () => {
+    const r = await transform(fixture("E-edge-cases.html"), theme)
+    assert.equal(r.scheme, theme, "dark-capable from the style contents")
+    assertMetaPlacement(r, theme)
+    const css = r.styles[0]
+    assert.ok(
+      css.includes("body { /* color-scheme: light dark */ color: red; }"),
+      css,
+    )
+    assert.ok(css.includes(".card { padding: 4px; }"), css)
+    assert.ok(css.includes(`:root{/*both*/color-scheme:${theme}}`), css)
+    assert.ok(css.includes('content: "color-scheme: light dark";'), css)
+
+    const seen = await render(r.output, OPPOSITE[theme], () => ({
+      padding: getComputedStyle(document.querySelector(".card")).paddingTop,
+      scheme: getComputedStyle(document.documentElement).colorScheme,
+    }))
+    assert.deepEqual(seen, { padding: "4px", scheme: theme })
+  })
+
+  test(`F words only in body text and an href stay light, theme=${theme}`, async () => {
+    const html = fixture("F-not-dark-capable.html")
+    const r = await transform(html, theme)
+    assert.equal(r.scheme, "light", "body text and hrefs do not count")
+    assertMetaPlacement(r, "light")
+    const original = await transform(html, "light")
+    assert.equal(r.output, original.output, "identical for both themes")
+    assert.equal(
+      r.paragraph,
+      "We support prefers-color-scheme and light-dark( in our product.",
+    )
+
+    const seen = await render(r.output, OPPOSITE[theme], colours)
+    assert.equal(seen.bodyColor, "rgb(51, 51, 51)")
+    assert.equal(seen.bodyBackground, "rgba(0, 0, 0, 0)")
+  })
 }
 
 test("the bare (prefers-color-scheme) and a one-scheme color-scheme stay", async () => {
@@ -247,8 +284,9 @@ test("an SVG style keeps its child elements", async () => {
 })
 
 test("the canvas scheme is decided on the page the theme pass sees", async () => {
-  // The only dark-capable mention is an href the link rewrite removes, so the
-  // page is light, and the meta and the canvas scheme agree on it.
+  // The only mention is an href (which does not count, and which the link
+  // rewrite removes anyway), so the page is light, and the meta and the
+  // canvas scheme agree on it.
   const r = await page.evaluate(async (input) => {
     const { frameDocument } = await import(
       /* @vite-ignore */ "/src/components/AgentDetails/frameTheme.ts"
