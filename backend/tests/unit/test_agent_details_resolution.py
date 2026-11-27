@@ -427,6 +427,11 @@ def test_normalise_html_is_linear_on_pathological_input() -> None:
         _REFRESH,
     ]:
         page = unit * (size // len(unit))
-        started = time.process_time()  # CPU time: immune to xdist contention
+        started = time.process_time()
         normalise_html(page)
-        assert time.process_time() - started < 1.0, unit
+        elapsed = time.process_time() - started
+        # Linear takes ~0.3 s on 1 MiB in isolation and up to ~1.5 s CPU under
+        # xdist load (tighter bounds and timing ratios both flaked), while a
+        # quadratic or backtracking regression on 1 MiB takes minutes, so 10 s
+        # separates them.
+        assert elapsed < 10.0, f"{unit!r}: {elapsed:.2f}s"
