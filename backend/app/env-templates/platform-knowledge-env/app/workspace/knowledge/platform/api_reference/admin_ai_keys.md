@@ -12,6 +12,7 @@ Auto-generated from OpenAPI spec. Tag: `admin-ai-keys`
 - `status`: array | null
 - `kind`: AdminAIKeyKind | null
 - `provider_id`: string | null
+- `membership_id`: array | null
 - `skip`: integer, default: `0`
 - `limit`: integer, default: `50`
 
@@ -42,7 +43,8 @@ Auto-generated from OpenAPI spec. Tag: `admin-ai-keys`
 **Path parameters:**
 - `membership_id`: uuid
 
-**Response:** `Message`
+
+**Response:** `AIKeyMintStarted`
 
 ---
 
@@ -66,6 +68,6 @@ Auto-generated from OpenAPI spec. Tag: `admin-ai-keys`
 **Path parameters:**
 - `membership_id`: uuid
 
-**Response:** `Message`
+**Response:** `AIKeyMintStarted`
 
 ---

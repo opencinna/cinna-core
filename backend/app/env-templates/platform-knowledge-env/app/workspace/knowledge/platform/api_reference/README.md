@@ -18,7 +18,7 @@ Routes marked *Not available via `cinna api`* are refused by the account CLI esc
 | Activities | [activities.md](./activities.md) | 8 |
 | Addons | [addons.md](./addons.md) | 1 |
 | Admin Ai Keys | [admin_ai_keys.md](./admin_ai_keys.md) | 5 |
-| Admin Ai Providers | [admin_ai_providers.md](./admin_ai_providers.md) | 9 |
+| Admin Ai Providers | [admin_ai_providers.md](./admin_ai_providers.md) | 10 |
 | Admin Environments | [admin_environments.md](./admin_environments.md) | 3 |
 | Admin Llm Providers | [admin_llm_providers.md](./admin_llm_providers.md) | 7 |
 | Admin Routing | [admin_routing.md](./admin_routing.md) | 6 |

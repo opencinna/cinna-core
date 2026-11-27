@@ -26,8 +26,9 @@ Auto-generated from OpenAPI spec. Tag: `admin-ai-providers`
 **Request body** (`AIProviderCreate`):
   - `name`: string (required)
   - `kind`: AIProviderKind (required)
-  - `type`: AICredentialType (required)
+  - `type`: AIProviderType (required)
   - `secret`: string (required)
+  - `chat_only`: boolean | null
   - `config`: AIProviderConfigInput
   - `base_url`: string | null
   - `model`: string | null
@@ -69,6 +70,7 @@ Auto-generated from OpenAPI spec. Tag: `admin-ai-providers`
 **Request body** (`AIProviderUpdate`):
   - `name`: string | null
   - `config`: AIProviderConfigInput | null
+  - `chat_only`: boolean | null
   - `base_url`: string | null
   - `model`: string | null
   - `auto_provision_roles`: array | null
@@ -109,6 +111,21 @@ Auto-generated from OpenAPI spec. Tag: `admin-ai-providers`
 - `provider_id`: uuid
 
 **Response:** `AIProviderVerifyResult`
+
+---
+
+## POST `/api/v1/admin/ai-providers/{provider_id}/grant`
+**Grant Ai Provider**
+
+> Not available via `cinna api` (excluded_path).
+
+**Path parameters:**
+- `provider_id`: uuid
+
+**Request body** (`AIProviderGrant`):
+  - `user_ids`: uuid[] (required)
+
+**Response:** `AIProviderGrantResult`
 
 ---
 
