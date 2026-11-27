@@ -140,6 +140,15 @@ export function ConnectProviderDialog() {
   const supportsFixedKey = (candidate: AIProviderType) =>
     adapterFor(candidate)?.supports_fixed_key !== false
   const chatOnly = chatOnlyMode(adapter, kind)
+  const kindReasonId = `${fieldId}-kind-reason`
+  // One muted line says what this type cannot do, under the tiles.
+  const kindReason = !type
+    ? null
+    : !supportsMinting(type)
+      ? `${vendor} cannot create keys through its API, so Per-user keys are not offered.`
+      : !supportsFixedKey(type) && adapter
+        ? `Fixed key is not offered: ${vendor} providers create a key for each person. For one shared ${vendor} key, connect it as ${typeLabel(adapter.credential_type)}.`
+        : null
   // A fixed endpoint (OpenRouter) is a fact, not a field.
   const showBaseUrl = !!adapter?.requires_base_url && !adapter.fixed_base_url
   // Whether the adapter's config carries a per-key spend limit — the one case
@@ -436,7 +445,21 @@ export function ConnectProviderDialog() {
                       key={entry.type}
                       type="button"
                       role="radio"
-                      onClick={() => setType(entry.type)}
+                      onClick={() => {
+                        setType(entry.type)
+                        // Correct the kind in the same render, so the lone
+                        // remaining tile is selected on first paint; the effect
+                        // above stays as the safety net.
+                        if (kind === "minted" && !supportsMinting(entry.type)) {
+                          setKind("fixed_key")
+                        } else if (
+                          kind === "fixed_key" &&
+                          !supportsFixedKey(entry.type) &&
+                          supportsMinting(entry.type)
+                        ) {
+                          setKind("minted")
+                        }
+                      }}
                       aria-checked={type === entry.type}
                       className={cn(
                         "inline-flex items-center gap-1.5 rounded-full border px-3 py-1.5 text-sm font-medium transition-colors",
@@ -463,31 +486,38 @@ export function ConnectProviderDialog() {
               <Label className="text-sm font-medium">
                 Kind <span className="text-destructive">*</span>
               </Label>
-              <div role="radiogroup" aria-label="Kind" className="grid gap-2">
-                {AI_PROVIDER_KINDS.map((entry) => {
-                  const mintedUnavailable =
-                    entry.value === "minted" &&
-                    (!type || !supportsMinting(type))
-                  const fixedUnavailable =
-                    entry.value === "fixed_key" &&
-                    !!type &&
-                    !supportsFixedKey(type)
-                  const unavailable = mintedUnavailable || fixedUnavailable
-                  return (
-                    <div key={entry.value} className="space-y-1">
-                      {/* biome-ignore lint/a11y/useSemanticElements: one-of-n tiles (§2 Choice-control ARIA); a native radio cannot carry the tile skin. */}
+              {/* Only the kinds this type can support are offered; what the
+                  type cannot do is said once, in a line under the tiles. */}
+              {adaptersError ? null : !type || !adaptersReady ? (
+                <p className="text-xs text-muted-foreground">
+                  Choose a type first — the kinds on offer depend on what that
+                  vendor can do.
+                </p>
+              ) : (
+                <>
+                  <div
+                    role="radiogroup"
+                    aria-label="Kind"
+                    aria-describedby={kindReason ? kindReasonId : undefined}
+                    className="grid gap-2"
+                  >
+                    {AI_PROVIDER_KINDS.filter((entry) =>
+                      entry.value === "minted"
+                        ? supportsMinting(type)
+                        : supportsFixedKey(type),
+                    ).map((entry) => (
+                      // biome-ignore lint/a11y/useSemanticElements: one-of-n tiles (§2 Choice-control ARIA); a native radio cannot carry the tile skin.
                       <button
+                        key={entry.value}
                         type="button"
                         role="radio"
                         aria-checked={kind === entry.value}
-                        disabled={unavailable}
                         onClick={() => setKind(entry.value)}
                         className={cn(
                           "w-full rounded-md border p-3 text-left transition-colors",
                           kind === entry.value
                             ? "border-primary bg-primary/5"
                             : "hover:bg-muted/50",
-                          unavailable && "opacity-60",
                         )}
                       >
                         <span className="text-sm font-medium">
@@ -497,39 +527,18 @@ export function ConnectProviderDialog() {
                           {entry.blurb}
                         </p>
                       </button>
-                      {/* A disabled tile never sits here without the reason
-                          beside it, in text — that is §4's anti-pattern, and
-                          both of the two ways this tile can be unavailable get
-                          a sentence. The vendor case is composed from the
-                          adapter's own label and `supports_minting`, so a sixth
-                          adapter needs no copy change here. */}
-                      {fixedUnavailable && adaptersReady && adapter && (
-                        <p className="px-3 text-xs text-muted-foreground">
-                          {vendor} providers create a key for each person. For
-                          one shared {vendor} key, connect it as{" "}
-                          {typeLabel(adapter.credential_type)}.
-                        </p>
-                      )}
-                      {mintedUnavailable && adaptersReady && (
-                        <p className="px-3 text-xs text-muted-foreground">
-                          {type ? (
-                            <>
-                              {vendor} cannot create keys through its API, so a{" "}
-                              {vendor} provider shares one pasted key. That is a
-                              normal setup, not a limitation of this server.
-                            </>
-                          ) : (
-                            <>
-                              Choose a type first — only some vendors can create
-                              keys through their API.
-                            </>
-                          )}
-                        </p>
-                      )}
-                    </div>
-                  )
-                })}
-              </div>
+                    ))}
+                  </div>
+                  {kindReason && (
+                    <p
+                      id={kindReasonId}
+                      className="text-xs text-muted-foreground"
+                    >
+                      {kindReason}
+                    </p>
+                  )}
+                </>
+              )}
             </div>
           </fieldset>
 
