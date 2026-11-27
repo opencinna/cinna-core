@@ -10,6 +10,7 @@ in ``tests/api/catalog/``.
 
 import uuid
 from collections.abc import Iterator
+from types import SimpleNamespace
 
 import pytest
 from alembic import command
@@ -20,7 +21,6 @@ from sqlalchemy.exc import IntegrityError
 from sqlmodel import Session
 
 from app.core.config import settings
-from app.models import User
 
 BEFORE = "49c748e2c50a"
 AFTER = "0e62eb9df5d4"
@@ -65,14 +65,21 @@ def _tables(engine: Engine) -> set[str]:
     return set(inspect(engine).get_table_names())
 
 
-def _user(session: Session, role: str = "agent-user", **kw) -> User:
-    user = User(email=f"{uuid.uuid4().hex}@example.com", role=role, **kw)
-    session.add(user)
+def _user(session: Session, role: str = "agent-user") -> SimpleNamespace:
+    """Insert a user with raw SQL: the ORM model describes head, the scratch DB does not."""
+    user_id = uuid.uuid4()
+    session.execute(
+        text(
+            'INSERT INTO "user" (id, email, role, is_active, is_superuser, task_sequence_counter) '
+            "VALUES (:id, :email, :role, true, false, 0)"
+        ),
+        {"id": user_id, "email": f"{uuid.uuid4().hex}@example.com", "role": role},
+    )
     session.commit()
-    return user
+    return SimpleNamespace(id=user_id)
 
 
-def _repo(session: Session, owner: User | None, slug: str, kind: str = "agent") -> uuid.UUID:
+def _repo(session: Session, owner: SimpleNamespace | None, slug: str, kind: str = "agent") -> uuid.UUID:
     repo_id = uuid.uuid4()
     session.execute(
         text(
@@ -87,7 +94,7 @@ def _repo(session: Session, owner: User | None, slug: str, kind: str = "agent") 
 
 
 def _grant(session: Session, repo_id: uuid.UUID, kind: str, pid: str, access: str,
-           user: User | None = None) -> None:
+           user: SimpleNamespace | None = None) -> None:
     session.execute(
         text(
             "INSERT INTO git_repo_grant (id, repo_id, principal_kind, principal_id, user_id, access) "

@@ -36,7 +36,7 @@ import threading
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Literal
+from typing import IO, Any, Literal
 
 DEFAULT_TIMEOUT_S = 60
 MAX_TIMEOUT_S = 300
@@ -139,28 +139,41 @@ class _Capture:
         self.overflow = False
 
 
+def _close_quietly(stream: IO[bytes]) -> None:
+    try:
+        stream.close()
+    except OSError:
+        pass
+
+
 def _read_stdout(proc: subprocess.Popen, capture: _Capture) -> None:
     stream = proc.stdout
     assert stream is not None
-    while True:
-        chunk = stream.read1(_READ_CHUNK)
-        if not chunk:
-            return
-        if len(capture.stdout) + len(chunk) > MAX_STDOUT_BYTES:
-            capture.overflow = True
-            _kill_group(proc)
-            return
-        capture.stdout.extend(chunk)
+    try:
+        while True:
+            chunk = stream.read1(_READ_CHUNK)
+            if not chunk:
+                return
+            if len(capture.stdout) + len(chunk) > MAX_STDOUT_BYTES:
+                capture.overflow = True
+                _kill_group(proc)
+                return
+            capture.stdout.extend(chunk)
+    finally:
+        _close_quietly(stream)
 
 
 def _read_stderr(proc: subprocess.Popen, capture: _Capture) -> None:
     stream = proc.stderr
     assert stream is not None
-    while True:
-        chunk = stream.read1(_READ_CHUNK)
-        if not chunk:
-            return
-        capture.stderr_tail = (capture.stderr_tail + chunk)[-_STDERR_KEEP_BYTES:]
+    try:
+        while True:
+            chunk = stream.read1(_READ_CHUNK)
+            if not chunk:
+                return
+            capture.stderr_tail = (capture.stderr_tail + chunk)[-_STDERR_KEEP_BYTES:]
+    finally:
+        _close_quietly(stream)
 
 
 def _feed_stdin(proc: subprocess.Popen, payload: bytes) -> None:
@@ -221,17 +234,10 @@ def _run_blocking(command: list[str], payload: bytes, cwd: Path, timeout_s: int)
         proc.wait()
     for thread in threads:
         thread.join(timeout=_READER_JOIN_S)
-    # Close a pipe only once its reader is done. A descendant that left the
+    # Each reader closes its own pipe when it exits. A descendant that left the
     # group (setsid) can keep a pipe open; its reader is then still blocked in
-    # read1() holding the buffer lock, and close() would block on that lock
-    # forever. The stuck daemon reader keeps owning that fd instead.
-    for thread, stream in ((threads[0], proc.stdout), (threads[1], proc.stderr)):
-        if thread.is_alive() or stream is None:
-            continue
-        try:
-            stream.close()
-        except OSError:
-            pass
+    # read1() holding the buffer lock, and closing from here would block on that
+    # lock forever. That daemon reader releases the fd itself once the pipe hits EOF.
 
     stderr_tail = _tail(capture.stderr_tail)
     if capture.overflow:

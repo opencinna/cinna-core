@@ -427,6 +427,6 @@ def test_normalise_html_is_linear_on_pathological_input() -> None:
         _REFRESH,
     ]:
         page = unit * (size // len(unit))
-        started = time.perf_counter()
+        started = time.process_time()  # CPU time: immune to xdist contention
         normalise_html(page)
-        assert time.perf_counter() - started < 1.0, unit
+        assert time.process_time() - started < 1.0, unit
