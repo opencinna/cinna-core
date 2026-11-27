@@ -1365,6 +1365,21 @@ class Settings(BaseSettings):
     # Pass D — channel turn deliveries left as unsealed drafts by a dead stream.
     STATUS_REPAIR_CHANNEL_DRAFT_MAX_AGE_MINUTES: int = Field(default=60, ge=1)
 
+    # Notification digest (services/notifications/notification_digest_*).
+    # Digest-mode notification types are written to the ``pending_notification``
+    # outbox and a leader-locked sweep sends one combined email per user. A user
+    # is due once their OLDEST open row is at least MIN_AGE old, so the worst
+    # case delay is roughly INTERVAL + MIN_AGE.
+    NOTIFICATION_DIGEST_ENABLED: bool = True
+    NOTIFICATION_DIGEST_INTERVAL_MINUTES: int = Field(default=10, ge=1)
+    NOTIFICATION_DIGEST_MIN_AGE_MINUTES: int = Field(default=10, ge=0)
+    # Failed send attempts per row before it is dropped (``max_attempts``).
+    NOTIFICATION_DIGEST_MAX_ATTEMPTS: int = Field(default=5, ge=1)
+    # Sent / dropped rows older than this are purged by the sweep.
+    NOTIFICATION_DIGEST_RETENTION_DAYS: int = Field(default=7, ge=1)
+    # Max users emailed per sweep; the rest wait for the next tick.
+    NOTIFICATION_DIGEST_USER_BATCH_LIMIT: int = Field(default=200, ge=1)
+
     @computed_field  # type: ignore[prop-decorator]
     @property
     def channel_attachment_max_file_bytes(self) -> int:

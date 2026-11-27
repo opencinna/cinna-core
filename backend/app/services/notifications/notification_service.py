@@ -26,6 +26,7 @@ from app.utils import (
 )
 from app.services.notifications.notification_catalog import (
     NOTIFICATION_CATALOG,
+    DeliveryMode,
     NotificationType,
 )
 from app.services.notifications.notification_setting_service import (
@@ -80,9 +81,15 @@ class SystemNotificationService:
                     f"Unknown notification type {notification_type!r}; skipping"
                 )
                 return
+            if meta.delivery is DeliveryMode.DIGEST:
+                logger.warning(
+                    f"notify() refused {notification_type!r}: digest-mode types "
+                    "go through enqueue()"
+                )
+                return
 
             if not settings.emails_enabled:
-                SystemNotificationService._log_disabled_once()
+                SystemNotificationService.log_emails_disabled_once()
                 return
 
             user = db_session.get(User, user_id)
@@ -131,6 +138,33 @@ class SystemNotificationService:
                 f"for user {user_id}: {e}",
                 exc_info=True,
             )
+
+    @staticmethod
+    def enqueue(
+        db_session: DBSession,
+        *,
+        user_id: UUID,
+        notification_type: NotificationType,
+        subject_id: UUID | None,
+        payload: dict | None = None,
+    ) -> None:
+        """Queue a digest-mode notification for the periodic digest email.
+
+        Thin delegate to ``NotificationDigestService.enqueue`` so callers keep a
+        single entry point. Refuses immediate-mode types. Never raises; the
+        caller's own work must already be committed (a failure rolls back).
+        """
+        from app.services.notifications.notification_digest_service import (
+            NotificationDigestService,
+        )
+
+        NotificationDigestService.enqueue(
+            db_session,
+            user_id=user_id,
+            notification_type=notification_type,
+            subject_id=subject_id,
+            payload=payload,
+        )
 
     @staticmethod
     async def _async_send(recipient: str, email_data: EmailData) -> None:
@@ -236,7 +270,7 @@ class SystemNotificationService:
             _user_window.pop(uid, None)
 
     @staticmethod
-    def _log_disabled_once() -> None:
+    def log_emails_disabled_once() -> None:
         """Emit the 'emails disabled' warning at most once per process."""
         global _disabled_warned
         with _disabled_lock:

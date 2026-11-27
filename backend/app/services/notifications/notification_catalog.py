@@ -1,14 +1,28 @@
 """Single source of truth for the system-notification types.
 
 The catalog defines which notifications exist, their user-facing copy, defaults,
-email template, subject builder, and dedup scope. Both the settings API and the
-dispatch service read from it. Adding a new notification type requires only:
+email template, subject builder, dedup scope and delivery mode. Both the
+settings API and the dispatch services read from it.
+
+Adding an *immediate* notification type requires only:
 
     1. a new ``NotificationType`` enum value,
     2. a matching ``NOTIFICATION_CATALOG`` entry,
     3. a built email template under ``email-templates/build/``.
 
+Adding a *digest* notification type requires:
+
+    1. a new ``NotificationType`` enum value,
+    2. a matching ``NOTIFICATION_CATALOG`` entry with ``delivery=DIGEST``,
+    3. a ``DigestTopic`` (relevance filter, section renderer, subject) in a
+       topic module. No template: every topic renders into the shared
+       ``notification_digest.html``.
+
 No service or route changes are needed.
+
+Topic modules are imported here at module level, so they may import only
+``app.models.*``, ``app.core.config`` and ``notification_catalog_types``; any
+service code is imported inside their function bodies.
 """
 
 from collections.abc import Callable
@@ -16,6 +30,25 @@ from dataclasses import dataclass
 from enum import Enum
 
 from app.core.config import settings
+from app.services.improvement import improvement_digest
+from app.services.notifications.notification_catalog_types import (
+    DeliveryMode,
+    DigestGroup,
+    DigestItem,
+    DigestSection,
+    DigestTopic,
+)
+
+__all__ = [
+    "NOTIFICATION_CATALOG",
+    "DeliveryMode",
+    "DigestGroup",
+    "DigestItem",
+    "DigestSection",
+    "DigestTopic",
+    "NotificationType",
+    "NotificationTypeMeta",
+]
 
 
 class NotificationType(str, Enum):
@@ -25,6 +58,7 @@ class NotificationType(str, Enum):
     MODEL_DEPRECATED = "model_deprecated"
     PLUGIN_SYNC_FAILED = "plugin_sync_failed"
     ENVIRONMENT_CRITICAL = "environment_critical"
+    IMPROVEMENT_REQUESTS = "improvement_requests"
 
 
 @dataclass(frozen=True)
@@ -34,12 +68,32 @@ class NotificationTypeMeta:
     label: str
     description: str
     default_email_enabled: bool
-    # Filename under email-templates/build/ (the runtime reads the built HTML).
-    email_template: str
-    # Builds the email subject from the render context.
-    subject: Callable[[dict], str]
-    # Which context key dedups repeats (e.g. "session_id"); None disables dedup.
+    # IMMEDIATE types are sent by ``notify()``; DIGEST types are queued by
+    # ``enqueue()`` and sent by the digest sweep.
+    delivery: DeliveryMode = DeliveryMode.IMMEDIATE
+    # IMMEDIATE only. Filename under email-templates/build/ (the runtime reads
+    # the built HTML).
+    email_template: str | None = None
+    # IMMEDIATE only. Builds the email subject from the render context.
+    subject: Callable[[dict], str] | None = None
+    # IMMEDIATE only. Which context key dedups repeats (e.g. "session_id");
+    # None disables dedup.
     dedup_scope: str | None = None
+    # DIGEST only. The topic's hooks for the digest sweep.
+    digest: DigestTopic | None = None
+
+    def __post_init__(self) -> None:
+        if self.delivery is DeliveryMode.IMMEDIATE:
+            if self.email_template is None or self.subject is None:
+                raise ValueError(
+                    f"Immediate notification type {self.label!r} needs "
+                    "email_template and subject"
+                )
+        elif self.delivery is DeliveryMode.DIGEST:
+            if self.digest is None:
+                raise ValueError(
+                    f"Digest notification type {self.label!r} needs a DigestTopic"
+                )
 
 
 NOTIFICATION_CATALOG: dict[NotificationType, NotificationTypeMeta] = {
@@ -104,5 +158,21 @@ NOTIFICATION_CATALOG: dict[NotificationType, NotificationTypeMeta] = {
         # every-minute cron poll must not storm them (one 30-min TTL across both
         # causes — see the plan's "ONE type, TWO dedup scopes" decision).
         dedup_scope="environment_id",
+    ),
+    NotificationType.IMPROVEMENT_REQUESTS: NotificationTypeMeta(
+        label="Improvement requests",
+        description=(
+            "Email me a digest when other people send improvement requests to "
+            "my agents (session shares and API capability requests). Sent at "
+            "most every ~20 minutes."
+        ),
+        default_email_enabled=True,
+        delivery=DeliveryMode.DIGEST,
+        digest=DigestTopic(
+            section_order=10,
+            filter_relevant=improvement_digest.filter_relevant,
+            render_section=improvement_digest.render_section,
+            subject=improvement_digest.subject,
+        ),
     ),
 }

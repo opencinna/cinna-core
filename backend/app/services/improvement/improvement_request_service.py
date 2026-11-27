@@ -368,6 +368,7 @@ class ImprovementRequestService:
         db.commit()
         db.refresh(request)
 
+        ImprovementRequestService._enqueue_owner_notification(db, request)
         await ImprovementRequestService._emit(
             EventType.IMPROVEMENT_REQUEST_CREATED, request
         )
@@ -508,6 +509,7 @@ class ImprovementRequestService:
         db.commit()
         db.refresh(request)
 
+        ImprovementRequestService._enqueue_owner_notification(db, request)
         await ImprovementRequestService._emit(
             EventType.IMPROVEMENT_REQUEST_CREATED, request
         )
@@ -1119,6 +1121,41 @@ class ImprovementRequestService:
         return payload, archive_filename(request)
 
     # ── Events ───────────────────────────────────────────────────────
+
+    @staticmethod
+    def _enqueue_owner_notification(
+        db: DBSession, request: AgentImprovementRequest
+    ) -> None:
+        """Queue the owner's digest notification for an external request.
+
+        Runs after the request is committed. A request filed by the owner on
+        their own agent is not notified. Never fails the caller.
+        """
+        if request.requester_user_id == request.owner_user_id:
+            return
+        try:
+            from app.services.notifications.notification_catalog import (
+                NotificationType,
+            )
+            from app.services.notifications.notification_service import (
+                SystemNotificationService,
+            )
+
+            SystemNotificationService.enqueue(
+                db,
+                user_id=request.owner_user_id,
+                notification_type=NotificationType.IMPROVEMENT_REQUESTS,
+                subject_id=request.id,
+                payload={
+                    "target_agent_id": str(request.target_agent_id),
+                    "kind": request.kind,
+                },
+            )
+        except Exception as e:
+            logger.warning(
+                f"Failed to queue improvement request notification for "
+                f"request {request.id}: {e}"
+            )
 
     @staticmethod
     async def _emit(event_type: str, request: AgentImprovementRequest) -> None:

@@ -1,0 +1,25 @@
+<mjml>
+  <mj-body background-color="#fafbfc">
+    <mj-section background-color="#fff" padding="40px 20px">
+      <mj-column vertical-align="middle" width="100%">
+        <mj-text align="center" padding="35px" font-size="20px" font-family="Arial, Helvetica, sans-serif" color="#333">{{ project_name|e }} - Your digest</mj-text>
+        <mj-divider border-color="#ccc" border-width="2px"></mj-divider>
+        <mj-text font-size="16px" padding-left="25px" padding-right="25px" font-family="Arial, Helvetica, sans-serif" color="#555">
+          {% for s in sections %}
+          <h2 style="font-size:18px;color:#333;margin:24px 0 4px;">{{ s.title|e }}</h2>
+          <p style="margin:0 0 12px;color:#777;">{{ s.summary|e }}</p>
+          {% for g in s.groups %}
+          <h3 style="font-size:16px;color:#333;margin:16px 0 8px;">{{ g.heading|e }}</h3>
+          {% for i in g.items %}
+          <p style="margin:0 0 10px;"><strong>{{ i.primary|e }}</strong>{% if i.secondary %} &middot; {{ i.secondary|e }}{% endif %}{% if i.body %}<br><span style="color:#777;">&ldquo;{{ i.body|e }}&rdquo;</span>{% endif %}</p>
+          {% endfor %}
+          {% if g.link %}<p style="margin:0 0 16px;"><a href="{{ g.link|e }}">{{ g.link_label|e }}</a></p>{% endif %}
+          {% endfor %}
+          {% endfor %}
+        </mj-text>
+        <mj-divider border-color="#ccc" border-width="2px"></mj-divider>
+        <mj-text align="center" font-size="14px" padding-left="25px" padding-right="25px" font-family="Arial, Helvetica, sans-serif" color="#555">Turn these off in <a href="{{ settings_link|e }}">Settings &rarr; Notifications</a>.</mj-text>
+      </mj-column>
+    </mj-section>
+  </mj-body>
+</mjml>

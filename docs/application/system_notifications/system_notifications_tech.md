@@ -6,7 +6,12 @@
 
 - `backend/app/models/notifications/user_notification_setting.py` — `UserNotificationSetting` (table), `UserNotificationSettingUpdate`, `NotificationSettingItem`, `NotificationSettingsPublic`
 - `backend/app/services/notifications/notification_catalog.py` — `NotificationType` enum, `NotificationTypeMeta` dataclass, `NOTIFICATION_CATALOG` dict
-- `backend/app/services/notifications/notification_service.py` — `SystemNotificationService` (dispatch + throttle)
+- `backend/app/services/notifications/notification_catalog_types.py` — dependency-free `DeliveryMode`, `DigestItem`, `DigestGroup`, `DigestSection`, `DigestTopic` (re-exported by the catalog; imports nothing from `app.services`)
+- `backend/app/services/notifications/notification_service.py` — `SystemNotificationService` (dispatch + throttle; `enqueue` delegate)
+- `backend/app/services/notifications/notification_digest_service.py` — `NotificationDigestService` (`enqueue`, `run_sweep`), `DigestSweepResult`
+- `backend/app/services/notifications/notification_digest_scheduler.py` — APScheduler job, leader lock; started/stopped from `backend/app/main.py`
+- `backend/app/services/improvement/improvement_digest.py` — `improvement_requests` topic hooks (`filter_relevant`, `render_section`, `subject`)
+- `backend/app/models/notifications/pending_notification.py` — `PendingNotification` outbox table (no API schemas)
 - `backend/app/services/notifications/notification_setting_service.py` — `NotificationSettingService` (preference CRUD)
 - `backend/app/api/routes/notification_settings.py` — REST endpoints; registered in `backend/app/api/main.py`
 - `backend/app/services/events/activity_service.py` — `_notify_session_error()` choke point wired into `create_error_activity()` and `handle_session_state_updated()`
@@ -15,6 +20,7 @@
 
 - `backend/app/email-templates/src/session_error.mjml` — MJML source
 - `backend/app/email-templates/build/session_error.html` — compiled HTML read at runtime
+- `backend/app/email-templates/src/notification_digest.mjml` / `build/notification_digest.html` — the one shared digest template (all topics)
 - `backend/app/email-templates/build/model_deprecated.html` — compiled HTML for model-deprecated notifications (no MJML source committed; edit the HTML directly or add MJML source and recompile)
 
 The runtime reads only the built HTML. To modify a template from MJML source, from the repo root:
@@ -41,6 +47,7 @@ This is the **one canonical statement** of the mjml rule; other docs link here.
 ### Migrations
 
 - `6e43bbbec5cc` (`backend/app/alembic/versions/6e43bbbec5cc_add_user_notification_setting_table.py`) — creates `user_notification_setting` table (down_revision: `aa44agentapi04`)
+- `b7d4e2a91c3f` (`backend/app/alembic/versions/b7d4e2a91c3f_add_pending_notification_table.py`) — creates `pending_notification` (down_revision: `32f96c9f24b7`)
 
 ---
 
@@ -65,6 +72,22 @@ Constraints:
 
 **Rows are created lazily** — only when a user changes a preference away from the catalog default. A missing row resolves to `NOTIFICATION_CATALOG[type].default_email_enabled`. No backfill migration needed for new types.
 
+**Table**: `pending_notification` (digest outbox; model `PendingNotification`)
+
+| Field | Type | Constraints | Notes |
+|-------|------|-------------|-------|
+| `id` | UUID | PK | |
+| `user_id` | UUID | FK → `user.id`, `ON DELETE CASCADE` | The recipient |
+| `notification_type` | varchar(64) | NOT NULL | Catalog key as a plain string, so a type removed by a rollback is dropped `unknown_type` rather than failing to load |
+| `subject_id` | UUID | nullable, no FK | The topic's subject (improvement request id); the topic's relevance filter handles a vanished subject |
+| `payload` | JSON | NOT NULL, default `{}` | Small topic-owned routing data (`target_agent_id`, `kind`); never user content |
+| `created_at` | timestamptz | NOT NULL | Drives "due" |
+| `attempts` | int | NOT NULL, default 0 | Incremented before each send attempt |
+| `sent_at` | timestamptz | nullable | Set only after SMTP accepted the digest |
+| `dropped_at` / `drop_reason` | timestamptz / varchar(32) | nullable | Set when a check fails |
+
+Constraints: `uq_pending_notification_subject` on (`user_id`, `notification_type`, `subject_id`) makes enqueue idempotent (NULL subject ids never collide); partial index `ix_pending_notification_open` on (`user_id`, `created_at`) `WHERE sent_at IS NULL AND dropped_at IS NULL` serves the due-user and open-row queries. An open row has neither `sent_at` nor `dropped_at`.
+
 ---
 
 ## Notification Catalog
@@ -77,6 +100,9 @@ Constraints:
 class NotificationType(str, Enum):
     SESSION_ERROR = "session_error"
     MODEL_DEPRECATED = "model_deprecated"
+    PLUGIN_SYNC_FAILED = "plugin_sync_failed"
+    ENVIRONMENT_CRITICAL = "environment_critical"
+    IMPROVEMENT_REQUESTS = "improvement_requests"
 ```
 
 ### `NotificationTypeMeta` (frozen dataclass)
@@ -86,9 +112,23 @@ class NotificationType(str, Enum):
 | `label` | str | User-facing name in Settings UI |
 | `description` | str | Muted description in Settings UI |
 | `default_email_enabled` | bool | Catalog default when no preference row exists |
-| `email_template` | str | Filename under `email-templates/build/` |
-| `subject` | `Callable[[dict], str]` | Builds the email subject from the render context |
-| `dedup_scope` | `str \| None` | Context key used for per-event dedup (e.g. `"session_id"`) |
+| `delivery` | `DeliveryMode` | `IMMEDIATE` (default, sent by `notify()`) or `DIGEST` (queued by `enqueue()`) |
+| `email_template` | `str \| None` | IMMEDIATE only. Filename under `email-templates/build/` |
+| `subject` | `Callable[[dict], str] \| None` | IMMEDIATE only. Builds the email subject from the render context |
+| `dedup_scope` | `str \| None` | IMMEDIATE only. Context key used for per-event dedup (e.g. `"session_id"`) |
+| `digest` | `DigestTopic \| None` | DIGEST only. The topic's sweep hooks |
+
+`__post_init__` raises `ValueError` at import when an IMMEDIATE entry lacks `email_template`/`subject` or a DIGEST entry lacks `digest`.
+
+### Digest types (`notification_catalog_types.py`)
+
+- `DeliveryMode(str, Enum)`: `IMMEDIATE`, `DIGEST`.
+- `DigestItem(primary, secondary=None, body=None)`, `DigestGroup(heading, link=None, link_label=None, items)`, `DigestSection(title, summary, item_count, groups)` — plain text; the template escapes it.
+- `DigestTopic(section_order, filter_relevant, render_section, subject)`: `filter_relevant(db, rows) -> rows` keeps what is still worth sending (the rest drop `not_relevant`); `render_section(db, rows) -> DigestSection`; `subject(n) -> str` is used when the topic is the only section. Hooks get the sweep's session, **must not commit**, and receive detached row copies.
+
+### `IMPROVEMENT_REQUESTS` catalog entry
+
+`label` "Improvement requests", `default_email_enabled=True`, `delivery=DIGEST`, `digest=DigestTopic(section_order=10, ...)` bound to `improvement_digest`. `filter_relevant` keeps a row only when the `AgentImprovementRequest` exists, is `status == "new"`, `owner_user_id == row.user_id` and `requester_user_id != owner_user_id`. `render_section` groups by target agent (sorted by name), items by `created_at`; requester shown by `display_name_for_user(...)` or "Someone"; only `comment` and `context["api_request"]["title"]` are read (never snapshot, prompts, memory). Limits: title 120 chars, comment excerpt 280 chars. The catalog imports `improvement_digest` at module level, so topic modules may import only `app.models.*`, `app.core.config` and `notification_catalog_types`; service code goes inside function bodies.
 
 ### `SESSION_ERROR` catalog entry
 
@@ -125,6 +165,14 @@ Email template: `backend/app/email-templates/build/model_deprecated.html`.
 2. Add a matching `NOTIFICATION_CATALOG` entry with the appropriate metadata.
 3. Build and commit an email template under `email-templates/build/`.
 4. No service, route, or migration change is needed — the Settings API and dispatch service read from the catalog.
+
+### How to add a digest topic
+
+1. Add an enum value to `NotificationType`.
+2. Write a topic module (like `improvement/improvement_digest.py`) with `filter_relevant`, `render_section` returning a `DigestSection` of plain text, and `subject(n)`. Import only models, config and `notification_catalog_types` at module level.
+3. Add a `NOTIFICATION_CATALOG` entry with `delivery=DeliveryMode.DIGEST` and `digest=DigestTopic(section_order=..., ...)`. No template: every topic renders into `notification_digest.html`.
+4. At the event site, after the caller's own work is committed, call `SystemNotificationService.enqueue(db, user_id=..., notification_type=..., subject_id=..., payload=...)`. Apply any "who should be told" rule there (enqueue checks no preferences).
+5. No migration: `notification_type` is a plain string.
 
 ---
 
@@ -186,9 +234,13 @@ Records a dispatched notification: updates `_dedup_seen` and appends to `_user_w
 
 Removes expired dedup entries and empties per-user windows. Called under `_throttle_lock` before every check and mark.
 
-**`_log_disabled_once() -> None`**
+**`log_emails_disabled_once() -> None`**
 
-Logs the emails-disabled WARNING at most once per process lifetime using a module-level `_disabled_warned` flag.
+Public (the digest sweep calls it too; formerly `_log_disabled_once`). Logs the emails-disabled WARNING at most once per process lifetime using a module-level `_disabled_warned` flag.
+
+**`enqueue(db_session, *, user_id, notification_type, subject_id, payload=None) -> None`**
+
+Thin delegate to `NotificationDigestService.enqueue`. `notify()` returns with a warning for digest-mode types; `enqueue` does the same for immediate-mode types.
 
 ### Throttle constants and state
 
@@ -215,6 +267,42 @@ Fetches all rows for the user, then iterates the catalog and merges with stored 
 **`set_email_enabled(db_session, user_id, notification_type, enabled) -> NotificationSettingItem`**
 
 Upserts the preference row (`updated_at` is bumped on update) and returns the merged item. The notification_type is validated against `NotificationType` at the route layer before reaching this method.
+
+### `NotificationDigestService` (`notification_digest_service.py`)
+
+**`enqueue(db, *, user_id, notification_type, subject_id, payload)`** — refuses unknown/non-digest types, inserts a `PendingNotification` and commits. `IntegrityError` on `uq_pending_notification_subject` is logged and absorbed; any failure rolls back and is logged. Never raises. The caller's own work must already be committed.
+
+**`run_sweep(db, *, now=None) -> DigestSweepResult`** — synchronous, runs on the scheduler thread (SMTP called directly). A naive `now` is treated as UTC.
+
+1. Due users: open rows grouped by user, `HAVING min(created_at) <= now - MIN_AGE`, oldest first, `LIMIT NOTIFICATION_DIGEST_USER_BATCH_LIMIT`.
+2. Per user (own try/except; on error rollback, log, continue): load every open row (not only aged ones); drop rows with `attempts >= MAX_ATTEMPTS` (`max_attempts`); then the recipient checks, each dropping all remaining rows: `settings.emails_enabled` (`emails_disabled`), user exists/active/has email (`user_inactive`), `EmailConfirmationService.is_outbound_email_allowed` (`email_unconfirmed`); group by type: unknown or non-digest type (`unknown_type`), preference off via `NotificationSettingService.is_email_enabled` (`preference_off`), then the topic's `filter_relevant` (`not_relevant`).
+3. Detached copies of the kept rows are taken, drops are committed, then `attempts` is incremented with one set-based `UPDATE ... WHERE id IN` and committed **before** rendering, so a crash still counts toward `MAX_ATTEMPTS`.
+4. Sections render in `section_order`; a section with `item_count == 0` is skipped, and if none remain the rows are dropped `not_relevant`. A render failure rolls back, counts the rows in `rows_failed` and leaves them open.
+5. `send_email` returns the `emails` SMTP response; an exception or `response.success is not True` counts `rows_failed` and leaves the rows open (SMTP failures do not raise). Otherwise the rows get `sent_at = now`.
+6. Purge: delete rows whose `sent_at` or `dropped_at` is older than `NOTIFICATION_DIGEST_RETENTION_DAYS`.
+
+`DigestSweepResult`: `users_emailed`, `rows_sent`, `rows_dropped` (by reason), `rows_failed`, `rows_purged`. Drop reasons: `emails_disabled`, `user_inactive`, `email_unconfirmed`, `preference_off`, `unknown_type`, `not_relevant`, `max_attempts`.
+
+Invariants: `sent_at` only after SMTP accepted; at-least-once delivery; the in-memory throttle is not used; preferences are read only here; hooks must not commit.
+
+### Digest scheduler (`notification_digest_scheduler.py`)
+
+`start_scheduler()` / `shutdown_scheduler()` (wired in `main.py` lifespan) add one APScheduler interval job `notification_digest` (`max_instances=1`, `coalesce=True`) unless `NOTIFICATION_DIGEST_ENABLED` is false. `run_notification_digest()` opens `leader_session(NOTIFICATION_DIGEST_LOCK_KEY)` (Postgres advisory lock from `app.core.db`); a worker that does not win the lock skips the tick.
+
+### Digest settings (`backend/app/core/config.py`)
+
+| Setting | Default | Meaning |
+|---------|---------|---------|
+| `NOTIFICATION_DIGEST_ENABLED` | `True` | Start the sweep scheduler |
+| `NOTIFICATION_DIGEST_INTERVAL_MINUTES` | 10 | Sweep period |
+| `NOTIFICATION_DIGEST_MIN_AGE_MINUTES` | 10 | A user is due once their oldest open row is this old |
+| `NOTIFICATION_DIGEST_MAX_ATTEMPTS` | 5 | Attempts before a row is dropped `max_attempts` |
+| `NOTIFICATION_DIGEST_RETENTION_DAYS` | 7 | Sent/dropped rows older than this are purged |
+| `NOTIFICATION_DIGEST_USER_BATCH_LIMIT` | 200 | Max users emailed per sweep |
+
+### `send_email` (`backend/app/utils.py`)
+
+Now returns the `emails` SMTP response (it used to return `None`). SMTP failures still do not raise; check `response.success`. Other callers ignore the return value.
 
 ---
 
@@ -277,6 +365,10 @@ Builds the render context and calls `SystemNotificationService.notify()`. The en
 | `{{ session_title }}` | Session title |
 | `{{ error_text }}` | Truncated error message (≤500 chars) |
 | `{{ link }}` | Deep link to the session page |
+
+### Digest template: `notification_digest`
+
+`email-templates/src/notification_digest.mjml` → `build/notification_digest.html`. Context: `project_name`, `sections` (`DigestSection` objects), `settings_link` (`{FRONTEND_HOST}/settings`). Section/group/item loops sit inside a single `<mj-text>` as plain HTML. **`render_email_template` uses `jinja2.Template` without autoescape**, and titles and comments are written by other users, so every interpolated value in this template must carry `|e`.
 
 ---
 

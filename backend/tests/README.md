@@ -476,6 +476,7 @@ looks at and the test passes while proving nothing. The current binding sites:
 | `app/services/users/user_service.py` | `app.services.users.user_service.send_email` |
 | `app/services/users/invitation_service.py` | `app.services.users.invitation_service.send_email` |
 | `app/services/notifications/notification_service.py` | `app.services.notifications.notification_service.send_email` |
+| `app/services/notifications/notification_digest_service.py` | `app.services.notifications.notification_digest_service.send_email` |
 
 A route that sends two different mails through two different bindings needs
 both patched — `tests/api/auth/test_new_account_email.py` is the worked

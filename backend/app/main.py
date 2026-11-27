@@ -288,6 +288,10 @@ from app.services.system.status_repair_scheduler import (
     start_scheduler as start_status_repair_scheduler,
     shutdown_scheduler as shutdown_status_repair_scheduler,
 )
+from app.services.notifications.notification_digest_scheduler import (
+    start_scheduler as start_notification_digest_scheduler,
+    shutdown_scheduler as shutdown_notification_digest_scheduler,
+)
 
 
 @asynccontextmanager
@@ -328,6 +332,7 @@ async def lifespan(app: FastAPI):
         start_oauth_refresh_scheduler()
         start_routing_trace_scheduler()
         start_status_repair_scheduler()
+        start_notification_digest_scheduler()
         start_plugin_snapshot_worker()
 
     # Register backend event handlers
@@ -569,6 +574,7 @@ async def lifespan(app: FastAPI):
         shutdown_oauth_refresh_scheduler()
         shutdown_routing_trace_scheduler()
         shutdown_status_repair_scheduler()
+        shutdown_notification_digest_scheduler()
         shutdown_plugin_snapshot_worker()
     event_service.shutdown()
     logger.info("Application shutdown complete")

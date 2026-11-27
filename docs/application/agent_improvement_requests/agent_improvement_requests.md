@@ -166,6 +166,7 @@ Inaccessible request ids answer **404, not 403** — a 403 would confirm the id 
 - **[Agent Bundles](../../agents/agent_bundles/agent_bundles.md)** — recipient resolution walks `bundle_uuid` → the publisher install; the frozen context records the installed vs. latest revision/version, so the archive's README can state whether an update was already pending.
 - **[Agent Environments](../../agents/agent_environments/agent_environments.md)** — the frozen context records the environment name/version, instance, image tag + staleness, and critical state at capture time.
 - **[Account CLI Workspace](../cinna_cli_integration/account_cli_workspace.md#improvement-requests-cinna-improve)** — `/account/improvement-requests*` endpoints back `cinna improve list|show|download|status`; the shipped guide teaches the local coding agent the whole loop.
+- **[System Notifications](../system_notifications/system_notifications.md#improvement_requests--improvement-requests-digest)** — an external request (requester is not the owner, both kinds) queues the owner's `improvement_requests` digest row; a periodic sweep emails one combined digest, requester shown by display name only.
 - **[Realtime Events](../realtime_events/event_bus_system.md)** — `improvement_request_created` / `improvement_request_updated` are emitted to the **recipient's** user room so the Configuration-tab card updates live.
 - **[Agent REST API](../../agents/agent_api/agent_api.md#capability-requests)** — files `agent_api` requests through the reserved `/_cinna/improvement-requests` route; the env tools and SDK helpers (`file_capability_request`, `capability_requests`) sit on top of it.
 - **[Agent Credentials](../../agents/agent_credentials/agent_credentials.md)** — the secret scrubber reuses `CredentialsService.SENSITIVE_FIELDS`, the same per-type sensitive-field map credential redaction uses elsewhere.
@@ -174,11 +175,11 @@ Inaccessible request ids answer **404, not 403** — a 403 would confirm the id 
 
 - **No withdrawal or retention expiry** — consent is final by product decision.
 - **No snapshot refresh** — a second capture would need its own, separately-consented submission.
-- **No email or Notification Catalog entry** — the only live signal is the WebSocket event and the Configuration-tab card badge.
 - **No container-log attachment** — deferred because environment logs are per-environment and would leak the requester's other sessions.
 - **No aggregate/roll-up view across a bundle's installs**, and no requester follow-up thread beyond the one-shot `resolution_note`.
 - **No direct file attachment** on the request itself.
 
 ## Changelog
 
+- Owner email: external requests now queue an `improvement_requests` digest notification (sent at most every ~20 minutes, opt-out in Settings → Notifications). The WebSocket event and card badge remain the live signal.
 - Added `kind` (`session` | `agent_api`): capability requests from callers of an agent's REST API land in the producer owner's inbox; card rows show a kind flag and the detail dialog gains an Endpoint tab and **Start building session**.

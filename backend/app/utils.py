@@ -158,7 +158,13 @@ def send_email(
     email_to: str,
     subject: str = "",
     html_content: str = "",
-) -> None:
+) -> Any:
+    """Send one email over SMTP and return the ``emails`` SMTP response.
+
+    The response's ``success`` attribute is True only when the server accepted
+    the message; SMTP failures do not raise. Callers that must know whether the
+    email went out (the notification digest) check ``response.success``.
+    """
     assert settings.emails_enabled, "no provided configuration for email variables"
     message = emails.Message(
         subject=subject,
@@ -184,6 +190,7 @@ def send_email(
         logger.info(f"send email result: {response}")
     finally:
         smtp_backend.close()
+    return response
 
 
 def generate_test_email(email_to: str) -> EmailData:

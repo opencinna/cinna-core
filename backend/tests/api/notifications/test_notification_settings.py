@@ -691,3 +691,38 @@ def test_email_goes_to_session_owner_not_other_user(
         f"Expected email to owner A ({user_a['email']}), got {sent_to}"
     )
     assert sent_to != user_b["email"], "Email must not go to user B"
+
+
+# ── Scenario: digest-mode type improvement_requests is a normal setting ──────
+
+
+def test_improvement_requests_type_listed_and_toggles(
+    client: TestClient,
+    superuser_token_headers: dict,
+) -> None:
+    """
+    The digest-mode ``improvement_requests`` type appears in the settings API.
+    1. GET lists it with email_enabled=True by default, plus label and description.
+    2. PUT false round-trips through GET.
+    3. PUT true round-trips through GET.
+    """
+    data = _get_settings(client, superuser_token_headers)
+    item = next(i for i in data["data"] if i["notification_type"] == "improvement_requests")
+    assert item["email_enabled"] is True
+    assert item["label"]
+    assert item["description"]
+
+    off = _put_setting(client, superuser_token_headers, "improvement_requests", False)
+    assert off["notification_type"] == "improvement_requests"
+    assert off["email_enabled"] is False
+    after_off = _get_settings(client, superuser_token_headers)
+    assert next(
+        i for i in after_off["data"] if i["notification_type"] == "improvement_requests"
+    )["email_enabled"] is False
+
+    on = _put_setting(client, superuser_token_headers, "improvement_requests", True)
+    assert on["email_enabled"] is True
+    after_on = _get_settings(client, superuser_token_headers)
+    assert next(
+        i for i in after_on["data"] if i["notification_type"] == "improvement_requests"
+    )["email_enabled"] is True

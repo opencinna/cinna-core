@@ -1142,6 +1142,7 @@ from .notifications.user_notification_setting import (
     NotificationSettingItem,
     NotificationSettingsPublic,
 )
+from .notifications.pending_notification import PendingNotification
 from .improvement.agent_improvement_request import (
     AgentImprovementRequest,
     ImprovementRequestCreate,
@@ -2089,6 +2090,7 @@ __all__ = [
     "AppDataVolumesPublic",
     # System Notifications
     "UserNotificationSetting",
+    "PendingNotification",
     "UserNotificationSettingUpdate",
     "NotificationSettingItem",
     "NotificationSettingsPublic",
