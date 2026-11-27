@@ -14,6 +14,14 @@
  * `<base>` tags are dropped (they would re-target relative links) and form
  * `action`s removed; the CSP's `base-uri`/`form-action 'none'` covers both
  * too, this only keeps the document honest.
+ *
+ * The frame parses the *serialised* output, and HTML serialisation does not
+ * always round-trip: crafted markup (mis-nested `<form>` / `<math>`) can hide
+ * an `<a>` as text on one parse and turn it into a live link on the next. So
+ * the rewrite is repeated on its own output until a pass changes nothing,
+ * which means the parse the frame will make has no link left to rewrite. A
+ * page that does not settle within `MAX_PASSES` is replaced by an empty one
+ * that cannot navigate, never passed through.
  */
 
 /** The protocol of an absolute URL, or null for anything relative. */
@@ -53,8 +61,15 @@ function rewriteLink(link: Element): void {
   link.setAttribute("rel", "noopener noreferrer")
 }
 
-/** The page with every link made unable to navigate the frame itself. */
-export function neutraliseFrameLinks(html: string): string {
+/** Passes before a page that keeps changing is given up on (2 is typical). */
+const MAX_PASSES = 4
+
+/** What the frame shows for a page whose links never settle. */
+export const UNSETTLED_FRAME_PAGE =
+  "<!DOCTYPE html><html><head></head><body></body></html>"
+
+/** One parse, rewrite and serialise of `html`. */
+function rewriteOnce(html: string): string {
   const doc = new DOMParser().parseFromString(html, "text/html")
   for (const link of doc.querySelectorAll("a, area")) rewriteLink(link)
   for (const base of doc.querySelectorAll("base")) base.remove()
@@ -68,4 +83,21 @@ export function neutraliseFrameLinks(html: string): string {
   }
   const doctype = doc.doctype ? `<!DOCTYPE ${doc.doctype.name}>` : ""
   return doctype + doc.documentElement.outerHTML
+}
+
+/**
+ * The page with every link made unable to navigate the frame itself, on the
+ * parse the frame will make of it. `maxPasses` exists for the tests.
+ */
+export function neutraliseFrameLinks(
+  html: string,
+  maxPasses = MAX_PASSES,
+): string {
+  let current = html
+  for (let pass = 0; pass < maxPasses; pass++) {
+    const next = rewriteOnce(current)
+    if (next === current) return next
+    current = next
+  }
+  return UNSETTLED_FRAME_PAGE
 }

@@ -20,10 +20,12 @@
  * 4. Every `<meta name="color-scheme">` is replaced by one carrying the
  *    effective scheme, directly after the CSP meta (which stays first).
  *
- * Nothing else changes: body text that happens to mention these words is
- * untouched. The frame's own background follows `frameScheme` (step 5, in
- * `AgentDetailsView.tsx`).
+ * Nothing else changes: body text and CSS comments or strings that happen
+ * to mention these words are untouched. The frame's own background follows
+ * the scheme `frameDocument` returns (step 5, in `AgentDetailsView.tsx`).
  */
+
+import { neutraliseFrameLinks } from "./frameLinks"
 
 export type FrameScheme = "light" | "dark"
 
@@ -32,10 +34,14 @@ const DARK_CAPABLE = /prefers-color-scheme|color-scheme|light-dark\(/i
 const SCHEME_QUERY = /\(\s*prefers-color-scheme\s*:\s*(dark|light)\s*\)/gi
 
 /**
- * A `color-scheme` property (not the tail of `prefers-color-scheme`): it must
- * start a declaration, after `{`, `;`, whitespace or the start of the text.
+ * A `color-scheme` property (not the tail of `prefers-color-scheme` or of a
+ * `--color-scheme` custom property): it starts after `{`, `;`, whitespace or
+ * the start of the text, its value is keywords only, and it ends the
+ * declaration (`!`, `;`, `}` or the end). So the words inside a comment
+ * (the closing `*` follows) or a string (a quote follows) are not one.
  */
-const SCHEME_DECLARATION = /(^|[{;\s])color-scheme(\s*:\s*)([^;}!]*)/gi
+const SCHEME_DECLARATION =
+  /(^|[{;\s])color-scheme(\s*:\s*)([a-z-]+(?:\s+[a-z-]+)*)(?=\s*(?:!|;|}|$))/gi
 
 /** The scheme the page is rendered in for the app's resolved `theme`. */
 export function frameScheme(html: string, theme: FrameScheme): FrameScheme {
@@ -56,8 +62,7 @@ function rewriteDeclarations(text: string, effective: FrameScheme): string {
     (match, lead: string, colon: string, value: string) => {
       const words = value.toLowerCase().split(/\s+/)
       if (!words.includes("light") || !words.includes("dark")) return match
-      const trailing = value.match(/\s*$/)?.[0] ?? ""
-      return `${lead}color-scheme${colon}${effective}${trailing}`
+      return `${lead}color-scheme${colon}${effective}`
     },
   )
 }
@@ -67,10 +72,18 @@ export function applyFrameTheme(html: string, theme: FrameScheme): string {
   const effective = frameScheme(html, theme)
   const doc = new DOMParser().parseFromString(html, "text/html")
 
+  // Only the style's own Text children: an SVG `<style>` may hold elements
+  // too, which `textContent =` would flatten into text.
   for (const style of doc.querySelectorAll("style")) {
-    const css = style.textContent ?? ""
-    const next = rewriteDeclarations(rewriteQueries(css, effective), effective)
-    if (next !== css) style.textContent = next
+    for (const node of style.childNodes) {
+      if (node.nodeType !== Node.TEXT_NODE) continue
+      const text = node as Text
+      const next = rewriteDeclarations(
+        rewriteQueries(text.data, effective),
+        effective,
+      )
+      if (next !== text.data) text.data = next
+    }
   }
   for (const el of doc.querySelectorAll("[media]")) {
     const media = el.getAttribute("media") ?? ""
@@ -101,4 +114,28 @@ export function applyFrameTheme(html: string, theme: FrameScheme): string {
 
   const doctype = doc.doctype ? `<!DOCTYPE ${doc.doctype.name}>` : ""
   return doctype + doc.documentElement.outerHTML
+}
+
+/** The frame's document and the scheme its canvas must match. */
+export interface FrameDocument {
+  doc: string
+  scheme: FrameScheme
+}
+
+/**
+ * The publisher's page made ready for `srcDoc` (C5 + C6): links neutralised,
+ * the scheme decided on that same text (so a removed href that mentioned
+ * `color-scheme` cannot make the canvas disagree with the page), the theme
+ * applied, and the links neutralised once more, since the theme pass
+ * serialises again and the frame parses that last output.
+ */
+export function frameDocument(
+  content: string,
+  theme: FrameScheme,
+): FrameDocument {
+  const linked = neutraliseFrameLinks(content)
+  return {
+    doc: neutraliseFrameLinks(applyFrameTheme(linked, theme)),
+    scheme: frameScheme(linked, theme),
+  }
 }

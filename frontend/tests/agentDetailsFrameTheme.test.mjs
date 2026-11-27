@@ -210,3 +210,57 @@ test("the bare (prefers-color-scheme) and a one-scheme color-scheme stay", async
     r.output.includes('<head><meta name="color-scheme" content="light">'),
   )
 })
+
+test("color-scheme words inside CSS comments and strings stay as written", async () => {
+  const comment =
+    "/* color-scheme: light dark */ body { color: red; } p { color: blue }"
+  const string = 'p::after{content:"see color-scheme: light dark "}'
+  const html = `<html><head><style>${comment}</style><style>${string}</style></head><body></body></html>`
+  const r = await transform(html, "dark")
+  assert.equal(r.styles[0], comment)
+  assert.equal(r.styles[1], string)
+})
+
+test("only a real color-scheme declaration is rewritten", async () => {
+  const kept =
+    ":root{--color-scheme: light dark; --x: var(--color-scheme)} " +
+    ".color-scheme { a:b } [data-color-scheme]{color:red} "
+  const html =
+    `<html><head><style>${kept}div{color-scheme:light dark}</style>` +
+    "<style>A{COLOR-SCHEME:LIGHT DARK!IMPORTANT}</style></head><body></body></html>"
+  const r = await transform(html, "dark")
+  assert.equal(r.styles[0], `${kept}div{color-scheme:dark}`)
+  assert.equal(r.styles[1], "A{color-scheme:dark!IMPORTANT}")
+})
+
+test("an SVG style keeps its child elements", async () => {
+  const html =
+    "<html><head></head><body><svg><style>@media (prefers-color-scheme: dark)" +
+    "{rect{fill:red}}<desc>keep</desc></style></svg></body></html>"
+  const { output } = await transform(html, "dark")
+  assert.ok(
+    output.includes(
+      `<style>@media ${TRUE}{rect{fill:red}}<desc>keep</desc></style>`,
+    ),
+    output,
+  )
+})
+
+test("the canvas scheme is decided on the page the theme pass sees", async () => {
+  // The only dark-capable mention is an href the link rewrite removes, so the
+  // page is light, and the meta and the canvas scheme agree on it.
+  const r = await page.evaluate(async (input) => {
+    const { frameDocument } = await import(
+      /* @vite-ignore */ "/src/components/AgentDetails/frameTheme.ts"
+    )
+    const { doc, scheme } = frameDocument(input, "dark")
+    const meta = new DOMParser()
+      .parseFromString(doc, "text/html")
+      .querySelector('meta[name="color-scheme"]')
+      ?.getAttribute("content")
+    return { doc, scheme, meta }
+  }, '<body><a href="/docs/color-scheme">x</a>')
+  assert.equal(r.scheme, "light")
+  assert.equal(r.meta, "light")
+  assert.ok(r.doc.includes("<a>x</a>"), r.doc)
+})

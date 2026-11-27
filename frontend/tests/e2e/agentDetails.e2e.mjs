@@ -399,11 +399,13 @@ test("bundle tab: the owner's preview shows warnings only when there are some", 
 // C6 (V2, V3): the publisher's page follows the app's theme, not the
 // browser's. Each fixture opens with the app theme opposite to the browser's
 // preference, then the theme is switched with the Details pane open.
+// `ownBackground`: the page paints its own body background, so the frame's
+// canvas is hidden under it and only A and C show it.
 const THEME_FIXTURES = [
-  { file: "A-media-query.html", darkCapable: true },
-  { file: "B-light-dark.html", darkCapable: true },
-  { file: "C-no-dark.html", darkCapable: false },
-  { file: "D-mixed.html", darkCapable: true },
+  { file: "A-media-query.html", darkCapable: true, ownBackground: false },
+  { file: "B-light-dark.html", darkCapable: true, ownBackground: true },
+  { file: "C-no-dark.html", darkCapable: false, ownBackground: false },
+  { file: "D-mixed.html", darkCapable: true, ownBackground: true },
 ]
 const themeFixture = (file) =>
   readFileSync(
@@ -423,6 +425,58 @@ async function frameState(details) {
   return { meta, canvas }
 }
 
+/**
+ * The colour on screen in an empty corner of the frame, and the colour the
+ * frame's canvas class asks for, both as [r, g, b]. Where the frame's
+ * `color-scheme` disagrees with its page, Chromium paints its own opaque
+ * canvas over the class's background, so the two differ.
+ */
+async function canvasColours(page, details) {
+  const iframe = details.locator("iframe")
+  const box = await iframe.boundingBox()
+  const shot = await page.screenshot({
+    clip: {
+      x: box.x + box.width - 12,
+      y: box.y + box.height - 12,
+      width: 1,
+      height: 1,
+    },
+  })
+  return page.evaluate(
+    async ({ png, wanted }) => {
+      const pixel = (draw) => {
+        const canvas = document.createElement("canvas")
+        canvas.width = 1
+        canvas.height = 1
+        const ctx = canvas.getContext("2d")
+        draw(ctx)
+        return [...ctx.getImageData(0, 0, 1, 1).data.slice(0, 3)]
+      }
+      const image = new Image()
+      image.src = `data:image/png;base64,${png}`
+      await image.decode()
+      return {
+        seen: pixel((ctx) => ctx.drawImage(image, 0, 0)),
+        wanted: pixel((ctx) => {
+          ctx.fillStyle = wanted
+          ctx.fillRect(0, 0, 1, 1)
+        }),
+      }
+    },
+    {
+      png: shot.toString("base64"),
+      wanted: await iframe.evaluate(
+        (el) => getComputedStyle(el).backgroundColor,
+      ),
+    },
+  )
+}
+
+function assertCanvasShows({ seen, wanted }) {
+  const close = seen.every((value, i) => Math.abs(value - wanted[i]) <= 2)
+  assert.ok(close, `frame shows rgb(${seen}), its canvas is rgb(${wanted})`)
+}
+
 async function switchTheme(page, mode) {
   await page.getByTestId("user-menu").click()
   await page.getByText("Appearance", { exact: true }).hover()
@@ -430,7 +484,7 @@ async function switchTheme(page, mode) {
   await page.keyboard.press("Escape")
 }
 
-for (const { file, darkCapable } of THEME_FIXTURES) {
+for (const { file, darkCapable, ownBackground } of THEME_FIXTURES) {
   for (const [appTheme, browserScheme] of [
     ["dark", "light"],
     ["light", "dark"],
@@ -457,6 +511,7 @@ for (const { file, darkCapable } of THEME_FIXTURES) {
         meta: expect(appTheme),
         canvas: expect(appTheme),
       })
+      if (!ownBackground) assertCanvasShows(await canvasColours(page, details))
       const name = `agent-details-theme-${file.slice(0, 1)}-app-${appTheme}-browser-${browserScheme}`
       await capture(page, name, { element: '[data-slot="card"]:has(iframe)' })
 
@@ -471,6 +526,7 @@ for (const { file, darkCapable } of THEME_FIXTURES) {
         meta: expect(other),
         canvas: expect(other),
       })
+      if (!ownBackground) assertCanvasShows(await canvasColours(page, details))
     })
   }
 }

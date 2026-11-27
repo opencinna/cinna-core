@@ -5,8 +5,7 @@ import type { AgentDetailsPublic } from "@/client"
 import { useTheme } from "@/components/theme-provider"
 
 import { AgentDetailsMarkdown } from "./AgentDetailsMarkdown"
-import { neutraliseFrameLinks } from "./frameLinks"
-import { applyFrameTheme, frameScheme } from "./frameTheme"
+import { frameDocument } from "./frameTheme"
 
 /** Which of the two documents the reader picked (S4). */
 export type AgentDetailsShown = "custom" | "generated"
@@ -51,23 +50,19 @@ export function AgentDetailsView({
   // C5: no in-frame navigation after the initial load (see frameLinks.ts).
   // C6: the page follows the app's theme (see frameTheme.ts); a theme change
   // makes a new srcDoc, so the frame renders again.
-  const frameDoc = useMemo(
-    () =>
-      isFrame
-        ? applyFrameTheme(neutraliseFrameLinks(details.content), resolvedTheme)
-        : "",
+  const frame = useMemo(
+    () => (isFrame ? frameDocument(details.content, resolvedTheme) : null),
     [isFrame, details.content, resolvedTheme],
   )
-  const darkCanvas =
-    isFrame && frameScheme(details.content, resolvedTheme) === "dark"
 
-  if (isFrame) {
+  if (frame) {
+    const darkCanvas = frame.scheme === "dark"
     return (
       <div
         className={`${expanded ? EXPANDED_HEIGHT : "h-[420px]"} overflow-hidden rounded-md border`}
       >
         <iframe
-          srcDoc={frameDoc}
+          srcDoc={frame.doc}
           sandbox={DETAILS_FRAME_SANDBOX}
           referrerPolicy="no-referrer"
           title={`Details of ${subjectName}`}
@@ -77,7 +72,11 @@ export function AgentDetailsView({
           // with no dark styles keeps its dark text readable in a dark app;
           // the app's dark page surface (`bg-background`) for a dark-capable
           // page in a dark app. The document's own background paints over it.
-          className={`block h-full w-full ${darkCanvas ? "bg-background" : "bg-white"}`}
+          // The frame's `color-scheme` must equal the page's: where the two
+          // differ, Chromium paints an opaque canvas of its own over this
+          // background (the app sets no `color-scheme`, so it would be
+          // `normal`, and a dark page would show #121212, not the token).
+          className={`block h-full w-full ${darkCanvas ? "bg-background [color-scheme:dark]" : "bg-white [color-scheme:light]"}`}
         />
       </div>
     )

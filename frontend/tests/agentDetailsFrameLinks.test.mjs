@@ -115,3 +115,44 @@ test("base tags are dropped and form actions removed; the doctype survives", asy
   assert.ok(output.startsWith("<!DOCTYPE html><html>"), output.slice(0, 40))
   assert.ok(output.includes("<h1>Hi</h1>"))
 })
+
+// Mis-nested <form>/<math> markup hides the <a> as text on the first parse;
+// the serialised output reparses into a live link. The output the frame will
+// parse must have none.
+const MUTATING =
+  '<form><math><mtext></form><form><mglyph><style></math><a href="http://evil.example/">x</a>'
+
+/** Every href on the parse of `html`, the way the frame will parse it. */
+function liveHrefs(html) {
+  return page.evaluate(
+    (input) =>
+      [
+        ...new DOMParser()
+          .parseFromString(input, "text/html")
+          .querySelectorAll("a[href], area[href]"),
+      ].map((a) => a.getAttribute("href")),
+    html,
+  )
+}
+
+test("a link that only appears on the reparse is neutralised too", async () => {
+  const { output } = await rewrite(MUTATING)
+  assert.deepEqual(await liveHrefs(output), [])
+  assert.ok(output.includes(">x</a>"), output)
+  // The output is a fixed point: rewriting it again changes nothing.
+  assert.equal((await rewrite(output)).output, output)
+})
+
+test("a page that does not settle within the pass cap becomes an empty page", async () => {
+  const { output, empty } = await page.evaluate(async (input) => {
+    const { neutraliseFrameLinks, UNSETTLED_FRAME_PAGE } = await import(
+      /* @vite-ignore */ "/src/components/AgentDetails/frameLinks.ts"
+    )
+    return {
+      output: neutraliseFrameLinks(input, 1),
+      empty: UNSETTLED_FRAME_PAGE,
+    }
+  }, MUTATING)
+  assert.equal(output, empty)
+  assert.deepEqual(await liveHrefs(output), [])
+})
