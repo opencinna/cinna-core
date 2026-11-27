@@ -148,16 +148,22 @@ def _admin_error(exc: httpx.HTTPStatusError) -> ProviderAdminError:
         code = None
 
     if status in (401, 403):
-        return ProviderAdminError("invalid_admin_secret")
+        return ProviderAdminError("invalid_admin_secret", http_status=status)
     if status == 404:
-        return ProviderAdminError("project_not_found")
+        return ProviderAdminError("project_not_found", http_status=status)
     if status == 429:
         if code == "project_spend_limit_exceeded":
-            return ProviderAdminError("project_spend_limit_exceeded")
+            return ProviderAdminError(
+                "project_spend_limit_exceeded", http_status=status
+            )
         if code == "organization_spend_limit_exceeded":
-            return ProviderAdminError("organization_spend_limit_exceeded")
-        return ProviderAdminError("rate_limited")
-    return ProviderAdminError("provider_error", f"HTTP {status}")
+            return ProviderAdminError(
+                "organization_spend_limit_exceeded", http_status=status
+            )
+        return ProviderAdminError("rate_limited", http_status=status)
+    return ProviderAdminError(
+        "provider_error", f"HTTP {status}", http_status=status
+    )
 
 
 def _request_blocking(

@@ -38,7 +38,12 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from app.api.deps import SessionDep, get_current_active_superuser
 from app.models import Message, User
 from app.models.credentials.managed_ai_credential import (
+    AIProviderGrant,
+    AIProviderGrantResult,
     ManagedAICredentialApplyResult,
+)
+from app.models.credentials.managed_ai_credential_membership import (
+    MembershipProvisioningStatus,
 )
 from app.models.credentials.provider_adapter import (
     ProviderAdapterPublic,
@@ -57,6 +62,9 @@ from app.services.credentials.ai_providers_service import (
     AIProviderConflictError,
     AIProviderInUseError,
     ai_providers_service,
+)
+from app.services.credentials.key_provisioning_service import (
+    key_provisioning_service,
 )
 from app.services.events.security_event_service import SecurityEventService
 
@@ -124,9 +132,15 @@ def _conflict_409(exc: AIProviderConflictError) -> HTTPException:
 def list_provider_adapters(current_user: SuperUser) -> Any:
     """Every provider **type** the server supports, as its adapter declares it.
 
-    Derived from the registry, so a sixth type appears here the moment its
+    Derived from the registry, so a new type appears here the moment its
     adapter is registered — no list to update, and no way for this endpoint to
     disagree with the validation it describes.
+
+    These are **Provider** types (``openrouter`` included, whose
+    ``credential_type`` is ``openai_compatible``). A type with
+    ``connectable: false`` (MiniMax) is still listed so existing Providers of
+    it keep a label; the create wizard offers only connectable ones and the
+    server refuses the rest.
 
     ``supports_minting`` is the whole of the create wizard's answer to "may
     this type be minted": a provider carries its own administration secret, so
@@ -134,10 +148,16 @@ def list_provider_adapters(current_user: SuperUser) -> Any:
     enforcing rule is ``AIProvidersService._validate_shape``, which reads the
     same single term.
     """
-    adapters = registry.all_adapters()
+    adapters = registry.all_provider_adapters()
     data = [
         ProviderAdapterPublic(
-            type=adapter.type,
+            type=adapter.provider_type,
+            credential_type=adapter.type,
+            connectable=adapter.connectable,
+            supports_fixed_key=adapter.supports_fixed_key,
+            supports_scoped_keys=adapter.supports_scoped_keys,
+            scoped_keys_forced=adapter.scoped_keys_forced,
+            fixed_base_url=adapter.fixed_base_url,
             label=adapter.label,
             account_config_display_name=adapter.account_config_display_name,
             account_config_slug=adapter.account_config_slug,
@@ -195,6 +215,7 @@ async def create_ai_provider(
                 getattr(provider.provider_type, "value", provider.provider_type)
             ),
             "auto_provision_roles": list(provider.auto_provision_roles or []),
+            "chat_only": provider.chat_only,
             "member_count": len(result.added),
         },
     )
@@ -263,6 +284,7 @@ async def update_ai_provider(
         {
             "provider_id": str(provider_id),
             "auto_provision_roles": list(provider.auto_provision_roles or []),
+            "chat_only": provider.chat_only,
             # How far the policy edit reached. ``None`` when the provider owns
             # no credential — distinct from ``0``, which means it owns one and
             # the edit changed nothing for its members.
@@ -354,6 +376,49 @@ async def verify_ai_provider(
             "spend_limit_enforcing": result.spend_limit_enforcing,
             "error": result.error,
         },
+    )
+    return result
+
+
+@router.post("/{provider_id}/grant", response_model=AIProviderGrantResult)
+async def grant_ai_provider(
+    *,
+    session: SessionDep,
+    current_user: SuperUser,
+    provider_id: uuid.UUID,
+    data: AIProviderGrant,
+) -> Any:
+    """Give these people a key from this provider. **Add-only.**
+
+    Existing members — whatever their status — come back in
+    ``already_members`` untouched. New members of a ``minted`` provider come
+    back ``pending`` and their keys start minting immediately in the
+    background (progress: ``ai_key_provisioning_updated`` events to the acting
+    admin, and the keys list filtered by ``membership_id``); new members of a
+    ``fixed_key`` provider already hold their copy. Inactive or unknown users
+    are reported in ``skipped``.
+    """
+    result = ai_providers_service.grant(
+        session, provider_id, list(data.user_ids), current_user
+    )
+    await _audit(
+        session,
+        current_user,
+        "admin.ai_provider.granted",
+        {
+            "provider_id": str(provider_id),
+            "added": [str(member.user_id) for member in result.added],
+        },
+    )
+    # After the grant's commit: the request itself never awaits a vendor.
+    key_provisioning_service.start_mints(
+        [
+            member.membership_id
+            for member in result.added
+            if member.provisioning_status
+            == MembershipProvisioningStatus.PENDING
+        ],
+        actor_id=current_user.id,
     )
     return result
 

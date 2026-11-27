@@ -177,6 +177,7 @@ def connect_minted_provider(
     *,
     name: str | None = None,
     project_id: str = "proj_test",
+    chat_only: bool | None = None,
 ) -> str:
     """Connect a ``minted`` provider organisation; return the provider id.
 
@@ -188,17 +189,22 @@ def connect_minted_provider(
     The secret is never sent anywhere: every test that mints replaces the
     provider's HTTP through the registry override
     (``tests/stubs/key_provisioner_stub.py``), so this only has to round-trip.
+
+    ``chat_only`` omitted takes the type's default — ``true`` for OpenAI, so
+    keys are minted through the scoped sequence. Pass ``False`` for the
+    single-call full-access mint.
     """
+    payload: dict[str, Any] = {
+        "name": name or f"Org {random_lower_string()[:8]}",
+        "kind": "minted",
+        "type": "openai",
+        "secret": "sk-admin-not-a-real-secret",
+        "config": {"project_id": project_id},
+    }
+    if chat_only is not None:
+        payload["chat_only"] = chat_only
     response = client.post(
-        f"{PROVIDER_BASE}/",
-        headers=superuser_token_headers,
-        json={
-            "name": name or f"Org {random_lower_string()[:8]}",
-            "kind": "minted",
-            "type": "openai",
-            "secret": "sk-admin-not-a-real-secret",
-            "config": {"project_id": project_id},
-        },
+        f"{PROVIDER_BASE}/", headers=superuser_token_headers, json=payload
     )
     assert response.status_code == 200, response.text
     return response.json()["id"]
@@ -257,3 +263,86 @@ def configure_minted_record(
     )
     assert response.status_code == expected_status, response.text
     return response.json()
+
+
+# ── Provider grant and the per-key verbs ────────────────────────────────────
+
+KEYS_BASE = f"{settings.API_V1_STR}/admin/ai-credentials/keys"
+
+#: What an OpenRouter Provider's children call. ``openrouter`` keys are
+#: inference-only and the child credential is ``openai_compatible``, which
+#: needs a model.
+OPENROUTER_MODEL = "openai/gpt-4o-mini"
+
+
+def connect_openrouter_provider(
+    client: TestClient,
+    superuser_token_headers: dict[str, str],
+    *,
+    config: dict[str, Any] | None = None,
+    expected_status: int = 200,
+    **extra: Any,
+) -> dict[str, Any]:
+    """Connect a ``minted`` OpenRouter Provider; return the projection.
+
+    ``config`` omitted sends ``{}``, so the server fills in its per-key limit
+    defaults. The management secret never reaches a vendor: every mint goes
+    through ``stub_minting_providers``.
+    """
+    payload: dict[str, Any] = {
+        "name": f"OpenRouter {random_lower_string()[:8]}",
+        "kind": "minted",
+        "type": "openrouter",
+        "secret": "sk-or-v1-management-not-real",
+        "model": OPENROUTER_MODEL,
+        "config": config if config is not None else {},
+        **extra,
+    }
+    response = client.post(
+        f"{PROVIDER_BASE}/", headers=superuser_token_headers, json=payload
+    )
+    assert response.status_code == expected_status, response.text
+    return response.json()
+
+
+def grant_provider(
+    client: TestClient,
+    superuser_token_headers: dict[str, str],
+    provider_id: str,
+    user_ids: list[str],
+) -> dict[str, Any]:
+    """``POST /admin/ai-providers/{id}/grant`` — add-only.
+
+    On a minted Provider the new members' mints are *started* (collected as a
+    background task); the caller drains inside a provider stub.
+    """
+    response = client.post(
+        f"{PROVIDER_BASE}/{provider_id}/grant",
+        headers=superuser_token_headers,
+        json={"user_ids": [str(u) for u in user_ids]},
+    )
+    assert response.status_code == 200, response.text
+    return response.json()
+
+
+def list_ai_keys(
+    client: TestClient, superuser_token_headers: dict[str, str], **params: Any
+) -> dict[str, Any]:
+    """``GET /admin/ai-credentials/keys/`` with query params passed through
+    (``membership_id`` may be a list; it is repeated)."""
+    response = client.get(
+        f"{KEYS_BASE}/", headers=superuser_token_headers, params=params
+    )
+    assert response.status_code == 200, response.text
+    return response.json()
+
+
+def ai_key_row(
+    client: TestClient, superuser_token_headers: dict[str, str], membership_id: str
+) -> dict[str, Any]:
+    """The one keys-list row for this membership."""
+    page = list_ai_keys(
+        client, superuser_token_headers, membership_id=[membership_id]
+    )
+    assert page["count"] == 1, page
+    return page["data"][0]

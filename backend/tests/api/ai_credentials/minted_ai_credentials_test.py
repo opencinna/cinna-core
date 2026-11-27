@@ -93,14 +93,16 @@ def background_and_sessions(db: Session):
 # ── Helpers ─────────────────────────────────────────────────────────────────
 
 
-def _admin_credential(client: TestClient, headers: dict[str, str]) -> str:
+def _admin_credential(
+    client: TestClient, headers: dict[str, str], *, chat_only: bool | None = None
+) -> str:
     """Connect a ``minted`` provider organisation; return the **provider** id.
 
     The name is kept from when this created a ``provider_admin_credential``,
     because the forty call sites below read as "the thing this record mints
     through" and that is still exactly what it is.
     """
-    return connect_minted_provider(client, headers)
+    return connect_minted_provider(client, headers, chat_only=chat_only)
 
 
 def _minted_parent(
@@ -471,8 +473,14 @@ def test_a_null_secret_is_a_failure_not_an_empty_key(
     An empty key stored on a credential row is indistinguishable from a real one
     until somebody uses it, which is the failure this whole design is arranged to
     make impossible. So a null secret is a mint failure and no credential appears.
+
+    The single-call (full-access) mint, where the create's ``api_key`` *is*
+    the stored key. A chat-only mint stores the scoped key from a second call
+    instead (``minted_chat_only_keys_test.py``).
     """
-    admin_credential_id = _admin_credential(client, superuser_token_headers)
+    admin_credential_id = _admin_credential(
+        client, superuser_token_headers, chat_only=False
+    )
     user = _new_user(client)
     parent = _minted_parent(
         client,
@@ -1437,7 +1445,9 @@ def test_removing_a_member_records_the_revoke_in_their_own_feed(
     # secret itself never appears anywhere.
     ref = events[0]["details"]["external_key_ref"]
     assert ref["service_account_id"] == "svc_1"
-    assert ref["api_key_id"] == "key_1"
+    # The chat-only key on that account, not the full-access one the account
+    # create returned (that one was deleted during the mint).
+    assert ref["api_key_id"] == "key_scoped_1"
     assert "sk-proj-minted" not in str(events[0]["details"])
 
 
@@ -1958,12 +1968,15 @@ def test_each_member_holds_the_key_that_was_minted_for_them(
         details = events[0]["details"]
         assert details["target_user_id"] == str(user["id"])
         ref = details["external_key_ref"]
-        # ``svc_N`` / ``key_N`` share the stub's index, and the secret for that
-        # index is ``sk-proj-minted-N``. That index is the ground truth for
-        # "which key was created for this person".
+        # ``svc_N`` / ``key_scoped_N`` share the stub's index, and the
+        # chat-only secret for that index is ``sk-proj-minted-N-chat`` (the
+        # Provider's default is chat-only, so the stored key is the scoped
+        # one). That index is the ground truth for "which key was created for
+        # this person".
         index = ref["service_account_id"].removeprefix("svc_")
-        assert ref["api_key_id"] == f"key_{index}", ref
-        expected_secret = f"sk-proj-minted-{index}"
+        assert ref["api_key_id"] == f"key_scoped_{index}", ref
+        assert ref["access"] == "chat_only", ref
+        expected_secret = f"sk-proj-minted-{index}-chat"
 
         # The one endpoint that returns a decrypted key, and it returns only the
         # caller's own — so reaching it as this user is itself part of the
@@ -1987,7 +2000,7 @@ def test_each_member_holds_the_key_that_was_minted_for_them(
         assert minted_rows[0]["is_admin_managed"] is True
         seen_secrets.add(minted_rows[0]["api_key"])
 
-    assert seen_secrets == {"sk-proj-minted-1", "sk-proj-minted-2"}, (
+    assert seen_secrets == {"sk-proj-minted-1-chat", "sk-proj-minted-2-chat"}, (
         f"the two members share a key or hold the same one twice: {seen_secrets}"
     )
 

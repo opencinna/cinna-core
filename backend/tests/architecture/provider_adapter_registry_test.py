@@ -405,3 +405,152 @@ def test_provisioner_config_fields_fit_the_stored_config_model() -> None:
                     f"'{name}', which ProviderAdminCredentialConfig cannot store"
                 )
     assert not problems, "\n".join(problems)
+
+
+# ── Provider types (``openrouter``) vs credential types ────────────────────
+
+
+def test_provider_types_are_a_superset_of_credential_types() -> None:
+    """Every credential type is also a Provider type, and each Provider type
+    resolves to an adapter that says it serves exactly that type.
+
+    ``AIProviderType`` is a separate vocabulary (plan decision P-2) because an
+    OpenRouter Provider writes ``openai_compatible`` children. Were a credential
+    type missing from it, a Provider of that type could not be created; were a
+    Provider type unresolvable, one that exists could not mint or revoke.
+    """
+    from app.models.credentials.provider_admin_credential import AIProviderType
+
+    provider_values = {t.value for t in AIProviderType}
+    assert {t.value for t in AICredentialType} <= provider_values
+
+    problems: list[str] = []
+    for provider_type in AIProviderType:
+        adapter = registry.find_provider_adapter(provider_type)
+        if adapter is None:
+            problems.append(f"{provider_type.value}: no adapter")
+            continue
+        if adapter.provider_type != provider_type.value:
+            problems.append(
+                f"{provider_type.value}: resolves to an adapter serving "
+                f"{adapter.provider_type!r}"
+            )
+        # The child's type must be a real credential type.
+        if registry.find_adapter(adapter.type) is None:
+            problems.append(
+                f"{provider_type.value}: credential type {adapter.type!r} has "
+                f"no credential adapter"
+            )
+    assert not problems, "\n".join(problems)
+    listed = [a.provider_type for a in registry.all_provider_adapters()]
+    assert len(listed) == len(set(listed)), listed
+    assert set(listed) == provider_values
+
+
+def test_openrouter_is_a_provider_type_whose_children_are_openai_compatible() -> None:
+    """The one adapter whose Provider type differs from its credential type."""
+    openrouter = registry.find_provider_adapter("openrouter")
+    assert openrouter is not None
+    assert openrouter.type == AICredentialType.OPENAI_COMPATIBLE
+    assert openrouter.supports_minting
+    assert openrouter.supports_scoped_keys and openrouter.scoped_keys_forced
+    assert openrouter.fixed_base_url == "https://openrouter.ai/api/v1"
+    # Minted-only: one shared OpenRouter key is an ``openai_compatible`` key.
+    assert openrouter.supports_fixed_key is False
+    assert all(
+        adapter.supports_fixed_key
+        for adapter in registry.all_provider_adapters()
+        if adapter.provider_type != "openrouter"
+    )
+    # The credential lookup is untouched: an ``openai_compatible`` credential
+    # resolves to the plain adapter, which cannot mint.
+    plain = registry.find_adapter(AICredentialType.OPENAI_COMPATIBLE)
+    assert plain is not openrouter
+    assert not plain.supports_minting
+    assert registry.find_provider_adapter("openai_compatible") is plain
+    # MiniMax stays listed (existing Providers keep a label) but is closed to
+    # new connections.
+    assert registry.find_provider_adapter("minimax").connectable is False
+    assert all(
+        adapter.connectable
+        for adapter in registry.all_provider_adapters()
+        if adapter.provider_type != "minimax"
+    )
+
+
+def test_overriding_openrouter_does_not_replace_the_openai_compatible_lookup() -> None:
+    """Stubbing OpenRouter must leave plain ``openai_compatible`` credentials alone.
+
+    Both share credential type ``openai_compatible``. An override keyed only on
+    the credential type would swap the plain adapter for the OpenRouter stub
+    inside the block, so every ``openai_compatible`` credential would suddenly
+    "support minting" and resolve OpenRouter's base URL. And the reverse:
+    stubbing the plain adapter must not take over the OpenRouter Provider.
+    """
+    real_openrouter = registry.find_provider_adapter("openrouter")
+    real_plain = registry.find_adapter(AICredentialType.OPENAI_COMPATIBLE)
+
+    class _OpenRouterStub:
+        type = AICredentialType.OPENAI_COMPATIBLE
+        provider_type = "openrouter"
+
+    class _PlainStub:
+        type = AICredentialType.OPENAI_COMPATIBLE
+        provider_type = "openai_compatible"
+
+    stub = _OpenRouterStub()
+    with registry.override_for_tests(stub):
+        assert registry.find_provider_adapter("openrouter") is stub
+        assert registry.find_adapter(AICredentialType.OPENAI_COMPATIBLE) is real_plain
+        assert registry.find_provider_adapter("openai_compatible") is real_plain
+    assert registry.find_provider_adapter("openrouter") is real_openrouter
+
+    plain_stub = _PlainStub()
+    with registry.override_for_tests(plain_stub):
+        assert registry.find_adapter(AICredentialType.OPENAI_COMPATIBLE) is plain_stub
+        assert registry.find_provider_adapter("openai_compatible") is plain_stub
+        assert registry.find_provider_adapter("openrouter") is real_openrouter
+
+    assert not registry._provider_overrides, registry._provider_overrides
+
+
+def test_every_provider_provisioner_implements_the_whole_contract() -> None:
+    """The provisioner contract, over **Provider** adapters (OpenRouter included).
+
+    The credential-adapter versions above iterate ``all_adapters()``, which
+    does not list OpenRouter. This one does, and adds the methods the scoped
+    and per-key-policy flows call.
+    """
+    allowed = set(ProviderAdminCredentialConfig.model_fields)
+    problems: list[str] = []
+    for adapter in registry.all_provider_adapters():
+        provisioner = adapter.key_provisioner
+        name = type(adapter).__name__
+        if provisioner is None:
+            assert not adapter.supports_scoped_keys, name
+            assert not adapter.scoped_keys_forced, name
+            continue
+        for method in (
+            "mint",
+            "revoke",
+            "verify_admin_access",
+            "verify_spend_limit",
+            "config_schema",
+            "default_config",
+            "validate_config",
+            "apply_key_policy",
+        ):
+            if not callable(getattr(provisioner, method, None)):
+                problems.append(f"{name}'s provisioner has no {method}()")
+        if adapter.scoped_keys_forced and not adapter.supports_scoped_keys:
+            problems.append(f"{name} forces scoped keys it cannot make")
+        for field in provisioner.config_schema().get("fields", []):
+            if field.get("name") not in allowed:
+                problems.append(
+                    f"{name} declares config field {field.get('name')!r}, "
+                    f"which ProviderAdminCredentialConfig cannot store"
+                )
+        for key in provisioner.default_config():
+            if key not in allowed:
+                problems.append(f"{name} defaults config key {key!r} it cannot store")
+    assert not problems, "\n".join(problems)

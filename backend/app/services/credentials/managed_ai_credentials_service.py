@@ -91,6 +91,7 @@ from app.services.environments.sdk_constants import (
     is_credential_compatible_with_sdk,
 )
 from app.services.ai_providers import registry
+from app.services.ai_providers.base import key_access
 from app.utils import restore_session
 
 logger = logging.getLogger(__name__)
@@ -2465,6 +2466,7 @@ class ManagedAICredentialsService:
         statuses: list[MembershipProvisioningStatus] | None = None,
         kind: AdminAIKeyKind | None = None,
         provider_id: uuid.UUID | None = None,
+        membership_ids: list[uuid.UUID] | None = None,
         skip: int = 0,
         limit: int = 50,
     ) -> AdminAIKeysPublic:
@@ -2514,6 +2516,8 @@ class ManagedAICredentialsService:
         shared row by construction: a shared key has no provisioning lifecycle,
         and inventing a status for it so it could pass the filter is exactly the
         synthetic value :class:`AdminAIKeyRow` refuses to publish.
+        ``membership_ids`` narrows to those per-user rows (the grant picker
+        follows the rows it just created); it likewise excludes shared rows.
         """
         from sqlmodel import func, or_
 
@@ -2538,7 +2542,11 @@ class ManagedAICredentialsService:
 
         # ---- The shared rows: one per record, all in memory ----
         shared_rows: list[AdminAIKeyRow] = []
-        if kind is not AdminAIKeyKind.PER_USER and not statuses:
+        if (
+            kind is not AdminAIKeyKind.PER_USER
+            and not statuses
+            and not membership_ids
+        ):
             wanted = [
                 parent
                 for parent in shared_parents
@@ -2570,6 +2578,10 @@ class ManagedAICredentialsService:
                     col(ManagedAICredentialMembership.status).in_(
                         [status.value for status in statuses]
                     )
+                )
+            if membership_ids:
+                clauses.append(
+                    col(ManagedAICredentialMembership.id).in_(membership_ids)
                 )
             if needle is not None:
                 name_matched = [
@@ -2692,6 +2704,8 @@ class ManagedAICredentialsService:
             type=parent.type,
             provider_id=policy.provider_id,
             provider_name=policy.provider_name,
+            provider_type=policy.provider_type,
+            provider_chat_only=policy.provider_chat_only,
             member_count=member_count,
             created_at=parent.created_at,
         )
@@ -2764,6 +2778,15 @@ class ManagedAICredentialsService:
                     key_reference=self._key_reference(
                         membership.external_key_ref
                     ),
+                    # What the key this row *holds* can reach — read off its
+                    # own ref, so ``None`` until a child exists.
+                    access=(
+                        key_access(membership.external_key_ref)
+                        if membership.ai_credential_id
+                        else None
+                    ),
+                    provider_type=policy.provider_type,
+                    provider_chat_only=policy.provider_chat_only,
                     created_at=membership.created_at,
                 )
             )
@@ -2773,16 +2796,17 @@ class ManagedAICredentialsService:
     def _key_reference(external_key_ref: dict | None) -> str | None:
         """The vendor's handles for one key, formatted for a person to read.
 
-        Handles only — the project and the service account — so a row can be
+        Handles only — the project and the service account (OpenAI), or the
+        key hash (OpenRouter, whose console lists keys by it) — so a row can be
         matched against the provider's own console. Never the secret, and never
-        the api-key id: that one names the credential at the vendor and has no
-        job on a screen.
+        the OpenAI api-key id: that one names the credential at the vendor and
+        has no job on a screen.
         """
         if not external_key_ref:
             return None
         parts = [
             str(external_key_ref.get(field))
-            for field in ("project_id", "service_account_id")
+            for field in ("project_id", "service_account_id", "key_hash")
             if external_key_ref.get(field)
         ]
         return " · ".join(parts) or None

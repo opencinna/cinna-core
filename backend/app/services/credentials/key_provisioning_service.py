@@ -53,20 +53,30 @@ still means the row spent that window claiming to be queued work for a disabled
 account, which is a state the status is documented as never having.
 
 One window is genuinely unavoidable and is stated rather than papered over:
-between the provider creating the service account and this process committing
-anything, there is no record. The provider's create is a single call that returns
-the secret — splitting it in two would mean passing
-``create_service_account_only``, which makes the response carry no secret at all
-— so a crash inside that window leaks one service account. It is visible in the
-provider's own console and is not silent there; nothing we could write would
-close it.
+between the provider creating the key (OpenAI: the service account) and this
+process committing anything, there is no record. The provider's create is a
+single call that returns the secret, so a crash inside that window leaks one
+key. It is visible in the provider's own console and is not silent there;
+nothing we could write would close it. A **chat-only** OpenAI mint makes three
+more calls after that create, and it narrows nothing further: it checkpoints
+the service account into the row (``stage: service_account_created``) before
+the second call, so a crash from there on leaves a ref the next attempt's
+stale-revoke deletes.
 
 NO PROVIDER CALL ON A REQUEST PATH
 ----------------------------------
-Adding a member records an intent and returns. Minting happens here, driven by
-the converge scheduler. ``AccountProvisioningService`` runs inline on the signup
-and OAuth-callback requests, and a provider timeout on that path would become a
-failed login.
+No request awaits a vendor call. Adding a member records an intent and returns;
+``AccountProvisioningService`` runs inline on the signup and OAuth-callback
+requests, and a provider timeout on that path would become a failed login.
+
+Three admin verbs — grant, retry, rotate — then **start** a background task
+(:meth:`start_mints`) after their commit, so the admin watching sees the key
+settle within seconds rather than at the next scheduler tick (D1). The converge
+scheduler is unchanged and remains the safety net for everything else
+(connect-time grants, *Apply to existing users*, auto-provisioning, retries
+after backoff). Because two attempts can now reach one row, the claim is a
+compare-and-set (:meth:`_claim`), and a ``minting`` row is re-claimable only
+once it is older than :attr:`KeyProvisioningService.MINTING_STALE_AFTER`.
 """
 from __future__ import annotations
 
@@ -78,12 +88,12 @@ from typing import NamedTuple
 
 import sqlalchemy as sa
 from fastapi import HTTPException
-from sqlmodel import Session, col, or_, select
+from sqlalchemy.dialects.postgresql import JSONB
+from sqlmodel import Session, and_, col, or_, select
 
 from app.core.db import create_session
 from app.models.credentials.managed_ai_credential import ManagedAICredential
 from app.models.credentials.managed_ai_credential_membership import (
-    CONVERGEABLE_STATUSES,
     ManagedAICredentialMembership,
     MembershipProvisioningStatus,
     UserKeyProvisioningPublic,
@@ -93,13 +103,14 @@ from app.models.credentials.managed_ai_credential_membership import (
 from app.models.credentials.provider_admin_credential import (
     AIProvider,
 )
+from app.models.events.event import EventType
 from app.models.events.security_event import SecurityEventCreate
 from app.models.users.user import AIKeyOnboardingState, User
-from app.services.ai_providers import registry
 from app.services.ai_providers.base import (
     KeyProvisioner,
     ProviderAdminError,
     ProvisionScope,
+    key_access,
 )
 from app.services.credentials.ai_credentials_service import (
     AICredentialInUseError,
@@ -130,6 +141,7 @@ EVENT_MINT_FAILED = "admin.ai_credential.mint_failed"
 EVENT_REVOKED = "admin.ai_credential.revoked"
 EVENT_REVOKE_FAILED = "admin.ai_credential.revoke_failed"
 EVENT_REVOKE_BLOCKED = "admin.ai_credential.revoke_blocked"
+EVENT_POLICY_REAPPLY_FAILED = "admin.ai_credential.policy_reapply_failed"
 
 
 @dataclass
@@ -162,6 +174,10 @@ class _MintClaim(NamedTuple):
     user_id: uuid.UUID
     parent_id: uuid.UUID
     stamp: datetime
+    #: ``provision_attempts`` as this claim wrote it. The failure path decides
+    #: backoff-or-give-up from this, never from the ORM row, which may have
+    #: been deleted under the claim (an account or forced record delete).
+    attempts: int
 
 
 class KeyProvisioningService:
@@ -177,6 +193,11 @@ class KeyProvisioningService:
     #: round trip per member, so an unbounded batch is a scheduler tick that
     #: never ends.
     BATCH_SIZE = 25
+    #: How long a ``minting`` row stays somebody's live attempt. Past this it
+    #: is a dead one (a crashed process) and converge may re-claim it. The
+    #: worst-case chat-only mint is five administration calls of
+    #: ``_http.ADMIN_TIMEOUT_SECONDS`` each, well inside this.
+    MINTING_STALE_AFTER = timedelta(minutes=10)
 
     # ------------------------------------------------------------------ #
     # Converge
@@ -191,19 +212,16 @@ class KeyProvisioningService:
         surface: the scheduler never runs under pytest, so a converge that could
         only be reached through the scheduler could only be tested by not testing
         it.
+
+        Due means ``pending`` past its retry time, or ``minting`` for longer
+        than :attr:`MINTING_STALE_AFTER` — an attempt that died mid-mint. A
+        fresher ``minting`` row is somebody's live attempt (an interactive mint
+        started by an admin verb, or another pass) and is left alone.
         """
         now = datetime.now(timezone.utc)
         due = session.exec(
             select(ManagedAICredentialMembership)
-            .where(
-                col(ManagedAICredentialMembership.status).in_(
-                    CONVERGEABLE_STATUSES
-                ),
-                or_(
-                    col(ManagedAICredentialMembership.next_attempt_at).is_(None),
-                    col(ManagedAICredentialMembership.next_attempt_at) <= now,
-                ),
-            )
+            .where(self._due_clause(now))
             # NULLS FIRST, explicitly. Postgres sorts NULLs last on ASC, and a
             # NULL here means "never attempted" — so the default would queue every
             # brand-new member behind every backed-off retry, and a batch full of
@@ -229,13 +247,91 @@ class KeyProvisioningService:
                 report.failed += 1
         return report
 
+    def _due_clause(self, now: datetime):
+        """``pending`` and due, or ``minting`` and stale. The one definition,
+        shared by the converge query and the claim's compare-and-set."""
+        return or_(
+            and_(
+                col(ManagedAICredentialMembership.status)
+                == MembershipProvisioningStatus.PENDING.value,
+                or_(
+                    col(ManagedAICredentialMembership.next_attempt_at).is_(None),
+                    col(ManagedAICredentialMembership.next_attempt_at) <= now,
+                ),
+            ),
+            and_(
+                col(ManagedAICredentialMembership.status)
+                == MembershipProvisioningStatus.MINTING.value,
+                col(ManagedAICredentialMembership.updated_at)
+                < now - self.MINTING_STALE_AFTER,
+            ),
+        )
+
+    def _claim(
+        self,
+        session: Session,
+        membership: ManagedAICredentialMembership,
+        parent: ManagedAICredential,
+    ) -> "_MintClaim | None":
+        """Take the row for one attempt — a compare-and-set, or nothing.
+
+        One ``UPDATE … SET status='minting', provision_attempts += 1 WHERE id = ?
+        AND <due>`` (decision P-3). It used to be an unconditional write, which
+        was safe only while the leader-locked converge was the sole claimer; an
+        admin verb now mints immediately, so two attempts can reach the same
+        row and exactly one of them may win. ``None`` means somebody else holds
+        it (or it is no longer due), and the caller does nothing.
+        """
+        now = datetime.now(timezone.utc)
+        claimed = session.execute(
+            sa.update(ManagedAICredentialMembership)
+            .where(
+                col(ManagedAICredentialMembership.id) == membership.id,
+                self._due_clause(now),
+            )
+            .values(
+                status=MembershipProvisioningStatus.MINTING.value,
+                provision_attempts=(
+                    col(ManagedAICredentialMembership.provision_attempts) + 1
+                ),
+                updated_at=now,
+            )
+            # The claim stamp is the stored value, read back — see
+            # ``_write_under_claim`` for why it is never the sent one.
+            .returning(
+                col(ManagedAICredentialMembership.updated_at),
+                col(ManagedAICredentialMembership.provision_attempts),
+            )
+            .execution_options(synchronize_session=False)
+        ).first()
+        session.commit()
+        if claimed is None:
+            return None
+        session.refresh(membership)
+        return _MintClaim(
+            membership_id=membership.id,
+            user_id=membership.user_id,
+            parent_id=parent.id,
+            stamp=claimed[0],
+            attempts=claimed[1],
+        )
+
     async def _attempt(
         self,
         session: Session,
         membership: ManagedAICredentialMembership,
         report: ConvergeReport,
+        *,
+        notify_user_id: uuid.UUID | None = None,
+        interactive: bool = False,
     ) -> None:
-        """One mint attempt for one membership."""
+        """One mint attempt for one membership.
+
+        ``interactive`` is an admin verb (grant / retry / rotate) with the admin
+        watching: a failure settles ``failed`` at once with its reason, so Retry
+        is offered while they look (P-5). ``notify_user_id`` is who receives an
+        ``ai_key_provisioning_updated`` event after each committed transition.
+        """
         parent = session.get(
             ManagedAICredential, membership.managed_credential_id
         )
@@ -281,67 +377,74 @@ class KeyProvisioningService:
         # credential retried every minute forever, never reached the ceiling, and
         # so never became ``failed``. That is precisely the state this design
         # refuses: an infinite backoff that reads as "still working".
-        membership.status = MembershipProvisioningStatus.MINTING.value
-        membership.provision_attempts += 1
-        membership.updated_at = datetime.now(timezone.utc)
-        session.add(membership)
-        session.commit()
-        session.refresh(membership)
-        # ``(id, minting, updated_at)`` is now this attempt's claim *token*, and
-        # every write after the provider call is conditional on it still holding.
-        # The same shape the status-repair scheduler uses for exactly the same
-        # reason (``status_repair_environments._Claim``): the leader lock excludes
-        # other converge passes but excludes no request handler, so a
-        # deactivation, an account deletion or a forced parent delete can land
-        # inside our ``await`` and this row can stop being ours to write.
-        claim = _MintClaim(
-            membership_id=membership.id,
-            user_id=membership.user_id,
-            parent_id=parent.id,
-            stamp=membership.updated_at,
+        #
+        # ``(id, minting, updated_at)`` is then this attempt's claim *token*,
+        # and every write after the provider call is conditional on it still
+        # holding: neither the converge leader lock nor the claim's own CAS
+        # excludes a request handler, so a deactivation, an account deletion
+        # or a forced parent delete can land inside our ``await``.
+        claim = self._claim(session, membership, parent)
+        if claim is None:
+            report.skipped.append("claim_taken")
+            return
+        membership_id = claim.membership_id
+        await self._notify(
+            notify_user_id, membership_id, parent,
+            MembershipProvisioningStatus.MINTING.value, None, None,
         )
 
-        admin_credential = (
-            session.get(
-                AIProvider, parent.provider_id
-            )
+        async def fail(
+            code: str,
+            *,
+            clear_ref: bool = False,
+            terminal: bool | None = None,
+        ) -> None:
+            """Record a failure under the claim, and tell everyone who asked."""
+            if self._record_failure(
+                session, claim, membership, code,
+                terminal=interactive if terminal is None else terminal,
+                clear_ref=clear_ref,
+            ):
+                await self._emit_mint_failed(session, membership, parent, code)
+                self._count_failure(membership, report)
+                await self._notify(
+                    notify_user_id, membership_id, parent,
+                    membership.status, code, None,
+                )
+            else:
+                report.skipped.append("claim_lost")
+
+        provider = (
+            session.get(AIProvider, parent.provider_id)
             if parent.provider_id
             else None
         )
-        adapter = registry.find_adapter(parent.type)
-        provisioner = adapter.key_provisioner if adapter is not None else None
-        if admin_credential is None or provisioner is None:
-            if self._record_failure(session, claim, membership, "no_admin_credential"):
-                await self._emit_mint_failed(
-                    session, membership, parent, "no_admin_credential"
-                )
-                self._count_failure(membership, report)
-            else:
-                report.skipped.append("claim_lost")
+        # From the Provider row, never from the credential type: an
+        # ``openrouter`` Provider owns an ``openai_compatible`` credential.
+        provisioner = (
+            ai_providers_service.provisioner_for(provider)
+            if provider is not None
+            else None
+        )
+        if provider is None or provisioner is None:
+            await fail("no_admin_credential")
             return
 
-        secret = ai_providers_service.decrypt_secret(admin_credential)
+        secret = ai_providers_service.decrypt_secret(provider)
 
         # Idempotency: a previous attempt that stored handles and then died left
-        # a key we own and cannot use. Destroy it before minting another, or
-        # every crash costs a key that stays live and unattributed.
+        # a key we own and cannot use (or, for a scoped mint, a service account
+        # it checkpointed). Destroy it before minting another, or every crash
+        # costs a key that stays live and unattributed.
         if membership.external_key_ref:
             stale_ref = dict(membership.external_key_ref)
             try:
                 await provisioner.revoke(secret, stale_ref)
             except ProviderAdminError as exc:
-                if self._record_failure(
-                    session, claim, membership, f"stale_{exc.code}"
-                ):
-                    await self._emit_mint_failed(
-                        session, membership, parent, f"stale_{exc.code}"
-                    )
-                    self._count_failure(membership, report)
-                else:
-                    # Nothing was minted this pass, so nothing leaks; whoever
-                    # took the row inherits the stale ref and the same
-                    # revoke-before-mint rule applies to them.
-                    report.skipped.append("claim_lost")
+                # Nothing was minted this pass, so nothing leaks on a lost
+                # claim; whoever took the row inherits the stale ref and the
+                # same revoke-before-mint rule applies to them.
+                await fail(f"stale_{exc.code}")
                 return
             cleared = self._write_under_claim(session, claim, external_key_ref=None)
             if cleared is None:
@@ -352,7 +455,7 @@ class KeyProvisioningService:
             claim = cleared
 
         # The name the *provider's* console shows for this key. It is read by a
-        # human standing in OpenAI's UI asking "whose key is this?", so the
+        # human standing in the vendor's UI asking "whose key is this?", so the
         # answer leads with the answer: the member's email address. The
         # membership id postfix is what makes it a handle rather than a hint —
         # it is unique per grant, so two keys for the same person (a re-mint
@@ -362,10 +465,29 @@ class KeyProvisioningService:
         #
         # The credential's own id cannot go here: it does not exist yet. The
         # child row is created from the minted secret, and no provider offers a
-        # rename afterwards — OpenAI's administration API can create, list and
-        # delete a service account but not modify one. The membership id is the
-        # identifier that exists on both sides of the mint.
+        # rename afterwards. The membership id is the identifier that exists on
+        # both sides of the mint.
         label = f"{owner.email} ({membership.id})"
+        override = membership.chat_only_override
+        chat_only = bool(getattr(provisioner, "scoped_keys_forced", False)) or (
+            bool(getattr(provisioner, "supports_scoped_keys", False))
+            and bool(override if override is not None else provider.chat_only)
+        )
+
+        # A multi-call mint (OpenAI's chat-only sequence) names what it created
+        # in a committed ref before its next vendor call, advancing the claim.
+        held = {"claim": claim, "checkpointed": False}
+
+        async def checkpoint(partial_ref: dict) -> bool:
+            advanced = self._write_under_claim(
+                session, held["claim"], external_key_ref=partial_ref
+            )
+            if advanced is None:
+                return False
+            held["claim"] = advanced
+            held["checkpointed"] = True
+            return True
+
         try:
             minted = await provisioner.mint(
                 secret,
@@ -373,16 +495,36 @@ class KeyProvisioningService:
                 scope=ProvisionScope(
                     user_id=owner.id,
                     parent_id=parent.id,
-                    config=admin_credential.config or {},
+                    config=provider.config or {},
+                    chat_only=chat_only,
                 ),
+                checkpoint=checkpoint,
             )
         except ProviderAdminError as exc:
-            if self._record_failure(session, claim, membership, exc.code):
-                await self._emit_mint_failed(session, membership, parent, exc.code)
-                self._count_failure(membership, report)
-            else:
+            claim = held["claim"]
+            if exc.code == "claim_lost":
+                # The checkpoint could not be written: the row was settled,
+                # suspended or deleted under us, and the provisioner already
+                # deleted the account it created. Nothing is ours to write.
                 report.skipped.append("claim_lost")
+                return
+            # A scoped mint that failed after its checkpoint has already deleted
+            # the service account it named — unless the code says that delete
+            # failed, in which case the ref is the only thing naming it and
+            # must stay for the next attempt's stale-revoke.
+            cleanup_failed = exc.code == "scoped_mint_cleanup_failed"
+            # ``terminal`` is off for a failed cleanup even on an admin verb: a
+            # ``failed`` row is never picked up again, so the service account
+            # (possibly still holding its full-access key) would stay live
+            # until somebody pressed Retry. Backing off instead lets the next
+            # converge pass revoke it from the kept ref.
+            await fail(
+                exc.code,
+                clear_ref=bool(held["checkpointed"]) and not cleanup_failed,
+                terminal=interactive and not cleanup_failed,
+            )
             return
+        claim = held["claim"]
 
         # ================================================================== #
         # A minted key must never end up live-but-unrecorded. If you cannot
@@ -423,19 +565,11 @@ class KeyProvisioningService:
                 "minting again.",
                 claim.user_id,
             )
-            if self._record_failure(
-                session, claim, membership, "child_create_failed"
-            ):
-                await self._emit_mint_failed(
-                    session, membership, parent, "child_create_failed"
-                )
-                self._count_failure(membership, report)
-            else:
-                # The handles were committed under the claim before this, so
-                # whoever took the row can see the key and destroy it — the
-                # deactivation path reads ``holds_provider_key`` and the
-                # deletion path snapshots the ref. Nothing is unnamed.
-                report.skipped.append("claim_lost")
+            # On a lost claim the handles were committed under the claim
+            # before this, so whoever took the row can see the key and destroy
+            # it — the deactivation path reads ``holds_provider_key`` and the
+            # deletion path snapshots the ref. Nothing is unnamed.
+            await fail("child_create_failed")
             return
 
         settled = self._write_under_claim(
@@ -445,6 +579,8 @@ class KeyProvisioningService:
             last_error=None,
             next_attempt_at=None,
             ai_credential_id=child.id,
+            # A rotate's per-member answer was for this mint only.
+            chat_only_override=None,
         )
         if settled is None:
             # The row stopped being ours between storing the handles and
@@ -475,6 +611,227 @@ class KeyProvisioningService:
                 },
             ),
         )
+        await self._notify(
+            notify_user_id, membership_id, parent,
+            MembershipProvisioningStatus.PROVISIONED.value, None,
+            key_access(minted.external_ref),
+        )
+
+    async def _notify(
+        self,
+        notify_user_id: uuid.UUID | None,
+        membership_id: uuid.UUID,
+        parent: ManagedAICredential,
+        status: str,
+        error: str | None,
+        access: str | None,
+    ) -> None:
+        """Push one provisioning transition to the admin who started it (D1).
+
+        ``ai_key_provisioning_updated`` to ``user_{notify_user_id}``. Handles
+        and ids only — never the key, never the vendor ref. Best-effort: a
+        socket failure must not turn a settled mint into an error, and the keys
+        list's in-flight poll is the fallback.
+        """
+        if notify_user_id is None:
+            return
+        from app.services.events.event_service import event_service
+
+        try:
+            await event_service.emit_event(
+                EventType.AI_KEY_PROVISIONING_UPDATED,
+                model_id=membership_id,
+                meta={
+                    "membership_id": str(membership_id),
+                    "managed_credential_id": str(parent.id),
+                    "provider_id": (
+                        str(parent.provider_id) if parent.provider_id else None
+                    ),
+                    "status": status,
+                    "error": error,
+                    "access": access,
+                },
+                user_id=notify_user_id,
+            )
+        except Exception:
+            logger.exception(
+                "Could not emit %s for membership %s",
+                EventType.AI_KEY_PROVISIONING_UPDATED, membership_id,
+            )
+
+    # ------------------------------------------------------------------ #
+    # Interactive mints (admin verbs)
+    # ------------------------------------------------------------------ #
+
+    def start_mints(
+        self, membership_ids: list[uuid.UUID], *, actor_id: uuid.UUID
+    ) -> None:
+        """Mint these memberships now, in the background (D1).
+
+        Called by grant / retry / rotate **after** the request's commit, so the
+        request itself still awaits no vendor call. The rows are ``pending``;
+        if the task cannot be scheduled they simply stay that way and the
+        converge scheduler — still the safety net — picks them up.
+        """
+        ids = list(dict.fromkeys(membership_ids))
+        if not ids:
+            return
+        create_task_with_error_logging(
+            self._mint_now(ids, actor_id),
+            "mint_keys_now",
+            on_drop=lambda: logger.warning(
+                "Could not start an immediate mint for %d membership(s); they "
+                "stay pending for the scheduler.", len(ids),
+            ),
+        )
+
+    async def _mint_now(
+        self, membership_ids: list[uuid.UUID], actor_id: uuid.UUID
+    ) -> ConvergeReport:
+        """Attempt each id in order, interactively, in a fresh session.
+
+        A row that is no longer ``pending`` by the time this runs (the
+        scheduler got there first, or an admin acted again) is skipped; the
+        claim's compare-and-set settles any remaining race.
+        """
+        report = ConvergeReport()
+        with create_session() as session:
+            for membership_id in membership_ids:
+                try:
+                    membership = session.get(
+                        ManagedAICredentialMembership, membership_id
+                    )
+                    if (
+                        membership is None
+                        or membership.status
+                        != MembershipProvisioningStatus.PENDING.value
+                    ):
+                        report.skipped.append("not_pending")
+                        continue
+                    report.attempted += 1
+                    await self._attempt(
+                        session,
+                        membership,
+                        report,
+                        notify_user_id=actor_id,
+                        interactive=True,
+                    )
+                except Exception:
+                    restore_session(session)
+                    logger.exception(
+                        "Immediate key provisioning attempt failed unexpectedly"
+                    )
+                    report.failed += 1
+        return report
+
+    # ------------------------------------------------------------------ #
+    # Per-key policy re-apply (OpenRouter limits)
+    # ------------------------------------------------------------------ #
+
+    def schedule_policy_reapply(self, provider_id: uuid.UUID) -> None:
+        """Push the Provider's current per-key policy onto every key it minted.
+
+        Background, after the edit's commit. A mint already in flight read the
+        old config and may settle with the old limit; its ref records the limit
+        it carries (accepted risk, plan §13).
+        """
+        create_task_with_error_logging(
+            self._reapply_policy(provider_id), "reapply_key_policy"
+        )
+
+    async def _reapply_policy(self, provider_id: uuid.UUID) -> None:
+        with create_session() as session:
+            await self.reapply_policy_now(session, provider_id)
+
+    async def reapply_policy_now(
+        self, session: Session, provider_id: uuid.UUID
+    ) -> int:
+        """Directly awaitable form. Returns how many keys were updated."""
+        provider = session.get(AIProvider, provider_id)
+        if provider is None:
+            return 0
+        provisioner = ai_providers_service.provisioner_for(provider)
+        parent = ai_providers_service.owned_credential(session, provider)
+        if provisioner is None or parent is None:
+            return 0
+        config = dict(provider.config or {})
+        secret = ai_providers_service.decrypt_secret(provider)
+        rows = session.exec(
+            select(ManagedAICredentialMembership).where(
+                ManagedAICredentialMembership.managed_credential_id == parent.id,
+                ManagedAICredentialMembership.status
+                == MembershipProvisioningStatus.PROVISIONED.value,
+                holds_provider_key_clause(),
+            )
+        ).all()
+        updated = 0
+        for membership in rows:
+            ref = dict(membership.external_key_ref or {})
+            original_ref = dict(ref)
+            membership_id = membership.id
+            user_id = membership.user_id
+            try:
+                await provisioner.apply_key_policy(secret, ref, config)
+            except ProviderAdminError as exc:
+                await self._emit_policy_reapply_failed(
+                    session, user_id, parent.id, ref, exc.code
+                )
+                continue
+            ref["limit_usd"] = config.get("limit_usd")
+            ref["limit_reset"] = config.get("limit_reset")
+            # Conditional on the row still holding the same key — the ref
+            # read before the vendor call, compared whole. A rotate that
+            # re-minted meanwhile owns a new ref; writing the stale one over
+            # it would leave the new key live with nothing naming it.
+            session.execute(
+                sa.update(ManagedAICredentialMembership)
+                .where(
+                    col(ManagedAICredentialMembership.id) == membership_id,
+                    col(ManagedAICredentialMembership.status)
+                    == MembershipProvisioningStatus.PROVISIONED.value,
+                    sa.cast(
+                        col(ManagedAICredentialMembership.external_key_ref),
+                        JSONB,
+                    )
+                    == sa.cast(original_ref, JSONB),
+                )
+                .values(external_key_ref=ref)
+                .execution_options(synchronize_session=False)
+            )
+            session.commit()
+            updated += 1
+        return updated
+
+    async def _emit_policy_reapply_failed(
+        self,
+        session: Session,
+        user_id: uuid.UUID,
+        parent_id: uuid.UUID,
+        ref: dict,
+        code: str,
+    ) -> None:
+        """A key kept its old limit. Recorded on the holder's feed."""
+        try:
+            await SecurityEventService.create_event(
+                session=session,
+                user_id=user_id,
+                data=SecurityEventCreate(
+                    event_type=EVENT_POLICY_REAPPLY_FAILED,
+                    severity="medium",
+                    details={
+                        "managed_credential_id": str(parent_id),
+                        "target_user_id": str(user_id),
+                        "external_key_ref": ref,
+                        "reason": code,
+                    },
+                ),
+            )
+        except Exception:
+            restore_session(session)
+            logger.exception(
+                "Failed to record %s for user %s",
+                EVENT_POLICY_REAPPLY_FAILED, user_id,
+            )
 
     # ------------------------------------------------------------------ #
     # The claim token
@@ -629,14 +986,31 @@ class KeyProvisioningService:
         the claim is taken. Nothing an attempt writes comes through here:
         ``provisioned`` and every failure alike happen after the claim, so they
         must be conditional on it and go through :meth:`_write_under_claim`.
+
+        Conditional too, on the same "still due" clause the claim uses: from
+        an admin verb's immediate mint this runs outside the converge leader
+        lock, and an unconditional write could overwrite a fresh ``minting``
+        claim the scheduler took meanwhile. A row that is no longer due is
+        somebody else's, and is left alone.
         """
-        membership.status = status.value
-        membership.last_error = error
-        membership.next_attempt_at = None
-        membership.updated_at = datetime.now(timezone.utc)
-        session.add(membership)
+        now = datetime.now(timezone.utc)
+        updated = session.execute(
+            sa.update(ManagedAICredentialMembership)
+            .where(
+                col(ManagedAICredentialMembership.id) == membership.id,
+                self._due_clause(now),
+            )
+            .values(
+                status=status.value,
+                last_error=error,
+                next_attempt_at=None,
+                updated_at=now,
+            )
+            .execution_options(synchronize_session=False)
+        )
         session.commit()
-        session.refresh(membership)
+        if updated.rowcount:
+            session.refresh(membership)
 
     def _record_failure(
         self,
@@ -644,8 +1018,16 @@ class KeyProvisioningService:
         claim: "_MintClaim",
         membership: ManagedAICredentialMembership,
         code: str,
+        *,
+        terminal: bool = False,
+        clear_ref: bool = False,
     ) -> bool:
         """Back off, or give up for good once the attempt ceiling is reached.
+
+        ``terminal`` gives up at once: an interactive attempt (an admin verb,
+        the admin watching) settles ``failed`` with its reason so Retry is
+        offered immediately (P-5). ``clear_ref`` erases a checkpointed ref whose
+        service account the provisioner already deleted.
 
         The ceiling is what makes ``failed`` mean something. Without it a
         permanently broken configuration — a revoked admin secret, an uncapped
@@ -677,16 +1059,18 @@ class KeyProvisioningService:
         ``terminal`` flag on that event is exactly what a reader of the feed is
         looking for.
         """
-        if membership.provision_attempts >= self.MAX_ATTEMPTS:
+        # The attempt count is the claim's, not the ORM row's: the row may no
+        # longer exist (deleted inside the provider await), and reading an
+        # expired, deleted instance raises instead of reporting ``claim_lost``.
+        attempts = claim.attempts
+        if terminal or attempts >= self.MAX_ATTEMPTS:
             values: dict[str, object] = {
                 "status": MembershipProvisioningStatus.FAILED.value,
                 "last_error": code,
                 "next_attempt_at": None,
             }
         else:
-            index = min(
-                membership.provision_attempts - 1, len(self.BACKOFF_SECONDS) - 1
-            )
+            index = min(attempts - 1, len(self.BACKOFF_SECONDS) - 1)
             delay = self.BACKOFF_SECONDS[max(index, 0)]
             values = {
                 "status": MembershipProvisioningStatus.PENDING.value,
@@ -694,6 +1078,8 @@ class KeyProvisioningService:
                 "next_attempt_at": datetime.now(timezone.utc)
                 + timedelta(seconds=delay),
             }
+        if clear_ref:
+            values["external_key_ref"] = None
         if self._write_under_claim(session, claim, **values) is None:
             return False
         session.refresh(membership)
@@ -755,8 +1141,13 @@ class KeyProvisioningService:
                 if request.provider_admin_credential_id
                 else None
             )
-            adapter = registry.find_adapter(request.provider_type)
-            provisioner = adapter.key_provisioner if adapter is not None else None
+            # From the Provider row, never from ``request.provider_type`` (the
+            # credential type, kept for the audit record only).
+            provisioner = (
+                ai_providers_service.provisioner_for(admin_credential)
+                if admin_credential is not None
+                else None
+            )
             if admin_credential is None or provisioner is None:
                 await self._emit_revoke_failed(
                     session, request, "no_admin_credential"
@@ -1138,6 +1529,8 @@ class KeyProvisioningService:
         session: Session,
         membership: ManagedAICredentialMembership,
         parent: ManagedAICredential,
+        *,
+        chat_only: bool | None = None,
     ) -> ManagedAICredentialMembership:
         """Destroy one member's key and queue a fresh mint.
 
@@ -1158,14 +1551,20 @@ class KeyProvisioningService:
         the retry verb means, and leaving it ``suspended`` would strand a row
         that nothing converges.
 
-        The holder is **without a key until the next converge tick**. That
-        window is real, is at most one minute, and is the same one a
-        deactivation followed by a reactivation already produces; the surface
-        says so rather than pretending the new key is instant.
+        The holder is **without a key until the new mint settles**. The route
+        starts that mint immediately (:meth:`start_mints`) after this commits,
+        so the window is the vendor's round trip rather than a scheduler tick;
+        if the task cannot start, the converge pass picks the row up.
+
+        ``chat_only`` is what the replacement key is (``None`` = follow the
+        Provider). It is validated against the Provider's type and stored as
+        ``chat_only_override`` in the same commit that queues the row; the
+        mint reads it and clears it on success.
 
         Raises 400 for a shared membership (rotating a pasted key is the
-        provider's *Replace key*), 409 while a mint is in flight, and 409 when
-        the child credential cannot be deleted.
+        provider's *Replace key*) and for a ``chat_only`` the Provider's type
+        cannot honour, 409 while a mint is in flight, and 409 when the child
+        credential cannot be deleted.
         """
         if not resolve_policy(session, parent).is_minted:
             raise HTTPException(
@@ -1183,6 +1582,26 @@ class KeyProvisioningService:
                     "A key is being created for this member right now. Try "
                     "again in a moment."
                 ),
+            )
+        if chat_only is not None:
+            provider = (
+                session.get(AIProvider, parent.provider_id)
+                if parent.provider_id
+                else None
+            )
+            adapter = (
+                ai_providers_service.adapter_for(provider)
+                if provider is not None
+                else None
+            )
+            if provider is None or adapter is None:
+                raise HTTPException(
+                    status_code=400,
+                    detail="This key's provider cannot create chat-only keys.",
+                )
+            # Raises the 400 for a type that cannot scope / is forced.
+            ai_providers_service.resolve_chat_only(
+                provider.kind, adapter, chat_only
             )
         revocations: list[RevocationRequest] = []
         blocked = self.suspend_one_membership(
@@ -1206,6 +1625,7 @@ class KeyProvisioningService:
         membership.provision_attempts = 0
         membership.next_attempt_at = None
         membership.last_error = None
+        membership.chat_only_override = chat_only
         membership.updated_at = datetime.now(timezone.utc)
         session.add(membership)
         session.commit()

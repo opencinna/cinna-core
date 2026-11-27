@@ -25,6 +25,7 @@ from app.services.ai_providers.google import GoogleAdapter
 from app.services.ai_providers.minimax import MiniMaxAdapter
 from app.services.ai_providers.openai import OpenAIAdapter
 from app.services.ai_providers.openai_compatible import OpenAICompatibleAdapter
+from app.services.ai_providers.openrouter import OpenRouterAdapter
 
 
 class UnknownProviderError(LookupError):
@@ -44,10 +45,34 @@ _ADAPTERS: dict[AICredentialType, AIProviderAdapter] = {
     AICredentialType.GOOGLE: GoogleAdapter(),
 }
 
+# The **Provider-type** lookup (``AIProvider.provider_type``), keyed by plain
+# string. Every credential-type adapter serves the Provider type of the same
+# value; OpenRouter is a Provider type only — its children are
+# ``openai_compatible`` — so it appears here and not in ``_ADAPTERS``.
+# Declaration order: the credential adapters in enum order, OpenRouter right
+# after OpenAI.
+_PROVIDER_ADAPTERS: dict[str, AIProviderAdapter] = {}
+for _cred_type, _adapter in _ADAPTERS.items():
+    _PROVIDER_ADAPTERS[_cred_type.value] = _adapter
+    if _cred_type is AICredentialType.OPENAI:
+        _openrouter = OpenRouterAdapter()
+        _PROVIDER_ADAPTERS[_openrouter.provider_type] = _openrouter
+
 # Populated only by ``override_for_tests``. A module-level dict rather than a
 # ContextVar because the test client runs the app on a different thread from the
 # test function, and a ContextVar set in the test would not be visible there.
 _overrides: dict[AICredentialType, AIProviderAdapter] = {}
+_provider_overrides: dict[str, AIProviderAdapter] = {}
+
+
+def _provider_type_of(adapter: AIProviderAdapter) -> str | None:
+    """The Provider type an adapter serves; a plain test object may lack the
+    attribute, in which case it is its credential type's value."""
+    declared = getattr(adapter, "provider_type", None)
+    if declared:
+        return str(declared)
+    resolved = _coerce(getattr(adapter, "type", None))
+    return resolved.value if resolved is not None else None
 
 
 def _coerce(cred_type: AICredentialType | str | None) -> AICredentialType | None:
@@ -104,6 +129,31 @@ def all_adapters() -> list[AIProviderAdapter]:
     ]
 
 
+def find_provider_adapter(
+    provider_type: str | AICredentialType | None,
+) -> AIProviderAdapter | None:
+    """The adapter serving **Provider** type ``provider_type``, or ``None``.
+
+    Use this wherever the question is about an ``ai_provider`` row (connect,
+    verify, mint, revoke); use :func:`find_adapter` for a credential's type.
+    """
+    if provider_type is None:
+        return None
+    key = str(getattr(provider_type, "value", provider_type))
+    override = _provider_overrides.get(key)
+    if override is not None:
+        return override
+    return _PROVIDER_ADAPTERS.get(key)
+
+
+def all_provider_adapters() -> list[AIProviderAdapter]:
+    """Every Provider-type adapter, in declaration order, overrides applied."""
+    return [
+        _provider_overrides.get(provider_type, adapter)
+        for provider_type, adapter in _PROVIDER_ADAPTERS.items()
+    ]
+
+
 def supported_types() -> list[AICredentialType]:
     """Every credential type the registry serves, in enum declaration order."""
     return list(_ADAPTERS)
@@ -116,8 +166,14 @@ def override_for_tests(
 ) -> Iterator[None]:
     """Replace registry entries for the duration of the block.
 
-    ``override_for_tests(stub)`` replaces the entry for ``stub.type``;
-    ``override_for_tests(for_all=stub)`` replaces every entry with one object.
+    ``override_for_tests(stub)`` replaces the entry for ``stub.type`` in both
+    lookups; ``override_for_tests(for_all=stub)`` replaces every credential
+    entry with one object.
+
+    **An adapter whose Provider type differs from its credential type**
+    (OpenRouter: ``openrouter`` vs ``openai_compatible``) replaces only the
+    Provider lookup, so stubbing OpenRouter never swaps out the plain
+    ``openai_compatible`` credential adapter.
 
     Prefer one stub per provider (``tests/utils/ai_provider.stub_all_providers``
     builds them by wrapping the real adapters). ``for_all`` hands the same object
@@ -132,6 +188,7 @@ def override_for_tests(
     silently be a no-op and the test would reach the real provider.
     """
     previous = dict(_overrides)
+    previous_providers = dict(_provider_overrides)
     try:
         if for_all is not None:
             for cred_type in _ADAPTERS:
@@ -143,8 +200,14 @@ def override_for_tests(
                     f"Cannot override provider type {adapter.type!r}: it resolves "
                     f"to no AICredentialType, so the override would never be used."
                 )
-            _overrides[resolved] = adapter
+            provider_type = _provider_type_of(adapter)
+            if provider_type is not None:
+                _provider_overrides[provider_type] = adapter
+            if provider_type in (None, resolved.value):
+                _overrides[resolved] = adapter
         yield
     finally:
         _overrides.clear()
         _overrides.update(previous)
+        _provider_overrides.clear()
+        _provider_overrides.update(previous_providers)

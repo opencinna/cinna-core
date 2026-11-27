@@ -58,6 +58,9 @@ _DATA_ATTRS = (
     "requires_model",
     "supports_model_listing",
     "issues_oauth_tokens",
+    "connectable",
+    "supports_fixed_key",
+    "fixed_base_url",
 )
 
 
@@ -129,6 +132,18 @@ class RecordingProviderAdapter(BaseProviderAdapter):
         self.key_provisioner = key_provisioner
         self.result = result
         self.recorder = recorder
+
+    @property
+    def provider_type(self) -> str:
+        """The wrapped adapter's **Provider** type.
+
+        Delegated, not copied: it is a property on the base class, and it is
+        what keeps an OpenRouter stub (credential type ``openai_compatible``)
+        out of the credential lookup — the registry registers an override
+        whose Provider type differs from its credential type on the Provider
+        side only.
+        """
+        return self._real.provider_type
 
     def classify_key(self, api_key: str | None) -> KeyClassification:
         """Delegated — key classification is local, not network, and must stay true."""

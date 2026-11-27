@@ -27,8 +27,9 @@ existing import paths keep working.
 """
 from __future__ import annotations
 
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
-from typing import Protocol, runtime_checkable
+from typing import Literal, Protocol, runtime_checkable
 
 from app.models.credentials.ai_credential import AICredentialType
 
@@ -123,11 +124,46 @@ class MintedKey:
 
 @dataclass(frozen=True)
 class ProvisionScope:
-    """Who and what a mint is for."""
+    """Who and what a mint is for.
+
+    ``chat_only`` asks the provisioner for a key narrowed to inference. The
+    caller resolves it (the Provider's ``chat_only``, a rotate's per-member
+    override, or ``scoped_keys_forced``); a provisioner that cannot narrow a key
+    is never handed ``True`` because the Provider service refuses that
+    combination before a row exists.
+    """
 
     user_id: object
     parent_id: object
     config: dict
+    chat_only: bool = False
+
+
+#: The async callback a mint calls to commit a partial external ref before its
+#: next vendor call. Returns ``False`` when the caller's claim on the row was
+#: lost, and the provisioner must then undo what it created and stop.
+MintCheckpoint = Callable[[dict], Awaitable[bool]]
+
+
+def key_access(external_ref: dict | None) -> Literal["chat_only", "full"] | None:
+    """What a stored key can reach: ``chat_only``, ``full``, or ``None``.
+
+    **The only place this rule is written.** A provisioner records ``access``
+    on every ref it writes now. Refs written before that carry none, and are
+    read by what they *did* carry: a non-empty ``scopes_granted`` list means the
+    vendor accepted a scope list, so the key is narrowed; anything else (the
+    historical ``scopes_granted: null``) is a full-access key. ``None`` means
+    there is no key to describe (no ref at all).
+    """
+    if not external_ref:
+        return None
+    access = external_ref.get("access")
+    if access in ("chat_only", "full"):
+        return access
+    granted = external_ref.get("scopes_granted")
+    if isinstance(granted, list) and granted:
+        return "chat_only"
+    return "full"
 
 
 @dataclass(frozen=True)
@@ -188,8 +224,19 @@ class ProviderAdminError(Exception):
     reason code is what an operator can actually act on.
     """
 
-    def __init__(self, code: str, message: str | None = None) -> None:
+    def __init__(
+        self,
+        code: str,
+        message: str | None = None,
+        *,
+        http_status: int | None = None,
+    ) -> None:
         self.code = code
+        #: The vendor's HTTP status when the failure was an HTTP rejection,
+        #: else ``None``. Read where a status means something a code cannot
+        #: carry (a 400 on a scoped-key create is a scope rejection); vendor
+        #: error *text* is never matched.
+        self.http_status = http_status
         super().__init__(message or code)
 
 
@@ -204,10 +251,24 @@ class KeyProvisioner(Protocol):
     Every method raises :class:`ProviderAdminError` for a provider-side failure,
     so callers branch on a code rather than on an HTTP status they would have to
     re-interpret.
+
+    ``supports_scoped_keys`` says the provisioner can mint a chat-only key;
+    ``scoped_keys_forced`` says it can mint nothing else (OpenRouter, whose
+    keys are inference-only by nature). ``mint`` takes an optional
+    ``checkpoint`` (:data:`MintCheckpoint`) that a multi-call mint uses to name
+    what it created before its next vendor call.
     """
 
+    supports_scoped_keys: bool
+    scoped_keys_forced: bool
+
     async def mint(
-        self, secret: str, *, label: str, scope: ProvisionScope
+        self,
+        secret: str,
+        *,
+        label: str,
+        scope: ProvisionScope,
+        checkpoint: MintCheckpoint | None = None,
     ) -> MintedKey: ...
 
     async def revoke(self, secret: str, external_ref: dict) -> None: ...
@@ -219,6 +280,24 @@ class KeyProvisioner(Protocol):
     ) -> SpendLimitStatus: ...
 
     def config_schema(self) -> dict: ...
+
+    def default_config(self) -> dict:
+        """Config values a create fills in for keys the admin did not send."""
+        ...
+
+    def validate_config(self, config: dict) -> None:
+        """Raise ``ValueError(message)`` when ``config`` cannot mint."""
+        ...
+
+    async def apply_key_policy(
+        self, secret: str, external_ref: dict, config: dict
+    ) -> None:
+        """Push the Provider's per-key policy onto one existing key.
+
+        A no-op for a provider with no per-key policy (OpenAI's cap is the
+        project's, set on its console).
+        """
+        ...
 
 
 # ── The adapter contract ───────────────────────────────────────────────────
@@ -237,6 +316,9 @@ class AIProviderAdapter(Protocol):
 
     type: AICredentialType
     label: str
+    connectable: bool
+    supports_fixed_key: bool
+    fixed_base_url: str | None
     account_config_display_name: str
     account_config_slug: str
     sdk_engine: str
@@ -258,6 +340,15 @@ class AIProviderAdapter(Protocol):
     @property
     def supports_minting(self) -> bool: ...
 
+    @property
+    def provider_type(self) -> str: ...
+
+    @property
+    def supports_scoped_keys(self) -> bool: ...
+
+    @property
+    def scoped_keys_forced(self) -> bool: ...
+
     def classify_key(self, api_key: str | None) -> KeyClassification: ...
 
     def apply_to_bag(self, bag: dict[str, str | None], data) -> None: ...
@@ -274,10 +365,23 @@ class BaseProviderAdapter:
     and override only the behaviour that is genuinely provider-specific.
     """
 
-    #: The credential type this adapter serves.
+    #: The credential type this adapter serves — and the type every child
+    #: credential a Provider of this adapter writes carries. For every adapter
+    #: but OpenRouter it is also the Provider type (see :attr:`provider_type`).
     type: AICredentialType
     #: Human name used in validation messages and admin surfaces.
     label: str
+    #: Whether a *new* Provider of this type may be connected. MiniMax is
+    #: ``False``: existing MiniMax Providers keep working, new ones are refused.
+    connectable: bool = True
+    #: Whether a ``fixed_key`` Provider (one shared key) of this type may be
+    #: connected. ``False`` for OpenRouter, which is ``minted``-only (P-8).
+    #: The single term the create route and the wizard both read.
+    supports_fixed_key: bool = True
+    #: The base URL every Provider of this type uses, fixed by the adapter and
+    #: never taken from the client. ``None`` where the admin supplies one (or
+    #: where the provider has no base URL at all).
+    fixed_base_url: str | None = None
     #: Name the native/desktop account-config bundle shows. The empty string is
     #: a deliberate sentinel meaning "use the credential's own free-form name",
     #: which is how ``openai_compatible`` — a shape, not a vendor — is labelled.
@@ -316,7 +420,9 @@ class BaseProviderAdapter:
 
     #: The provider's key-minting capability, or ``None`` when it has none.
     #:
-    #: **Today: only ``OpenAIAdapter`` declares one.** The other four are
+    #: **Today two adapters declare one: ``OpenAIAdapter`` and
+    #: ``OpenRouterAdapter``** (the latter serves Provider type ``openrouter``
+    #: and writes ``openai_compatible`` children). The other four are
     #: ``None``, and the two kinds of ``None`` here mean completely different
     #: things — read this before adding an adapter:
     #:
@@ -326,9 +432,9 @@ class BaseProviderAdapter:
     #:   of work on our side changes that, which is why keys added by hand are a
     #:   first-class path here rather than a fallback, and why nothing should
     #:   ever be written that reads as "minting is coming for Anthropic".
-    #: - **MiniMax, Google and openai_compatible are ``None`` because nobody has
-    #:   built one.** That is an absence of work, not a provider limitation, and
-    #:   a future pass may fill any of them in.
+    #: - **MiniMax, Google and plain openai_compatible are ``None`` because
+    #:   nobody has built one.** That is an absence of work, not a provider
+    #:   limitation. (MiniMax is also no longer connectable at all.)
     #:
     #: :attr:`supports_minting` is the predicate every caller asks; nothing reads
     #: this field to decide anything.
@@ -357,6 +463,27 @@ class BaseProviderAdapter:
     @property
     def supports_minting(self) -> bool:
         return self.key_provisioner is not None
+
+    @property
+    def provider_type(self) -> str:
+        """The Provider-type vocabulary value this adapter serves.
+
+        Equal to the credential type's value for every adapter but OpenRouter,
+        which overrides it with a class attribute.
+        """
+        return self.type.value
+
+    @property
+    def supports_scoped_keys(self) -> bool:
+        """Can this provider mint a chat-only key? Read off the provisioner."""
+        provisioner = self.key_provisioner
+        return bool(getattr(provisioner, "supports_scoped_keys", False))
+
+    @property
+    def scoped_keys_forced(self) -> bool:
+        """Is every key this provider mints chat-only, with no other option?"""
+        provisioner = self.key_provisioner
+        return bool(getattr(provisioner, "scoped_keys_forced", False))
 
     def classify_key(self, api_key: str | None) -> KeyClassification:
         """Providers that issue only API keys never see an OAuth token."""

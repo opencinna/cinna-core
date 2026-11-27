@@ -147,6 +147,13 @@ class EventType:
     IMPROVEMENT_REQUEST_CREATED = "improvement_request_created"
     IMPROVEMENT_REQUEST_UPDATED = "improvement_request_updated"
 
+    # AI key provisioning — one membership's key changed state during a mint
+    # an admin started (grant / retry / rotate). Sent to the acting admin's
+    # ``user_{id}`` room only. Meta ``{membership_id, managed_credential_id,
+    # provider_id, status, error, access}``; never key material or vendor
+    # handles. Scheduler-settled rows are seen through the keys list's poll.
+    AI_KEY_PROVISIONING_UPDATED = "ai_key_provisioning_updated"
+
     # Catalog — ``catalog.updated`` meta ``{kind, uuid, id, revision_number,
     # head_sha?}`` (``head_sha`` for desktop agents only), sent after a new
     # revision (a desktop agent's accepted share, a cloud bundle publish, a

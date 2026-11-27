@@ -13,12 +13,31 @@ those places.
 from sqlmodel import SQLModel
 
 from app.models.credentials.ai_credential import AICredentialType
+from app.models.credentials.provider_admin_credential import AIProviderType
 
 
 class ProviderAdapterPublic(SQLModel):
     """One provider, as the server understands it."""
 
-    type: AICredentialType
+    #: The **Provider** type (``openrouter`` included).
+    type: AIProviderType
+    #: The type of the credentials a Provider of this type writes —
+    #: ``openai_compatible`` for ``openrouter``, otherwise equal to ``type``.
+    credential_type: AICredentialType
+    #: Whether a *new* Provider of this type may be connected. ``false`` for
+    #: MiniMax, which stays listed so existing MiniMax Providers still have a
+    #: label; the create wizard offers only connectable types.
+    connectable: bool = True
+    #: May a ``fixed_key`` (one shared key) Provider of this type be connected?
+    #: False for OpenRouter (minted-only). The create route refuses on it.
+    supports_fixed_key: bool = True
+    #: Can a key minted through this type be chat-only? And is it forced to be
+    #: (OpenRouter: inference-only by nature)?
+    supports_scoped_keys: bool = False
+    scoped_keys_forced: bool = False
+    #: The base URL the adapter fixes for this type (OpenRouter's). The create
+    #: request takes no ``base_url`` for it.
+    fixed_base_url: str | None = None
     #: Human name. The single answer to "what is this provider called".
     label: str
     #: What the native/desktop account-config bundle calls it. Empty string means
@@ -37,7 +56,7 @@ class ProviderAdapterPublic(SQLModel):
     #: Whether this provider's administration API can create keys, and — since
     #: a provider carries its own administration secret — the whole of the
     #: server's answer to "may an administrator choose per-user minting for
-    #: this type". False for every provider but one; where it is false,
+    #: this type". True for OpenAI and OpenRouter only; where it is false,
     #: per-user keys are added by hand, which is a normal path and not a
     #: degraded one.
     #:

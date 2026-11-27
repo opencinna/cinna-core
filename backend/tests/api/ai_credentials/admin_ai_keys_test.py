@@ -452,6 +452,9 @@ def test_rotating_a_key_replaces_it_with_a_different_one(
     service accounts it hands out, so a second block would start again at the
     first name and a rotation that changed nothing would pass.
 
+    The replacement is minted at once (the rotate starts the mint in the
+    background), not on the next converge tick.
+
     A rotate that quietly kept the old secret would look identical on the row,
     which is why the assertion is on the handles and the child, not the status.
     """
@@ -473,16 +476,22 @@ def test_rotating_a_key_replaces_it_with_a_different_one(
             headers=superuser_token_headers,
         )
         assert response.status_code == 200, response.text
-        drain_tasks()
-        assert provisioning.revoke_count == 1, provisioning.calls
+        membership_id = membership_id_for(db, user["id"])
+        assert response.json() == {
+            "message": "Key rotation started",
+            "membership_ids": [membership_id],
+        }
 
         # Between the two halves the holder has no key — the window the copy
-        # warns about, asserted rather than assumed.
+        # warns about, asserted rather than assumed. Nothing has reached the
+        # vendor yet: the request itself awaits no provider call.
         waiting = _row_for(_keys(client, superuser_token_headers), user["email"])
         assert waiting["provisioning_status"] == "pending"
         assert waiting["child_credential_id"] is None
+        provisioning.assert_minted(1)
 
-        converge_keys(db)
+        drain_tasks()
+        assert provisioning.revoke_count == 1, provisioning.calls
         provisioning.assert_minted(2)
 
     after = _row_for(_keys(client, superuser_token_headers), user["email"])

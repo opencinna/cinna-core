@@ -1,7 +1,7 @@
 import uuid
 from datetime import datetime, timezone
 from enum import Enum
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Literal
 
 import sqlalchemy as sa
 from pydantic import ConfigDict
@@ -9,6 +9,7 @@ from sqlmodel import Field, Relationship, SQLModel, Column, Text, Index
 from sqlalchemy.dialects.postgresql import JSON as PG_JSON
 
 from app.models.credentials.ai_credential import AICredentialType
+from app.models.credentials.provider_admin_credential import AIProviderType
 from app.models.credentials.managed_ai_credential_membership import (
     MembershipProvisioningStatus,
 )
@@ -741,6 +742,16 @@ class AdminAIKeyRow(SQLModel):
     #: match a row against the provider's console — the same job the service
     #: account's ``email (membership id)`` name does from the other side.
     key_reference: str | None = None
+    #: What this key can reach: ``chat_only`` or ``full``, read off the key's
+    #: own ref (``ai_providers.base.key_access``) — never off the Provider's
+    #: current ``chat_only``, which applies to keys minted from now on.
+    #: ``None`` for a shared row and for a row with no key yet.
+    access: Literal["chat_only", "full"] | None = None
+    #: The owning Provider's type (``openrouter`` where ``type`` reads
+    #: ``openai_compatible``) and its current ``chat_only``, so a rotate can
+    #: offer the right default. ``None`` for a record with no Provider.
+    provider_type: AIProviderType | None = None
+    provider_chat_only: bool | None = None
 
     # ---- shared only ----
     #: How many people hold a copy of this one key. ``None`` for a per-user row,
@@ -760,3 +771,68 @@ class AdminAIKeysPublic(SQLModel):
 
     data: list[AdminAIKeyRow] = Field(default_factory=list)
     count: int = 0
+
+
+class AIKeyRotateRequest(SQLModel):
+    """Optional body of ``POST /admin/ai-credentials/keys/{id}/rotate``.
+
+    ``chat_only`` = what the replacement key is: ``None`` follows the
+    Provider's ``chat_only``. Stored on the membership as
+    ``chat_only_override`` and cleared once the new key is provisioned. 400
+    when the Provider's type cannot honour it (cannot scope, or forced).
+    """
+
+    model_config = ConfigDict(extra="forbid")  # type: ignore[assignment]
+
+    chat_only: bool | None = None
+
+
+class AIKeyMintStarted(SQLModel):
+    """A mint was started in the background for these memberships.
+
+    The request returns before any vendor call; progress arrives as the
+    ``ai_key_provisioning_updated`` socket event (to the acting admin) and in
+    the keys list (``GET /admin/ai-credentials/keys/?membership_id=…``).
+    """
+
+    message: str
+    membership_ids: list[uuid.UUID] = Field(default_factory=list)
+
+
+# ============= Provider grant (add-only) =============
+#
+# Declared here rather than beside ``AIProvider*`` because the result carries
+# :class:`ManagedReconcileSkip`, and this module already imports the provider
+# module (for ``AIProviderType``) — the reverse import would be a cycle.
+
+
+class AIProviderGrant(SQLModel):
+    """Body of ``POST /admin/ai-providers/{id}/grant``: add these people."""
+
+    model_config = ConfigDict(extra="forbid")  # type: ignore[assignment]
+
+    user_ids: list[uuid.UUID] = Field(min_length=1)
+
+
+class AIProviderGrantMember(SQLModel):
+    """One person the grant touched, and where their key stands."""
+
+    user_id: uuid.UUID
+    membership_id: uuid.UUID
+    provisioning_status: MembershipProvisioningStatus
+
+
+class AIProviderGrantResult(SQLModel):
+    """What a grant did.
+
+    ``added`` were new members (``pending`` on a minted Provider, a mint is
+    already started; ``not_applicable`` on a fixed-key one, with a child
+    written). ``already_members`` were left untouched, whatever their status.
+    ``membership_ids`` is both, so the client can follow everyone it showed.
+    """
+
+    provider_id: uuid.UUID
+    membership_ids: list[uuid.UUID] = Field(default_factory=list)
+    added: list[AIProviderGrantMember] = Field(default_factory=list)
+    already_members: list[AIProviderGrantMember] = Field(default_factory=list)
+    skipped: list[ManagedReconcileSkip] = Field(default_factory=list)

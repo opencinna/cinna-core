@@ -329,6 +329,7 @@ def test_no_endpoint_in_the_module_can_ever_return_the_secret() -> None:
     from app.api.routes import admin_ai_providers
     from app.models import Message
     from app.models.credentials.managed_ai_credential import (
+        AIProviderGrantResult,
         ManagedAICredentialApplyResult,
     )
     from app.models.credentials.provider_adapter import ProviderAdaptersPublic
@@ -342,6 +343,7 @@ def test_no_endpoint_in_the_module_can_ever_return_the_secret() -> None:
     permitted = {
         AIProviderPublic,
         AIProviderVerifyResult,
+        AIProviderGrantResult,
         ManagedAICredentialApplyResult,
         ProviderAdaptersPublic,
         Message,
@@ -353,10 +355,10 @@ def test_no_endpoint_in_the_module_can_ever_return_the_secret() -> None:
         for route in admin_ai_providers.router.routes
         if isinstance(route, APIRoute)
     ]
-    # The nine endpoints of §5.7. A route that disappears is as much a drift as
-    # one that appears, and without this the loop below is vacuously green on an
-    # empty router.
-    assert len(routes) == 9, sorted(
+    # The nine endpoints of §5.7, plus the add-only grant. A route that
+    # disappears is as much a drift as one that appears, and without this the
+    # loop below is vacuously green on an empty router.
+    assert len(routes) == 10, sorted(
         f"{sorted(route.methods)} {route.path}" for route in routes
     )
     for route in routes:
@@ -750,21 +752,29 @@ def test_a_missing_provider_is_a_404_not_a_500(
 # ── The provider registry projection ────────────────────────────────────────
 
 
-def test_provider_adapters_covers_every_credential_type(
+def test_provider_adapters_covers_every_provider_type(
     client: TestClient, superuser_token_headers: dict[str, str]
 ) -> None:
     """Derived from the enum, not from a literal list.
 
-    A literal list is green on the day a sixth provider is added and silently
+    A literal list is green on the day a new provider is added and silently
     missing from the endpoint that is supposed to be the one description of what
-    the server supports.
+    the server supports. The rows are **Provider** types — every credential
+    type plus ``openrouter`` — and each says which credential type its children
+    carry.
     """
     from app.models.credentials.ai_credential import AICredentialType
+    from app.models.credentials.provider_admin_credential import AIProviderType
 
     body = list_adapters(client, superuser_token_headers)
     described = {row["type"] for row in body["data"]}
-    assert described == {t.value for t in AICredentialType}
+    assert described == {t.value for t in AIProviderType}
+    assert {t.value for t in AICredentialType} <= described
     assert body["count"] == len(described)
+    credential_types = {row["type"]: row["credential_type"] for row in body["data"]}
+    assert credential_types["openrouter"] == "openai_compatible"
+    for cred_type in AICredentialType:
+        assert credential_types[cred_type.value] == cred_type.value
 
 
 def test_provider_adapters_says_which_provider_can_mint(

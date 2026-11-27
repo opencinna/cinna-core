@@ -100,6 +100,11 @@ class ProvisioningPolicy:
     #: The provider's display name, so a refusal can say *which* provider an
     #: admin has to go and edit. ``None`` for a manual record.
     provider_name: str | None
+    #: The owning provider's type (``AIProviderType`` value) and its current
+    #: ``chat_only``, for projections that show them beside a key. ``None``
+    #: for a manual record and for a provider row that is gone.
+    provider_type: str | None = None
+    provider_chat_only: bool | None = None
     #: Roles whose newly created accounts receive this credential. Always empty
     #: for a manual record: the rule is a property of a provider, and a record
     #: with no provider is one an admin hands out by hand.
@@ -171,6 +176,10 @@ def policy_from_provider(provider: AIProvider) -> ProvisioningPolicy:
         source="provider",
         provider_id=provider.id,
         provider_name=provider.name,
+        provider_type=str(
+            getattr(provider.provider_type, "value", provider.provider_type)
+        ),
+        provider_chat_only=bool(provider.chat_only),
         auto_provision_roles=_roles_of(provider),
         set_as_default=provider.set_as_default,
         set_user_sdk_defaults=provider.set_user_sdk_defaults,

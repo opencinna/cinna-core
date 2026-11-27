@@ -43,6 +43,8 @@ from app.models import Message, User
 from app.models.credentials.managed_ai_credential import (
     AdminAIKeyKind,
     AdminAIKeysPublic,
+    AIKeyMintStarted,
+    AIKeyRotateRequest,
 )
 from app.models.credentials.managed_ai_credential_membership import (
     MembershipProvisioningStatus,
@@ -76,6 +78,13 @@ def list_ai_keys(
     status: list[MembershipProvisioningStatus] | None = Query(default=None),
     kind: AdminAIKeyKind | None = Query(default=None),
     provider_id: uuid.UUID | None = Query(default=None),
+    membership_id: list[uuid.UUID] | None = Query(
+        default=None,
+        description=(
+            "Only these per-user keys (repeat the parameter). Excludes shared "
+            "rows."
+        ),
+    ),
     skip: int = 0,
     limit: int = 50,
 ) -> Any:
@@ -97,6 +106,7 @@ def list_ai_keys(
         statuses=list(status) if status else None,
         kind=kind,
         provider_id=provider_id,
+        membership_ids=list(membership_id) if membership_id else None,
         skip=skip,
         limit=limit,
     )
@@ -149,29 +159,35 @@ async def revoke_ai_key(
     return Message(message="Key revoked successfully")
 
 
-@router.post("/{membership_id}/rotate")
+@router.post("/{membership_id}/rotate", response_model=AIKeyMintStarted)
 async def rotate_ai_key(
     session: SessionDep,
     current_user: SuperUser,
     membership_id: uuid.UUID,
-) -> Message:
-    """Destroy this key and queue a fresh one.
+    data: AIKeyRotateRequest | None = None,
+) -> Any:
+    """Destroy this key and start minting a fresh one now.
 
-    The holder is without a key until the next converge tick — at most a minute,
-    the same window a deactivation followed by a reactivation already produces.
-    That is stated in the surface's copy rather than hidden, because an admin who
-    rotates a key during a working day should know what they are spending.
+    The body is optional: ``{"chat_only": true|false}`` chooses what the
+    replacement key is; omitted or ``null`` follows the Provider's
+    ``chat_only``. The new key is minted in the background immediately after
+    this returns (progress: ``ai_key_provisioning_updated`` to the acting
+    admin), so the holder is without a key for the vendor's round trip.
 
-    400 for a shared key (replace it on the provider instead), 409 while a mint
-    is in flight or when the credential is held by a published bundle.
+    400 for a shared key (replace it on the provider instead) and for a
+    ``chat_only`` the Provider's type cannot honour; 409 while a mint is in
+    flight or when the credential is held by a published bundle.
     """
+    chat_only = data.chat_only if data is not None else None
     membership, parent = managed_ai_credentials_service.membership_or_404(
         session, membership_id
     )
     user_id = membership.user_id
     parent_id = parent.id
     previous_ref = dict(membership.external_key_ref or {})
-    key_provisioning_service.rotate_member_key(session, membership, parent)
+    key_provisioning_service.rotate_member_key(
+        session, membership, parent, chat_only=chat_only
+    )
     await SecurityEventService.create_event(
         session=session,
         user_id=user_id,
@@ -186,10 +202,16 @@ async def rotate_ai_key(
                 # the key it replaced makes the revocation that follows
                 # unattributable in the feed.
                 "rotated_from": previous_ref or None,
+                "chat_only": chat_only,
             },
         ),
     )
-    return Message(message="Key rotation queued")
+    key_provisioning_service.start_mints(
+        [membership_id], actor_id=current_user.id
+    )
+    return AIKeyMintStarted(
+        message="Key rotation started", membership_ids=[membership_id]
+    )
 
 
 @router.post("/{membership_id}/default")
@@ -210,13 +232,13 @@ def set_ai_key_as_default(
     return Message(message="Default updated")
 
 
-@router.post("/{membership_id}/retry")
+@router.post("/{membership_id}/retry", response_model=AIKeyMintStarted)
 async def retry_ai_key(
     session: SessionDep,
     current_user: SuperUser,
     membership_id: uuid.UUID,
-) -> Message:
-    """Put a key whose minting failed back in the queue.
+) -> Any:
+    """Put a key whose minting failed back in the queue, and mint it now.
 
     ``failed`` is terminal on purpose — bounded retries that converge are what
     makes the status mean "somebody has to look at this" — but terminal must not
@@ -248,4 +270,9 @@ async def retry_ai_key(
             },
         ),
     )
-    return Message(message="Key creation queued again")
+    key_provisioning_service.start_mints(
+        [membership_id], actor_id=current_user.id
+    )
+    return AIKeyMintStarted(
+        message="Key creation started", membership_ids=[membership_id]
+    )

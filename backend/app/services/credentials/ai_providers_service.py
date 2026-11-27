@@ -63,6 +63,8 @@ from app.models.credentials.ai_credential import (
     AICredentialType,
 )
 from app.models.credentials.managed_ai_credential import (
+    AIProviderGrantMember,
+    AIProviderGrantResult,
     ManagedAICredential,
     ManagedAICredentialApplyResult,
     ManagedAICredentialReconcileResult,
@@ -70,6 +72,7 @@ from app.models.credentials.managed_ai_credential import (
 )
 from app.models.credentials.managed_ai_credential_membership import (
     ManagedAICredentialMembership,
+    MembershipProvisioningStatus,
     holds_provider_key,
 )
 from app.models.credentials.provider_admin_credential import (
@@ -79,6 +82,7 @@ from app.models.credentials.provider_admin_credential import (
     AIProviderDeleteMember,
     AIProviderKind,
     AIProviderPublic,
+    AIProviderType,
     AIProviderUpdate,
     AIProviderVerifyResult,
     ProviderAdminCredentialConfig,
@@ -86,7 +90,11 @@ from app.models.credentials.provider_admin_credential import (
 from app.models.server_config.server_config import ServerConfig
 from app.models.users.user import User
 from app.services.ai_providers import registry
-from app.services.ai_providers.base import KeyProvisioner, ProviderAdminError
+from app.services.ai_providers.base import (
+    AIProviderAdapter,
+    KeyProvisioner,
+    ProviderAdminError,
+)
 from app.services.credentials.ai_credentials_service import (
     ai_credentials_service,
 )
@@ -402,14 +410,32 @@ class AIProvidersService:
     # Validation
     # ------------------------------------------------------------------ #
 
-    def _adapter_or_400(self, provider_type: AICredentialType):
-        adapter = registry.find_adapter(provider_type)
+    def _adapter_or_400(
+        self, provider_type: AIProviderType | str
+    ) -> AIProviderAdapter:
+        """The adapter for a **Provider** type (``openrouter`` included)."""
+        adapter = registry.find_provider_adapter(provider_type)
         if adapter is None:
             raise HTTPException(
                 status_code=400,
                 detail=f"No adapter serves provider type '{provider_type}'.",
             )
         return adapter
+
+    def adapter_for(self, provider: AIProvider) -> AIProviderAdapter | None:
+        """The adapter serving this Provider row's type, or ``None``."""
+        return registry.find_provider_adapter(provider.provider_type)
+
+    def provisioner_for(self, provider: AIProvider) -> KeyProvisioner | None:
+        """The key provisioner for this Provider row, or ``None``.
+
+        **Every minting call site resolves the provisioner here, from the
+        Provider row — never from the credential type.** An ``openrouter``
+        Provider owns an ``openai_compatible`` credential, and resolving by the
+        credential's type would find no provisioner at all.
+        """
+        adapter = self.adapter_for(provider)
+        return adapter.key_provisioner if adapter is not None else None
 
     def _provisioner(self, record: AIProvider) -> KeyProvisioner:
         adapter = self._adapter_or_400(record.provider_type)
@@ -428,32 +454,32 @@ class AIProvidersService:
         self,
         *,
         kind: AIProviderKind,
-        provider_type: AICredentialType,
+        adapter: AIProviderAdapter,
         secret: str,
-        config: ProviderAdminCredentialConfig,
+        config: dict,
         base_url: str | None,
         model: str | None,
     ) -> None:
         """Refuse a provider that cannot do what its ``kind`` promises.
 
-        Four rules, each with its own message, because "invalid configuration"
-        sends an admin hunting:
+        Each rule has its own message, because "invalid configuration" sends an
+        admin hunting:
 
         1. ``minted`` for a type whose adapter cannot create keys. Anthropic's
            administration API lists and updates keys but cannot create them, so
-           for it — and for every other non-OpenAI type — ``fixed_key`` is the
-           normal path, not a degraded one.
-        2. ``minted`` with no ``project_id``: there is no project to mint into
-           and therefore no spend limit to verify.
-        3. ``fixed_key`` missing a field the adapter requires. Delegated to
+           for it — and for every type but OpenAI and OpenRouter — ``fixed_key``
+           is the normal path, not a degraded one.
+        2. ``minted`` with a config the provisioner cannot mint from (OpenAI: no
+           ``project_id``; OpenRouter: no positive ``limit_usd``). The rule is
+           the provisioner's own ``validate_config``.
+        3. ``minted`` for a type whose children need a model, with no model.
+        4. ``fixed_key`` missing a field the adapter requires. Delegated to
            ``ai_credentials_service._validate_credential_data`` so the provider
            and the per-user pipeline share one rule rather than two that drift.
-        4. A type with no adapter at all.
         """
-        adapter = self._adapter_or_400(provider_type)
-
         if kind == AIProviderKind.MINTED:
-            if not adapter.supports_minting:
+            provisioner = adapter.key_provisioner
+            if provisioner is None:
                 raise HTTPException(
                     status_code=400,
                     detail=(
@@ -462,20 +488,61 @@ class AIProvidersService:
                         "available for it. Use a fixed key instead."
                     ),
                 )
-            if not (config.project_id or "").strip():
+            try:
+                provisioner.validate_config(config)
+            except ValueError as exc:
+                raise HTTPException(status_code=400, detail=str(exc)) from exc
+            if adapter.requires_model and not (model or "").strip():
                 raise HTTPException(
                     status_code=400,
                     detail=(
-                        "A per-user-keys provider needs the project id it mints "
-                        "into; the project's spend limit is what bounds every "
-                        "key it creates."
+                        f"A per-user-keys {adapter.label} provider needs a "
+                        "model: every member's key is wired to it."
                     ),
                 )
             return
 
         ai_credentials_service._validate_credential_data(
-            provider_type, secret, base_url, model
+            adapter.type, secret, base_url, model
         )
+
+    @staticmethod
+    def resolve_chat_only(
+        kind: AIProviderKind | str,
+        adapter: AIProviderAdapter,
+        requested: bool | None,
+    ) -> bool:
+        """Whether keys minted from a Provider of this shape are chat-only.
+
+        - ``fixed_key``: always ``False`` — nothing is minted; a requested
+          value is ignored.
+        - forced (OpenRouter): ``True``; an explicit ``False`` is a 400.
+        - can scope (OpenAI): ``requested``, defaulting to ``True``.
+        - cannot scope: ``False``; an explicit ``True`` is a 400.
+        """
+        if AIProviderKind(kind) == AIProviderKind.FIXED_KEY:
+            return False
+        if adapter.scoped_keys_forced:
+            if requested is False:
+                raise HTTPException(
+                    status_code=400,
+                    detail=(
+                        f"{adapter.label} keys can only call models; a "
+                        "full-access key cannot be created for this provider."
+                    ),
+                )
+            return True
+        if adapter.supports_scoped_keys:
+            return True if requested is None else bool(requested)
+        if requested:
+            raise HTTPException(
+                status_code=400,
+                detail=(
+                    f"{adapter.label} cannot create chat-only keys; turn "
+                    "chat-only off for this provider."
+                ),
+            )
+        return False
 
     @staticmethod
     def _normalize_roles(value: list[str] | None) -> list[str] | None:
@@ -638,14 +705,53 @@ class AIProvidersService:
         not leave a half-configured provider behind for the admin to clean up.
         """
         kind = AIProviderKind(data.kind)
+        adapter = self._adapter_or_400(data.type)
+        if not adapter.connectable:
+            raise HTTPException(
+                status_code=400,
+                detail=(
+                    f"{adapter.label} can no longer be connected as a "
+                    f"provider; existing {adapter.label} providers keep "
+                    "working."
+                ),
+            )
+        if not adapter.supports_fixed_key and kind == AIProviderKind.FIXED_KEY:
+            share_hint = (
+                f" with the base URL {adapter.fixed_base_url}"
+                if adapter.fixed_base_url
+                else ""
+            )
+            raise HTTPException(
+                status_code=400,
+                detail=(
+                    f"{adapter.label} is only available with per-user keys. "
+                    f"To share one {adapter.label} key, use OpenAI Compatible"
+                    f"{share_hint}."
+                ),
+            )
+        if (
+            adapter.fixed_base_url
+            and (data.base_url or "").strip()
+            and data.base_url.strip().rstrip("/")
+            != adapter.fixed_base_url.rstrip("/")
+        ):
+            raise HTTPException(
+                status_code=400,
+                detail=(
+                    f"{adapter.label}'s base URL is fixed at "
+                    f"{adapter.fixed_base_url} and cannot be changed."
+                ),
+            )
+        config = self._config_with_defaults(kind, adapter, data)
         self._validate_shape(
             kind=kind,
-            provider_type=data.type,
+            adapter=adapter,
             secret=data.secret,
-            config=data.config,
+            config=config,
             base_url=data.base_url,
             model=data.model,
         )
+        chat_only = self.resolve_chat_only(kind, adapter, data.chat_only)
         roles = self._normalize_roles(data.auto_provision_roles) or []
         self._validate_auto_provision_uniqueness(
             session,
@@ -659,12 +765,13 @@ class AIProvidersService:
         provider = AIProvider(
             name=data.name,
             kind=kind.value,
-            provider_type=data.type,
+            provider_type=AIProviderType(data.type).value,
+            chat_only=chat_only,
             encrypted_secret=self._encrypt_secret(
-                kind, data.type, data.secret, data.base_url, data.model
+                kind, adapter.type, data.secret, data.base_url, data.model
             ),
-            config=data.config.model_dump(),
-            base_url=data.base_url,
+            config=config,
+            base_url=None if adapter.fixed_base_url else data.base_url,
             model=data.model,
             auto_provision_roles=roles,
             set_as_default=data.set_as_default,
@@ -695,12 +802,14 @@ class AIProvidersService:
         )
         parent = ManagedAICredential(
             name=data.name,
-            type=data.type,
+            # The *credential* type — ``openai_compatible`` for an
+            # ``openrouter`` Provider, whose children speak that dialect.
+            type=adapter.type,
             # The key lives on the provider, which is the only source of truth
             # for it. NULL here for both kinds.
             encrypted_data=None,
             provider_id=provider.id,
-            base_url=data.base_url,
+            base_url=adapter.fixed_base_url or data.base_url,
             model=data.model,
             managed_by_id=actor.id,
             created_at=now,
@@ -734,6 +843,25 @@ class AIProvidersService:
             key_rotated=False,
         )
         return provider, result
+
+    @staticmethod
+    def _config_with_defaults(
+        kind: AIProviderKind,
+        adapter: AIProviderAdapter,
+        data: AIProviderCreate,
+    ) -> dict:
+        """The create's config, with the provisioner's defaults filled in under
+        every key the request did not send (OpenRouter's ``limit_usd`` /
+        ``limit_reset``). Create only: an update replaces the config as sent."""
+        config = data.config.model_dump()
+        provisioner = adapter.key_provisioner
+        if kind != AIProviderKind.MINTED or provisioner is None:
+            return config
+        sent = data.config.model_fields_set
+        for key, value in provisioner.default_config().items():
+            if key not in sent:
+                config[key] = value
+        return config
 
     def update(
         self,
@@ -792,6 +920,54 @@ class AIProvidersService:
             effective_sdk_defaults,
             previously_claimed=previously_claimed,
         )
+
+        adapter = self.adapter_for(provider)
+        if (
+            adapter is not None
+            and adapter.fixed_base_url
+            and (data.base_url or "").strip()
+            and data.base_url.strip().rstrip("/")
+            != adapter.fixed_base_url.rstrip("/")
+        ):
+            # The same rule as ``create`` (plan deviation 8): a fixed-URL type
+            # takes no base URL from the client, or a PATCH would re-point
+            # every child key at an arbitrary host.
+            raise HTTPException(
+                status_code=400,
+                detail=(
+                    f"{adapter.label}'s base URL is fixed at "
+                    f"{adapter.fixed_base_url} and cannot be changed."
+                ),
+            )
+        if adapter is not None and adapter.fixed_base_url and data.base_url is not None:
+            # The fixed URL itself (or a blank) is a no-op, never a write: the
+            # provider row stores none and the credential keeps the fixed one.
+            data = data.model_copy(update={"base_url": None})
+        if data.chat_only is not None:
+            if adapter is None:
+                raise HTTPException(
+                    status_code=400,
+                    detail=(
+                        "No adapter serves provider type "
+                        f"'{provider.provider_type}'."
+                    ),
+                )
+            # Applies to keys minted from now on; existing keys keep what
+            # they are (D4).
+            provider.chat_only = self.resolve_chat_only(
+                provider.kind, adapter, data.chat_only
+            )
+        previous_config = dict(provider.config or {})
+        if (
+            data.config is not None
+            and provider.kind == AIProviderKind.MINTED.value
+            and adapter is not None
+            and adapter.key_provisioner is not None
+        ):
+            try:
+                adapter.key_provisioner.validate_config(data.config.model_dump())
+            except ValueError as exc:
+                raise HTTPException(status_code=400, detail=str(exc)) from exc
 
         if data.name is not None:
             provider.name = data.name
@@ -866,6 +1042,15 @@ class AIProvidersService:
         session.commit()
         session.refresh(provider)
 
+        if self._key_policy_changed(provider, previous_config):
+            # After the commit: the re-apply task reads the new config from a
+            # fresh session.
+            from app.services.credentials.key_provisioning_service import (
+                key_provisioning_service,
+            )
+
+            key_provisioning_service.schedule_policy_reapply(provider.id)
+
         if parent is None:
             return provider, None
 
@@ -895,6 +1080,19 @@ class AIProvidersService:
             session, actor, parent, cleared_overrides=cleared_overrides
         )
         return provider, result
+
+    @staticmethod
+    def _key_policy_changed(provider: AIProvider, previous: dict) -> bool:
+        """Did an edit change the per-key limit an OpenRouter key carries?"""
+        if provider.provider_type != AIProviderType.OPENROUTER.value:
+            return False
+        if provider.kind != AIProviderKind.MINTED.value:
+            return False
+        current = provider.config or {}
+        return any(
+            current.get(key) != previous.get(key)
+            for key in ("limit_usd", "limit_reset")
+        )
 
     def _reapply_to_members(
         self,
@@ -976,7 +1174,7 @@ class AIProvidersService:
     def _encrypt_secret(
         self,
         kind: AIProviderKind,
-        provider_type: AICredentialType,
+        provider_type: AICredentialType | str,
         secret: str,
         base_url: str | None,
         model: str | None,
@@ -1119,6 +1317,95 @@ class AIProvidersService:
         parent = self._owned_credential_or_404(session, provider)
         return managed_ai_credentials_service.apply_to_existing(
             session, actor, parent.id, dry_run=dry_run
+        )
+
+    def grant(
+        self,
+        session: Session,
+        provider_id: uuid.UUID,
+        user_ids: list[uuid.UUID],
+        actor: User,
+    ) -> AIProviderGrantResult:
+        """Add these people to the Provider. **Add-only.**
+
+        Existing members — in any status, ``failed`` included — are reported
+        in ``already_members`` and left alone: a grant is not a retry, and
+        re-adding a member must not reset a durable failure. Everyone else goes
+        through ``add_members`` with ``claim_held_slots=True`` (a deliberate
+        admin act, like reconcile). On a minted Provider the new rows come back
+        ``pending`` and the caller starts their mints after this returns; on a
+        fixed-key one they are ``not_applicable`` with a child already written.
+        """
+        provider = self._get_or_404(session, provider_id)
+        parent = self._owned_credential_or_404(session, provider)
+        wanted = list(dict.fromkeys(user_ids))
+
+        existing = {
+            row.user_id: row
+            for row in session.exec(
+                select(ManagedAICredentialMembership).where(
+                    ManagedAICredentialMembership.managed_credential_id
+                    == parent.id,
+                    col(ManagedAICredentialMembership.user_id).in_(wanted),
+                )
+            ).all()
+        }
+        already_members = [
+            AIProviderGrantMember(
+                user_id=row.user_id,
+                membership_id=row.id,
+                provisioning_status=MembershipProvisioningStatus(row.status),
+            )
+            for user_id in wanted
+            if (row := existing.get(user_id)) is not None
+        ]
+        to_add = [user_id for user_id in wanted if user_id not in existing]
+
+        added: list[AIProviderGrantMember] = []
+        skipped = []
+        if to_add:
+            parent_id = parent.id
+            addition = managed_ai_credentials_service.add_members(
+                session,
+                parent=parent,
+                user_ids=to_add,
+                actor=actor,
+                claim_held_slots=True,
+            )
+            skipped = list(addition.skipped)
+            added_user_ids = [member.user_id for member in addition.added]
+            if added_user_ids:
+                rows = {
+                    row.user_id: row
+                    for row in session.exec(
+                        select(ManagedAICredentialMembership).where(
+                            ManagedAICredentialMembership.managed_credential_id
+                            == parent_id,
+                            col(ManagedAICredentialMembership.user_id).in_(
+                                added_user_ids
+                            ),
+                        )
+                    ).all()
+                }
+                added = [
+                    AIProviderGrantMember(
+                        user_id=user_id,
+                        membership_id=rows[user_id].id,
+                        provisioning_status=MembershipProvisioningStatus(
+                            rows[user_id].status
+                        ),
+                    )
+                    for user_id in added_user_ids
+                    if user_id in rows
+                ]
+
+        return AIProviderGrantResult(
+            provider_id=provider_id,
+            membership_ids=[m.membership_id for m in added]
+            + [m.membership_id for m in already_members],
+            added=added,
+            already_members=already_members,
+            skipped=skipped,
         )
 
     # ------------------------------------------------------------------ #
@@ -1387,6 +1674,23 @@ class AIProvidersService:
     ) -> AIProviderPublic:
         return self.to_public(session, self._get_or_404(session, provider_id))
 
+    @staticmethod
+    def _credential_type(
+        record: AIProvider, parent: ManagedAICredential | None
+    ) -> AICredentialType:
+        """The owned credential's type, else the adapter's credential type.
+
+        Falls back to the Provider type's value for a row no adapter serves
+        (every such value but ``openrouter`` is also a credential type)."""
+        if parent is not None:
+            return AICredentialType(
+                getattr(parent.type, "value", parent.type)
+            )
+        adapter = registry.find_provider_adapter(record.provider_type)
+        if adapter is not None:
+            return adapter.type
+        return AICredentialType(record.provider_type)
+
     def to_public(
         self, session: Session, record: AIProvider
     ) -> AIProviderPublic:
@@ -1418,6 +1722,8 @@ class AIProvidersService:
             name=record.name,
             kind=record.kind,
             type=record.provider_type,
+            credential_type=self._credential_type(record, parent),
+            chat_only=bool(record.chat_only),
             config=ProviderAdminCredentialConfig(**(record.config or {})),
             has_secret=bool(record.encrypted_secret),
             base_url=record.base_url,

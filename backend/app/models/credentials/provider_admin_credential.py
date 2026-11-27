@@ -61,16 +61,25 @@ minted.
 
 WHAT A MINTED KEY ACTUALLY CARRIES
 -----------------------------------
-A minted key carries write access to the project's API resources. Its blast
-radius is bounded by the project's monthly spend limit, which Cinna verifies is
-in place before minting into a project, and by revocation. No narrower claim is
-available to us: the provider documents default service-account permissions as
-read and write of the project's API resources, and we do not request key scopes
-in this phase.
+**Chat-only by default, for every type that can scope a key.** ``chat_only``
+on the Provider (the *create* default is ``True`` where the adapter can scope —
+the service's default, never the column's) means each key minted from then on
+reaches model listing and inference only: OpenAI mints a scoped service-account
+key, OpenRouter keys are inference-only by nature. The membership's
+``external_key_ref.access`` records what each key actually is, and that — not
+the Provider flag — is what the keys list shows, because flipping the flag never
+touches keys that already exist (D4).
+
+A key minted with ``chat_only=false``, and every key minted before scoping
+existed, carries **full access**: write access to the project's API resources,
+bounded by the project's monthly spend limit (verified before minting) and by
+revocation. OpenRouter keys are additionally bounded by a per-key limit
+(``config.limit_usd``).
 """
 import uuid
 from datetime import datetime, timezone
 from enum import Enum
+from typing import Literal
 
 import sqlalchemy as sa
 from pydantic import ConfigDict
@@ -78,6 +87,25 @@ from sqlmodel import Column, Field, Index, SQLModel, Text
 from sqlalchemy.dialects.postgresql import JSON as PG_JSON
 
 from app.models.credentials.ai_credential import AICredentialType
+
+
+class AIProviderType(str, Enum):
+    """The **Provider** type vocabulary — what an ``ai_provider`` row connects.
+
+    Every :class:`AICredentialType` value, plus ``openrouter``. Separate from the
+    credential type on purpose (decision P-2): an OpenRouter Provider writes
+    ``openai_compatible`` children, so its *credential* type is not new, but
+    the thing an admin connects is. The adapter registry's
+    ``find_provider_adapter`` resolves these; ``find_adapter`` resolves the
+    credential type.
+    """
+
+    ANTHROPIC = "anthropic"
+    MINIMAX = "minimax"
+    OPENAI_COMPATIBLE = "openai_compatible"
+    OPENAI = "openai"
+    GOOGLE = "google"
+    OPENROUTER = "openrouter"
 
 
 class AIProviderKind(str, Enum):
@@ -112,8 +140,10 @@ def _no_auto_provision_roles() -> list[str]:
 class ProviderAdminCredentialConfig(SQLModel):
     """Non-secret configuration for one provider organisation.
 
-    **The spend limit is not configured here, and deliberately cannot be.** It
-    is set on the provider's own console and is read back — never written — by
+    **OpenAI's project spend limit is not configured here, and deliberately
+    cannot be.** (OpenRouter's ``limit_usd`` below is a different thing: a
+    limit on each key, which only we set.) The project limit is
+    set on the provider's own console and is read back — never written — by
     :meth:`verify_spend_limit`; the project is still verified to carry a hard
     limit before the first key is minted. Cinna held an editable
     ``spend_limit_cents`` and an "Apply spend limit" action until it was removed:
@@ -126,6 +156,12 @@ class ProviderAdminCredentialConfig(SQLModel):
 
     organization_id: str | None = Field(default=None, max_length=255)
     project_id: str | None = Field(default=None, max_length=255)
+    #: OpenRouter only: the spend limit set on **every key** this Provider
+    #: mints, and the period it resets over. Unlike OpenAI's project cap this
+    #: one *is* ours to set — it lives on each key, not on a console-owned
+    #: project — and an edit re-applies it to the keys members already hold.
+    limit_usd: float | None = Field(default=None, gt=0)
+    limit_reset: Literal["daily", "weekly", "monthly"] | None = None
 
 
 class AIProvider(SQLModel, table=True):
@@ -187,9 +223,24 @@ class AIProvider(SQLModel, table=True):
     #: backfills history without softening the rule above.
     kind: str = Field(sa_column=Column(sa.String(16), nullable=False))
 
-    #: The vendor. Named ``provider_type`` in the database since this table was
-    #: ``provider_admin_credential``; the DTO exposes it as ``type``.
-    provider_type: AICredentialType = Field(..., sa_type=sa.String(50))
+    #: The vendor — an :class:`AIProviderType` value, held as a plain string
+    #: and validated by the service. Named ``provider_type`` in the database
+    #: since this table was ``provider_admin_credential``; the DTO exposes it
+    #: as ``type``. Not the credential type: an ``openrouter`` Provider owns an
+    #: ``openai_compatible`` credential.
+    provider_type: str = Field(..., sa_type=sa.String(50))
+
+    #: Keys minted **from now on** are chat-only (D4). Flipping it never touches
+    #: existing keys; each key's own ``external_key_ref.access`` says what it
+    #: is. The column default is ``false`` (every row that predates the column
+    #: minted full-access keys); the *create* default of ``true`` for a type
+    #: that can scope is the service's, never the schema's.
+    chat_only: bool = Field(
+        default=False,
+        sa_column=Column(
+            sa.Boolean(), nullable=False, server_default=sa.false()
+        ),
+    )
 
     #: Fernet-encrypted secret. **Its meaning depends on ``kind``** — a model
     #: API key for ``fixed_key``, an organisation administration secret for
@@ -370,7 +421,13 @@ class AIProviderPublic(SQLModel):
     #: :class:`AIProviderKind`.
     kind: str
     #: The vendor. Named ``type`` on the wire, ``provider_type`` in the column.
-    type: AICredentialType
+    type: AIProviderType
+    #: The type of the credential this Provider owns, and of every member's
+    #: child — ``openai_compatible`` for an ``openrouter`` Provider.
+    credential_type: AICredentialType
+    #: Keys minted from now on are chat-only. Existing keys say what they are
+    #: on their own row (``AdminAIKeyRow.access``).
+    chat_only: bool = False
     config: ProviderAdminCredentialConfig
     has_secret: bool = True
     base_url: str | None = None
@@ -434,8 +491,12 @@ class AIProviderCreate(SQLModel):
 
     name: str = Field(min_length=1, max_length=255)
     kind: AIProviderKind
-    type: AICredentialType
+    type: AIProviderType
     secret: str = Field(min_length=1)
+    #: ``None`` = the type's default: ``true`` where the adapter can scope a
+    #: key, forced ``true`` where it can do nothing else (OpenRouter), ignored
+    #: for ``fixed_key``. An explicit value the type cannot honour is a 400.
+    chat_only: bool | None = None
     config: AIProviderConfigInput = Field(
         default_factory=AIProviderConfigInput
     )
@@ -487,6 +548,8 @@ class AIProviderUpdate(SQLModel):
 
     name: str | None = Field(default=None, min_length=1, max_length=255)
     config: AIProviderConfigInput | None = None
+    #: Applies to keys minted from now on; existing keys are untouched (D4).
+    chat_only: bool | None = None
     base_url: str | None = Field(default=None, max_length=500)
     model: str | None = Field(default=None, max_length=255)
 

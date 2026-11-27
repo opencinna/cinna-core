@@ -1,23 +1,27 @@
-"""OpenAI provider adapter, including the one key provisioner that exists.
+"""OpenAI provider adapter and its key provisioner.
 
 WHAT A MINTED KEY CARRIES
 -------------------------
-A minted key carries write access to the project's API resources. Its blast
-radius is bounded by the project's monthly spend limit, which Cinna reads back
-and requires before minting into a project, and by revocation.
+**Chat-only by default.** A Provider with ``chat_only`` (the create default for
+this type) mints each member a key restricted to :data:`CHAT_ONLY_SCOPES` —
+model listing plus the inference endpoints — by creating the service account,
+creating a *scoped* key on it, and deleting the full-access key the create
+returned. The ref records ``access: "chat_only"`` and the granted scopes.
 
-That is the whole of the claim, and it is deliberately not softened into
-something more comforting. The provider documents default service-account
-permissions as read and write of the project's API resources; nothing documents a
-narrower guarantee we could inherit. We do not request key ``scopes`` in this
-phase either — the vocabulary is an open string array with no enum, and no
-artifact we hold contains it, so a guessed list would hard-fail the create call
-the day the provider changed it. ``scopes_requested`` and ``scopes_granted`` are
-recorded on every external ref regardless, so a later hardening pass changes two
-values rather than rewriting the record.
+``scopes_granted`` is the requested list once the scoped-key create answered
+200: the vendor echoes no scopes on create or read, and rejects any unknown
+scope with a 400, so the 200 is the only grant evidence there is. Containers
+stay reachable from a chat-only key — the vendor gates them by
+``api.responses.read``, which Responses itself needs.
 
-The single enforcement lever is therefore the project spend limit. It is not
-defence in depth, and it is checked *before* a key exists.
+**Full access** is what a Provider with ``chat_only=false`` mints, what a
+rotate with ``chat_only=false`` mints, and what every key minted before scoping
+existed carries: write access to the project's API resources, recorded as
+``access: "full"`` (legacy refs carry no ``access`` and are read by
+:func:`~app.services.ai_providers.base.key_access`).
+
+Either way the project's monthly spend limit bounds the blast radius, and it is
+checked *before* a key exists.
 
 **Cinna never sets that limit — it only reads it.** The administrator configures
 it on the provider's console, which is the only place it can be authoritative:
@@ -43,6 +47,7 @@ from app.models.credentials.ai_credential import AICredentialType
 from app.services.ai_providers import _http
 from app.services.ai_providers.base import (
     BaseProviderAdapter,
+    MintCheckpoint,
     MintedKey,
     ProbeResult,
     ProviderAdminError,
@@ -54,6 +59,33 @@ logger = logging.getLogger(__name__)
 
 _MODELS_URL = "https://api.openai.com/v1/models"
 _ADMIN_BASE = "https://api.openai.com/v1/organization"
+
+#: The scopes a chat-only key is created with.
+#:
+#: Source: ``GET /v1/organization/projects/{id}/roles`` — the permissions of the
+#: project *member* role that cover model listing and inference. Probed live
+#: (feature facts 5): ``GET /v1/models`` answers 200 and the admin/file
+#: endpoints 403 with such a key. The POST inference lanes are unverified until
+#: the orchestrator's billable lane B1 runs. Containers are not deniable while
+#: Responses is allowed (both gate on ``api.responses.read``).
+#:
+#: A vendor that renames one of these answers the scoped-key create with a 400,
+#: which is mapped to ``scopes_rejected`` by status, never by message text.
+CHAT_ONLY_SCOPES: tuple[str, ...] = (
+    "api.model.read",
+    "api.model.audio.request",
+    "api.model.chat_completions.request",
+    "api.model.embeddings.request",
+    "api.model.images.request",
+    "api.model.realtime.request",
+    "api.responses.read",
+    "api.responses.write",
+)
+
+_PROJECT_ID_REQUIRED = (
+    "A per-user-keys provider needs the project id it mints into; the "
+    "project's spend limit is what bounds every key it creates."
+)
 
 
 def _list_models_blocking(api_key: str) -> list[str]:
@@ -80,10 +112,13 @@ class OpenAIKeyProvisioner:
     # The provider has two create endpoints and they return the secret in two
     # different places: creating a service account nests it at
     # ``api_key.value``, while creating a key on an *existing* service account
-    # returns a flat top-level ``value``. Only the first is used here. If the
-    # second is ever added (for rotation), it needs its own parser — one that
-    # "handles both" reads whichever field it finds and cannot tell a shape
-    # change from a missing secret.
+    # returns a flat top-level ``value``. Both are used (the second for a
+    # chat-only key), and each has its own parser — one that "handles both"
+    # reads whichever field it finds and cannot tell a shape change from a
+    # missing secret.
+
+    supports_scoped_keys = True
+    scoped_keys_forced = False
 
     def _headers(self, secret: str) -> dict[str, str]:
         return {
@@ -122,6 +157,21 @@ class OpenAIKeyProvisioner:
         if not project_id:
             raise ProviderAdminError("no_project_configured")
         return str(project_id)
+
+    def default_config(self) -> dict:
+        """No defaults: the project id is the admin's to name."""
+        return {}
+
+    def validate_config(self, config: dict) -> None:
+        """A minting OpenAI Provider names the project it mints into."""
+        if not str((config or {}).get("project_id") or "").strip():
+            raise ValueError(_PROJECT_ID_REQUIRED)
+
+    async def apply_key_policy(
+        self, secret: str, external_ref: dict, config: dict
+    ) -> None:
+        """Nothing per key: the cap is the project's, set on the console."""
+        return None
 
     def config_schema(self) -> dict:
         """What an administrator must supply to connect an organisation."""
@@ -188,13 +238,23 @@ class OpenAIKeyProvisioner:
         )
 
     async def mint(
-        self, secret: str, *, label: str, scope: ProvisionScope
+        self,
+        secret: str,
+        *,
+        label: str,
+        scope: ProvisionScope,
+        checkpoint: MintCheckpoint | None = None,
     ) -> MintedKey:
         """Create one service account and return its key.
 
         **Refuses to mint into an uncapped project**, checked here rather than at
         the call site so there is one implementation of the precondition and no
         second opinion about what "capped" means.
+
+        ``scope.chat_only`` selects the scoped sequence
+        (:meth:`_narrow_to_chat_only`). **A full-access key is never returned
+        when a chat-only one was asked for**: every failure on that path deletes
+        the service account (and with it every key on it) and raises.
         """
         config = scope.config or {}
         project_id = self._project_id(config)
@@ -209,7 +269,8 @@ class OpenAIKeyProvisioner:
             secret=secret,
             # ``create_service_account_only`` is deliberately NOT sent: with it,
             # the response's ``api_key`` is null and there is no secret to
-            # return. No ``scopes`` either — see the module docstring.
+            # return. The create endpoint takes no ``scopes``; a chat-only key
+            # is a second create on the service account, below.
             json_body={"name": label},
         )
         if not isinstance(payload, dict):
@@ -217,6 +278,24 @@ class OpenAIKeyProvisioner:
 
         service_account_id = payload.get("id")
         api_key = payload.get("api_key")
+
+        if scope.chat_only:
+            return await self._narrow_to_chat_only(
+                secret,
+                project_id=project_id,
+                label=label,
+                service_account_id=(
+                    str(service_account_id) if service_account_id else None
+                ),
+                full_key_id=(
+                    str(api_key.get("id") or "") or None
+                    if isinstance(api_key, dict)
+                    else None
+                ),
+                full_key_returned=isinstance(api_key, dict),
+                checkpoint=checkpoint,
+            )
+
         # ``api_key`` is nullable in the provider's own schema. A null here is a
         # hard failure, never an empty key: an empty key stored on a child row is
         # indistinguishable from a real one until the moment somebody uses it.
@@ -252,12 +331,178 @@ class OpenAIKeyProvisioner:
                     str(service_account_id) if service_account_id else None
                 ),
                 "api_key_id": str(api_key.get("id") or "") or None,
-                # The shape stays true whether or not a later pass starts
-                # scoping, so no child ever claims a narrowness it does not have.
+                # A full-access key: no scope list was sent.
                 "scopes_requested": [],
                 "scopes_granted": None,
+                "access": "full",
             },
         )
+
+    async def _narrow_to_chat_only(
+        self,
+        secret: str,
+        *,
+        project_id: str,
+        label: str,
+        service_account_id: str | None,
+        full_key_id: str | None,
+        full_key_returned: bool,
+        checkpoint: MintCheckpoint | None,
+    ) -> MintedKey:
+        """The scoped sequence (decision P-1, D6), after the account exists.
+
+        1. Name the service account in a committed ref (``checkpoint``) before
+           any further vendor call, so a crash from here on leaves a row the
+           next attempt's stale-revoke can clean up.
+        2. Create a key with :data:`CHAT_ONLY_SCOPES` on that account.
+        3. Delete the full-access key the account create returned.
+
+        Any failure deletes the service account and raises; if that delete
+        fails too the error is ``scoped_mint_cleanup_failed`` and the
+        checkpointed ref is what names the account for the next attempt.
+
+        ``full_key_returned`` is whether the create answered with an
+        ``api_key`` object at all. Null means no full-access key exists, so
+        there is nothing to delete and the scoped key is the only one. An
+        object without an ``id`` is a live full-access key we cannot delete by
+        handle: the whole service account goes, and the mint fails
+        ``no_key_handle`` (D6 — a full-access key never outlives a chat-only
+        mint).
+        """
+        if not service_account_id:
+            # No handle for the account, so nothing to scope and nothing to
+            # delete it by. Destroy the full key by its own id if we have one.
+            if full_key_id:
+                try:
+                    await self._call(
+                        "DELETE",
+                        f"/projects/{project_id}/api_keys/{full_key_id}",
+                        secret=secret,
+                        absent_on_404=True,
+                    )
+                except ProviderAdminError:
+                    logger.error(
+                        "OpenAI create-service-account returned no id for "
+                        "project %s and its full-access key %s could not be "
+                        "deleted; destroy it by hand.",
+                        project_id, full_key_id,
+                    )
+            raise ProviderAdminError("no_service_account_id")
+
+        scopes = list(CHAT_ONLY_SCOPES)
+        if checkpoint is not None:
+            kept = await checkpoint(
+                {
+                    "project_id": project_id,
+                    "service_account_id": service_account_id,
+                    "api_key_id": full_key_id,
+                    "scopes_requested": scopes,
+                    "scopes_granted": None,
+                    "access": "full",
+                    "stage": "service_account_created",
+                }
+            )
+            if not kept:
+                await self._delete_service_account(
+                    secret, project_id, service_account_id
+                )
+                raise ProviderAdminError("claim_lost")
+
+        if full_key_returned and not full_key_id:
+            await self._delete_service_account(
+                secret, project_id, service_account_id
+            )
+            raise ProviderAdminError("no_key_handle")
+
+        try:
+            payload = await self._call(
+                "POST",
+                f"/projects/{project_id}/service_accounts/"
+                f"{service_account_id}/api_keys",
+                secret=secret,
+                json_body={"name": label, "scopes": scopes},
+            )
+        except ProviderAdminError as exc:
+            await self._delete_service_account(
+                secret, project_id, service_account_id
+            )
+            raise ProviderAdminError(
+                "scopes_rejected"
+                if exc.http_status == 400
+                else "scoped_key_failed",
+                http_status=exc.http_status,
+            ) from exc
+
+        scoped_value, scoped_id = self._parse_scoped_key(payload)
+        if not scoped_value:
+            await self._delete_service_account(
+                secret, project_id, service_account_id
+            )
+            raise ProviderAdminError("no_secret_returned")
+
+        if full_key_id:
+            try:
+                deleted = await self._call(
+                    "DELETE",
+                    f"/projects/{project_id}/api_keys/{full_key_id}",
+                    secret=secret,
+                )
+            except ProviderAdminError:
+                deleted = None
+            if not (isinstance(deleted, dict) and deleted.get("deleted") is True):
+                await self._delete_service_account(
+                    secret, project_id, service_account_id
+                )
+                raise ProviderAdminError("full_key_delete_failed")
+
+        return MintedKey(
+            api_key=scoped_value,
+            external_ref={
+                "project_id": project_id,
+                "service_account_id": service_account_id,
+                "api_key_id": scoped_id,
+                "scopes_requested": scopes,
+                "scopes_granted": scopes,
+                "access": "chat_only",
+            },
+        )
+
+    @staticmethod
+    def _parse_scoped_key(payload: object) -> tuple[str | None, str | None]:
+        """The key-on-an-existing-service-account response: **flat** ``value``.
+
+        Its own parser, deliberately — see the class comment. A nested
+        ``api_key.value`` here is a shape change and reads as no secret.
+        """
+        if not isinstance(payload, dict):
+            return None, None
+        value = payload.get("value")
+        key_id = payload.get("id")
+        return (
+            str(value) if value else None,
+            str(key_id) if key_id else None,
+        )
+
+    async def _delete_service_account(
+        self, secret: str, project_id: str, service_account_id: str
+    ) -> None:
+        """Undo a scoped mint that cannot finish. Raises
+        ``scoped_mint_cleanup_failed`` when the vendor refuses the delete."""
+        try:
+            await self._call(
+                "DELETE",
+                f"/projects/{project_id}/service_accounts/{service_account_id}",
+                secret=secret,
+                absent_on_404=True,
+            )
+        except ProviderAdminError as exc:
+            logger.error(
+                "Could not delete OpenAI service account %s in project %s "
+                "after a failed chat-only mint (%s); the next attempt revokes "
+                "it from the recorded ref.",
+                service_account_id, project_id, exc.code,
+            )
+            raise ProviderAdminError("scoped_mint_cleanup_failed") from exc
 
     async def revoke(self, secret: str, external_ref: dict) -> None:
         """Destroy the service account, and with it the key.
@@ -286,7 +531,8 @@ class OpenAIAdapter(BaseProviderAdapter):
     sdk_engine = "opencode/openai"
     bag_key_api_key = "openai_api_key"
 
-    # OpenAI is the one provider whose administration API can create a key.
+    # One of the two providers whose administration API can create a key (the
+    # other is OpenRouter).
     key_provisioner = OpenAIKeyProvisioner()
 
     async def list_models(

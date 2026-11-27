@@ -26,6 +26,17 @@ from dataclasses import dataclass, field
 
 from app.services.ai_providers.base import ProviderAdminError
 from app.services.ai_providers.openai import OpenAIKeyProvisioner
+from app.services.ai_providers.openrouter import OpenRouterKeyProvisioner
+
+
+def _http_error(status: int) -> ProviderAdminError:
+    """What ``_http.admin_request`` raises for a vendor status we do not map.
+
+    The code is the generic one and the status rides along, exactly as the
+    real mapper builds it — the chat-only path branches on ``http_status``
+    (a 400 on the scoped-key create is a scope rejection), never on text.
+    """
+    return ProviderAdminError("provider_error", f"HTTP {status}", http_status=status)
 
 
 @dataclass
@@ -44,8 +55,16 @@ class ProvisionerRecorder:
     calls: list[AdminCall] = field(default_factory=list)
     #: Service accounts the stub says it created, in order.
     minted: list[str] = field(default_factory=list)
-    #: Service account ids the stub was asked to destroy, in order.
+    #: Service account ids the stub was asked to destroy, in order (OpenAI),
+    #: or key hashes (OpenRouter).
     revoked: list[str] = field(default_factory=list)
+    #: Scoped-key creates that succeeded: ``(service_account_id, scopes)``.
+    scoped_keys: list[tuple[str, list[str]]] = field(default_factory=list)
+    #: Project API key ids the stub was asked to delete (the full-access key a
+    #: chat-only mint discards), in order.
+    deleted_api_keys: list[str] = field(default_factory=list)
+    #: OpenRouter key hashes whose limit was re-applied, with the body sent.
+    patched: list[tuple[str, dict]] = field(default_factory=list)
 
     @property
     def mint_count(self) -> int:
@@ -97,6 +116,10 @@ class StubOpenAIProvisioner(OpenAIKeyProvisioner):
         omit_secret: bool = False,
         project_missing: bool = False,
         on_mint=None,
+        scoped_key_status: int | None = None,
+        full_key_delete_status: int | None = None,
+        account_delete_failures: int = 0,
+        omit_full_key_id: bool = False,
     ) -> None:
         self.recorder = recorder
         self.enforcement_status = enforcement_status
@@ -114,6 +137,19 @@ class StubOpenAIProvisioner(OpenAIKeyProvisioner):
         #: network call. What the callback does is the test's business and is
         #: expected to be a real API request.
         self.on_mint = on_mint
+        #: The vendor's HTTP status for the scoped-key create
+        #: (``POST …/service_accounts/{sa}/api_keys``), or ``None`` for success.
+        self.scoped_key_status = scoped_key_status
+        #: The vendor's HTTP status for deleting the full-access key
+        #: (``DELETE /projects/{p}/api_keys/{id}``), or ``None`` for success.
+        self.full_key_delete_status = full_key_delete_status
+        #: How many service-account deletes fail (HTTP 500) before they start
+        #: succeeding — a cleanup that fails once and a later stale-revoke
+        #: that goes through.
+        self.account_delete_failures = account_delete_failures
+        #: The create answers with a full-access key whose ``id`` is missing:
+        #: a live key the chat-only path cannot delete by handle.
+        self.omit_full_key_id = omit_full_key_id
 
     async def _call(
         self,
@@ -173,15 +209,51 @@ class StubOpenAIProvisioner(OpenAIKeyProvisioner):
                     None
                     if self.omit_secret
                     else {
-                        "id": f"key_{index}",
                         "value": f"sk-proj-minted-{index}",
+                        **(
+                            {}
+                            if self.omit_full_key_id
+                            else {"id": f"key_{index}"}
+                        ),
                     }
                 ),
+            }
+
+        if method == "POST" and path.endswith("/api_keys"):
+            # A key on an existing service account. The vendor answers with a
+            # **flat** ``value`` (not ``api_key.value``) — the shape the
+            # chat-only parser is written against.
+            service_account_id = path.split("/service_accounts/", 1)[1].split("/")[0]
+            if self.scoped_key_status is not None:
+                raise _http_error(self.scoped_key_status)
+            index = service_account_id.rsplit("_", 1)[-1]
+            self.recorder.scoped_keys.append(
+                (service_account_id, list((json_body or {}).get("scopes") or []))
+            )
+            return {
+                "id": f"key_scoped_{index}",
+                "object": "organization.project.service_account.api_key",
+                "name": (json_body or {}).get("name"),
+                "value": f"sk-proj-minted-{index}-chat",
+            }
+
+        if method == "DELETE" and "/api_keys/" in path:
+            if self.full_key_delete_status is not None:
+                raise _http_error(self.full_key_delete_status)
+            key_id = path.rsplit("/", 1)[-1]
+            self.recorder.deleted_api_keys.append(key_id)
+            return {
+                "id": key_id,
+                "object": "organization.project.api_key.deleted",
+                "deleted": True,
             }
 
         if method == "DELETE" and "/service_accounts/" in path:
             if self.revoke_error:
                 raise ProviderAdminError(self.revoke_error)
+            if self.account_delete_failures > 0:
+                self.account_delete_failures -= 1
+                raise _http_error(500)
             self.recorder.revoked.append(path.rsplit("/", 1)[-1])
             return None
 
@@ -191,3 +263,85 @@ class StubOpenAIProvisioner(OpenAIKeyProvisioner):
             return {"id": path.rsplit("/", 1)[-1], "object": "organization.project"}
 
         raise AssertionError(f"unexpected administration call: {method} {path}")
+
+
+class StubOpenRouterProvisioner(OpenRouterKeyProvisioner):
+    """The real OpenRouter provisioner with a canned management API behind it.
+
+    Same rule as :class:`StubOpenAIProvisioner`: only ``_call`` is replaced, so
+    the limit validation, the hash requirement and the ref shape run for real.
+    Keys are ``sk-or-v1-minted-N`` with hash ``hash_N``.
+    """
+
+    def __init__(
+        self,
+        recorder: ProvisionerRecorder,
+        *,
+        mint_status: int | None = None,
+        revoke_status: int | None = None,
+        patch_status: int | None = None,
+        omit_hash: bool = False,
+        on_patch=None,
+    ) -> None:
+        self.recorder = recorder
+        self.mint_status = mint_status
+        #: 404 reproduces an already-deleted key: ``absent_on_404`` turns it
+        #: into ``None`` exactly as ``_http.admin_request`` does.
+        self.revoke_status = revoke_status
+        self.patch_status = patch_status
+        self.omit_hash = omit_hash
+        #: Called once, inside the first ``PATCH /keys/{hash}`` and before it
+        #: answers — the window in which a policy re-apply awaits the vendor
+        #: and a concurrent rotate can re-mint the row under it.
+        self.on_patch = on_patch
+
+    async def _call(
+        self,
+        method: str,
+        path: str,
+        *,
+        secret: str,
+        json_body: dict | None = None,
+        absent_on_404: bool = False,
+    ):
+        self.recorder.calls.append(AdminCall(method, path, json_body))
+
+        if path == "/keys" and method == "GET":
+            return {"data": []}
+
+        if path == "/keys" and method == "POST":
+            if self.mint_status is not None:
+                raise _http_error(self.mint_status)
+            index = len(self.recorder.minted) + 1
+            key_hash = f"hash_{index}"
+            self.recorder.minted.append(key_hash)
+            return {
+                "key": f"sk-or-v1-minted-{index}",
+                "data": (
+                    {"name": (json_body or {}).get("name")}
+                    if self.omit_hash
+                    else {"hash": key_hash, "name": (json_body or {}).get("name")}
+                ),
+            }
+
+        if path.startswith("/keys/") and method == "DELETE":
+            if self.revoke_status is not None:
+                if self.revoke_status == 404 and absent_on_404:
+                    self.recorder.revoked.append(path.rsplit("/", 1)[-1])
+                    return None
+                raise _http_error(self.revoke_status)
+            self.recorder.revoked.append(path.rsplit("/", 1)[-1])
+            return {"deleted": True}
+
+        if path.startswith("/keys/") and method == "PATCH":
+            if self.on_patch is not None:
+                hook, self.on_patch = self.on_patch, None
+                hook()
+            if self.patch_status is not None:
+                raise _http_error(self.patch_status)
+            self.recorder.patched.append(
+                (path.rsplit("/", 1)[-1], dict(json_body or {}))
+            )
+            return {"data": {"hash": path.rsplit("/", 1)[-1]}}
+
+        raise AssertionError(f"unexpected OpenRouter call: {method} {path}")

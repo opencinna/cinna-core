@@ -27,10 +27,12 @@ from app.services.credentials.key_provisioning_service import (
 
 __all__ = [
     "ConvergeReport",
+    "claim_membership_twice",
     "converge_keys",
     "make_membership_due",
     "mark_membership_minting",
     "membership_id_for",
+    "overwrite_external_key_ref",
 ]
 
 
@@ -73,7 +75,7 @@ def make_membership_due(db: Session, user_id) -> None:
     db.commit()
 
 
-def mark_membership_minting(db: Session, user_id) -> None:
+def mark_membership_minting(db: Session, user_id, *, stale: bool = False) -> None:
     """Put one membership into the ``minting`` state, as a claimed row looks.
 
     Reproduces the exact window a converge pass occupies while it is inside a
@@ -81,7 +83,14 @@ def mark_membership_minting(db: Session, user_id) -> None:
     returned. Simulating it is the only way to test what a *concurrent* admin
     action does to that row — a real overlap would need two sessions racing a
     network call.
+
+    ``stale=True`` ages the claim past
+    ``KeyProvisioningService.MINTING_STALE_AFTER`` — an attempt that died
+    mid-mint, which converge may re-claim. Without it the row is a *live*
+    claim, and converge leaves it alone.
     """
+    from datetime import UTC, datetime, timedelta
+
     from sqlmodel import select
 
     from app.models.credentials.managed_ai_credential_membership import (
@@ -97,8 +106,44 @@ def mark_membership_minting(db: Session, user_id) -> None:
     assert membership is not None, f"no membership row for user {user_id}"
     membership.status = MembershipProvisioningStatus.MINTING.value
     membership.provision_attempts = 1
+    now = datetime.now(UTC)
+    membership.updated_at = (
+        now
+        - key_provisioning_service.MINTING_STALE_AFTER
+        - timedelta(minutes=1)
+        if stale
+        else now
+    )
     db.add(membership)
     db.commit()
+
+
+def claim_membership_twice(db: Session, user_id) -> tuple[bool, bool]:
+    """Take the same row's mint claim twice; return whether each one won.
+
+    The claim is a compare-and-set (plan decision P-3) and is what keeps an
+    admin verb's immediate mint and the converge pass from both minting one
+    row. Two real attempts racing would need two sessions and a network call
+    to land inside; the CAS itself is the unit that decides, so it is driven
+    directly here. The row is left ``minting``.
+    """
+    from sqlmodel import select
+
+    from app.models.credentials.managed_ai_credential import ManagedAICredential
+    from app.models.credentials.managed_ai_credential_membership import (
+        ManagedAICredentialMembership,
+    )
+
+    membership = db.exec(
+        select(ManagedAICredentialMembership).where(
+            ManagedAICredentialMembership.user_id == user_id
+        )
+    ).first()
+    assert membership is not None, f"no membership row for user {user_id}"
+    parent = db.get(ManagedAICredential, membership.managed_credential_id)
+    first = key_provisioning_service._claim(db, membership, parent)
+    second = key_provisioning_service._claim(db, membership, parent)
+    return first is not None, second is not None
 
 
 def membership_id_for(db: Session, user_id, parent_id=None) -> str:
@@ -133,3 +178,29 @@ def membership_id_for(db: Session, user_id, parent_id=None) -> str:
         f"user {user_id} is a member of {len(rows)} records; pass parent_id"
     )
     return str(rows[0].id)
+
+
+def overwrite_external_key_ref(db: Session, user_id, ref: dict | None) -> None:
+    """Replace one membership's stored provider ref, as an older row carries it.
+
+    Refs written before ``access`` existed (``{project_id, service_account_id,
+    api_key_id, scopes_requested: [], scopes_granted: null}``) cannot be
+    produced through the API any more — every mint now records ``access`` — so
+    the legacy read rule (``ai_providers.base.key_access``) is only reachable
+    by putting such a ref back. Nothing else on the row is touched.
+    """
+    from sqlmodel import select
+
+    from app.models.credentials.managed_ai_credential_membership import (
+        ManagedAICredentialMembership,
+    )
+
+    membership = db.exec(
+        select(ManagedAICredentialMembership).where(
+            ManagedAICredentialMembership.user_id == user_id
+        )
+    ).first()
+    assert membership is not None, f"no membership row for user {user_id}"
+    membership.external_key_ref = ref
+    db.add(membership)
+    db.commit()

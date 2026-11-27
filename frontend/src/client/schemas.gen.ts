@@ -960,6 +960,31 @@ export const AICredentialsPublicSchema = {
     description: 'List of AI credentials'
 } as const;
 
+export const AIKeyMintStartedSchema = {
+    properties: {
+        message: {
+            type: 'string',
+            title: 'Message'
+        },
+        membership_ids: {
+            items: {
+                type: 'string',
+                format: 'uuid'
+            },
+            type: 'array',
+            title: 'Membership Ids'
+        }
+    },
+    type: 'object',
+    required: ['message'],
+    title: 'AIKeyMintStarted',
+    description: `A mint was started in the background for these memberships.
+
+The request returns before any vendor call; progress arrives as the
+\`\`ai_key_provisioning_updated\`\` socket event (to the acting admin) and in
+the keys list (\`\`GET /admin/ai-credentials/keys/?membership_id=…\`\`).`
+} as const;
+
 export const AIKeyOnboardingStateSchema = {
     type: 'string',
     enum: ['has_key', 'preparing', 'needs_key'],
@@ -1011,6 +1036,31 @@ without making it the person's default leaves them at \`\`needs_key\`\` with
 that credential visible in their settings — which is a real state, so the
 admin surface reads this same field rather than announcing success on the
 strength of having created a row.`
+} as const;
+
+export const AIKeyRotateRequestSchema = {
+    properties: {
+        chat_only: {
+            anyOf: [
+                {
+                    type: 'boolean'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Chat Only'
+        }
+    },
+    additionalProperties: false,
+    type: 'object',
+    title: 'AIKeyRotateRequest',
+    description: `Optional body of \`\`POST /admin/ai-credentials/keys/{id}/rotate\`\`.
+
+\`\`chat_only\`\` = what the replacement key is: \`\`None\`\` follows the
+Provider's \`\`chat_only\`\`. Stored on the membership as
+\`\`chat_only_override\`\` and cleared once the new key is provisioned. 400
+when the Provider's type cannot honour it (cannot scope, or forced).`
 } as const;
 
 export const AIKnowledgeGitRepoCreateSchema = {
@@ -1329,6 +1379,30 @@ export const AIProviderConfigInputSchema = {
                 }
             ],
             title: 'Project Id'
+        },
+        limit_usd: {
+            anyOf: [
+                {
+                    type: 'number',
+                    exclusiveMinimum: 0
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Limit Usd'
+        },
+        limit_reset: {
+            anyOf: [
+                {
+                    type: 'string',
+                    enum: ['daily', 'weekly', 'monthly']
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Limit Reset'
         }
     },
     additionalProperties: false,
@@ -1367,12 +1441,23 @@ export const AIProviderCreateSchema = {
             '$ref': '#/components/schemas/AIProviderKind'
         },
         type: {
-            '$ref': '#/components/schemas/AICredentialType'
+            '$ref': '#/components/schemas/AIProviderType'
         },
         secret: {
             type: 'string',
             minLength: 1,
             title: 'Secret'
+        },
+        chat_only: {
+            anyOf: [
+                {
+                    type: 'boolean'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Chat Only'
         },
         config: {
             '$ref': '#/components/schemas/AIProviderConfigInput'
@@ -1517,6 +1602,95 @@ names the field instead. Pinned by
 test_a_stray_member_key_on_a_provider_create_is_refused_not_ignored\`\`.`
 } as const;
 
+export const AIProviderGrantSchema = {
+    properties: {
+        user_ids: {
+            items: {
+                type: 'string',
+                format: 'uuid'
+            },
+            type: 'array',
+            minItems: 1,
+            title: 'User Ids'
+        }
+    },
+    additionalProperties: false,
+    type: 'object',
+    required: ['user_ids'],
+    title: 'AIProviderGrant',
+    description: 'Body of ``POST /admin/ai-providers/{id}/grant``: add these people.'
+} as const;
+
+export const AIProviderGrantMemberSchema = {
+    properties: {
+        user_id: {
+            type: 'string',
+            format: 'uuid',
+            title: 'User Id'
+        },
+        membership_id: {
+            type: 'string',
+            format: 'uuid',
+            title: 'Membership Id'
+        },
+        provisioning_status: {
+            '$ref': '#/components/schemas/MembershipProvisioningStatus'
+        }
+    },
+    type: 'object',
+    required: ['user_id', 'membership_id', 'provisioning_status'],
+    title: 'AIProviderGrantMember',
+    description: 'One person the grant touched, and where their key stands.'
+} as const;
+
+export const AIProviderGrantResultSchema = {
+    properties: {
+        provider_id: {
+            type: 'string',
+            format: 'uuid',
+            title: 'Provider Id'
+        },
+        membership_ids: {
+            items: {
+                type: 'string',
+                format: 'uuid'
+            },
+            type: 'array',
+            title: 'Membership Ids'
+        },
+        added: {
+            items: {
+                '$ref': '#/components/schemas/AIProviderGrantMember'
+            },
+            type: 'array',
+            title: 'Added'
+        },
+        already_members: {
+            items: {
+                '$ref': '#/components/schemas/AIProviderGrantMember'
+            },
+            type: 'array',
+            title: 'Already Members'
+        },
+        skipped: {
+            items: {
+                '$ref': '#/components/schemas/ManagedReconcileSkip'
+            },
+            type: 'array',
+            title: 'Skipped'
+        }
+    },
+    type: 'object',
+    required: ['provider_id'],
+    title: 'AIProviderGrantResult',
+    description: `What a grant did.
+
+\`\`added\`\` were new members (\`\`pending\`\` on a minted Provider, a mint is
+already started; \`\`not_applicable\`\` on a fixed-key one, with a child
+written). \`\`already_members\`\` were left untouched, whatever their status.
+\`\`membership_ids\`\` is both, so the client can follow everyone it showed.`
+} as const;
+
 export const AIProviderKindSchema = {
     type: 'string',
     enum: ['fixed_key', 'minted'],
@@ -1546,7 +1720,15 @@ export const AIProviderPublicSchema = {
             title: 'Kind'
         },
         type: {
+            '$ref': '#/components/schemas/AIProviderType'
+        },
+        credential_type: {
             '$ref': '#/components/schemas/AICredentialType'
+        },
+        chat_only: {
+            type: 'boolean',
+            title: 'Chat Only',
+            default: false
         },
         config: {
             '$ref': '#/components/schemas/ProviderAdminCredentialConfig'
@@ -1732,7 +1914,7 @@ export const AIProviderPublicSchema = {
         }
     },
     type: 'object',
-    required: ['id', 'name', 'kind', 'type', 'config', 'created_at', 'updated_at'],
+    required: ['id', 'name', 'kind', 'type', 'credential_type', 'config', 'created_at', 'updated_at'],
     title: 'AIProviderPublic',
     description: `Admin-facing projection of one provider. **Never** carries the secret.
 
@@ -1753,6 +1935,20 @@ export const AIProviderRotateKeySchema = {
     required: ['api_key'],
     title: 'AIProviderRotateKey',
     description: "Replace a ``fixed_key`` provider's key. Refused on ``minted``."
+} as const;
+
+export const AIProviderTypeSchema = {
+    type: 'string',
+    enum: ['anthropic', 'minimax', 'openai_compatible', 'openai', 'google', 'openrouter'],
+    title: 'AIProviderType',
+    description: `The **Provider** type vocabulary — what an \`\`ai_provider\`\` row connects.
+
+Every :class:\`AICredentialType\` value, plus \`\`openrouter\`\`. Separate from the
+credential type on purpose (decision P-2): an OpenRouter Provider writes
+\`\`openai_compatible\`\` children, so its *credential* type is not new, but
+the thing an admin connects is. The adapter registry's
+\`\`find_provider_adapter\`\` resolves these; \`\`find_adapter\`\` resolves the
+credential type.`
 } as const;
 
 export const AIProviderUpdateSchema = {
@@ -1779,6 +1975,17 @@ export const AIProviderUpdateSchema = {
                     type: 'null'
                 }
             ]
+        },
+        chat_only: {
+            anyOf: [
+                {
+                    type: 'boolean'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Chat Only'
         },
         base_url: {
             anyOf: [
@@ -4832,6 +5039,39 @@ export const AdminAIKeyRowSchema = {
                 }
             ],
             title: 'Key Reference'
+        },
+        access: {
+            anyOf: [
+                {
+                    type: 'string',
+                    enum: ['chat_only', 'full']
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Access'
+        },
+        provider_type: {
+            anyOf: [
+                {
+                    '$ref': '#/components/schemas/AIProviderType'
+                },
+                {
+                    type: 'null'
+                }
+            ]
+        },
+        provider_chat_only: {
+            anyOf: [
+                {
+                    type: 'boolean'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Provider Chat Only'
         },
         member_count: {
             anyOf: [
@@ -33320,7 +33560,41 @@ export const PrivateUserCreateSchema = {
 export const ProviderAdapterPublicSchema = {
     properties: {
         type: {
+            '$ref': '#/components/schemas/AIProviderType'
+        },
+        credential_type: {
             '$ref': '#/components/schemas/AICredentialType'
+        },
+        connectable: {
+            type: 'boolean',
+            title: 'Connectable',
+            default: true
+        },
+        supports_fixed_key: {
+            type: 'boolean',
+            title: 'Supports Fixed Key',
+            default: true
+        },
+        supports_scoped_keys: {
+            type: 'boolean',
+            title: 'Supports Scoped Keys',
+            default: false
+        },
+        scoped_keys_forced: {
+            type: 'boolean',
+            title: 'Scoped Keys Forced',
+            default: false
+        },
+        fixed_base_url: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Fixed Base Url'
         },
         label: {
             type: 'string',
@@ -33372,7 +33646,7 @@ export const ProviderAdapterPublicSchema = {
         }
     },
     type: 'object',
-    required: ['type', 'label', 'account_config_display_name', 'account_config_slug', 'sdk_engine', 'requires_base_url', 'requires_model', 'supports_model_listing', 'issues_oauth_tokens', 'supports_minting'],
+    required: ['type', 'credential_type', 'label', 'account_config_display_name', 'account_config_slug', 'sdk_engine', 'requires_base_url', 'requires_model', 'supports_model_listing', 'issues_oauth_tokens', 'supports_minting'],
     title: 'ProviderAdapterPublic',
     description: 'One provider, as the server understands it.'
 } as const;
@@ -33421,14 +33695,40 @@ export const ProviderAdminCredentialConfigSchema = {
                 }
             ],
             title: 'Project Id'
+        },
+        limit_usd: {
+            anyOf: [
+                {
+                    type: 'number',
+                    exclusiveMinimum: 0
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Limit Usd'
+        },
+        limit_reset: {
+            anyOf: [
+                {
+                    type: 'string',
+                    enum: ['daily', 'weekly', 'monthly']
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Limit Reset'
         }
     },
     type: 'object',
     title: 'ProviderAdminCredentialConfig',
     description: `Non-secret configuration for one provider organisation.
 
-**The spend limit is not configured here, and deliberately cannot be.** It
-is set on the provider's own console and is read back — never written — by
+**OpenAI's project spend limit is not configured here, and deliberately
+cannot be.** (OpenRouter's \`\`limit_usd\`\` below is a different thing: a
+limit on each key, which only we set.) The project limit is
+set on the provider's own console and is read back — never written — by
 :meth:\`verify_spend_limit\`; the project is still verified to carry a hard
 limit before the first key is minted. Cinna held an editable
 \`\`spend_limit_cents\`\` and an "Apply spend limit" action until it was removed:

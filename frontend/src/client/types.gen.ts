@@ -918,6 +918,9 @@ export type AdminAIKeyRow = {
     is_default?: boolean;
     api_key_onboarding_state?: (AIKeyOnboardingState | null);
     key_reference?: (string | null);
+    access?: ('chat_only' | 'full' | null);
+    provider_type?: (AIProviderType | null);
+    provider_chat_only?: (boolean | null);
     member_count?: (number | null);
     created_at: string;
 };
@@ -2770,6 +2773,18 @@ export type AICredentialUpdate = {
 };
 
 /**
+ * A mint was started in the background for these memberships.
+ *
+ * The request returns before any vendor call; progress arrives as the
+ * ``ai_key_provisioning_updated`` socket event (to the acting admin) and in
+ * the keys list (``GET /admin/ai-credentials/keys/?membership_id=…``).
+ */
+export type AIKeyMintStarted = {
+    message: string;
+    membership_ids?: Array<(string)>;
+};
+
+/**
  * Whether this account still needs somebody to paste an API key.
  *
  * **Three states, because there are three.** The dashboard used to ask the
@@ -2819,6 +2834,18 @@ export type AICredentialUpdate = {
  * strength of having created a row.
  */
 export type AIKeyOnboardingState = 'has_key' | 'preparing' | 'needs_key';
+
+/**
+ * Optional body of ``POST /admin/ai-credentials/keys/{id}/rotate``.
+ *
+ * ``chat_only`` = what the replacement key is: ``None`` follows the
+ * Provider's ``chat_only``. Stored on the membership as
+ * ``chat_only_override`` and cleared once the new key is provisioned. 400
+ * when the Provider's type cannot honour it (cannot scope, or forced).
+ */
+export type AIKeyRotateRequest = {
+    chat_only?: (boolean | null);
+};
 
 /**
  * Schema for creating a knowledge git repository.
@@ -2895,6 +2922,8 @@ export type AIKnowledgeGitRepoUpdate = {
 export type AIProviderConfigInput = {
     organization_id?: (string | null);
     project_id?: (string | null);
+    limit_usd?: (number | null);
+    limit_reset?: ('daily' | 'weekly' | 'monthly' | null);
 };
 
 /**
@@ -2917,8 +2946,9 @@ export type AIProviderConfigInput = {
 export type AIProviderCreate = {
     name: string;
     kind: AIProviderKind;
-    type: AICredentialType;
+    type: AIProviderType;
     secret: string;
+    chat_only?: (boolean | null);
     config?: AIProviderConfigInput;
     base_url?: (string | null);
     model?: (string | null);
@@ -2932,6 +2962,38 @@ export type AIProviderCreate = {
     model_override_building?: (string | null);
     expiry_notification_date?: (string | null);
     target_user_ids?: Array<(string)>;
+};
+
+/**
+ * Body of ``POST /admin/ai-providers/{id}/grant``: add these people.
+ */
+export type AIProviderGrant = {
+    user_ids: Array<(string)>;
+};
+
+/**
+ * One person the grant touched, and where their key stands.
+ */
+export type AIProviderGrantMember = {
+    user_id: string;
+    membership_id: string;
+    provisioning_status: MembershipProvisioningStatus;
+};
+
+/**
+ * What a grant did.
+ *
+ * ``added`` were new members (``pending`` on a minted Provider, a mint is
+ * already started; ``not_applicable`` on a fixed-key one, with a child
+ * written). ``already_members`` were left untouched, whatever their status.
+ * ``membership_ids`` is both, so the client can follow everyone it showed.
+ */
+export type AIProviderGrantResult = {
+    provider_id: string;
+    membership_ids?: Array<(string)>;
+    added?: Array<AIProviderGrantMember>;
+    already_members?: Array<AIProviderGrantMember>;
+    skipped?: Array<ManagedReconcileSkip>;
 };
 
 /**
@@ -2956,7 +3018,9 @@ export type AIProviderPublic = {
     id: string;
     name: string;
     kind: string;
-    type: AICredentialType;
+    type: AIProviderType;
+    credential_type: AICredentialType;
+    chat_only?: boolean;
     config: ProviderAdminCredentialConfig;
     has_secret?: boolean;
     base_url?: (string | null);
@@ -2990,6 +3054,18 @@ export type AIProviderRotateKey = {
 };
 
 /**
+ * The **Provider** type vocabulary — what an ``ai_provider`` row connects.
+ *
+ * Every :class:`AICredentialType` value, plus ``openrouter``. Separate from the
+ * credential type on purpose (decision P-2): an OpenRouter Provider writes
+ * ``openai_compatible`` children, so its *credential* type is not new, but
+ * the thing an admin connects is. The adapter registry's
+ * ``find_provider_adapter`` resolves these; ``find_adapter`` resolves the
+ * credential type.
+ */
+export type AIProviderType = 'anthropic' | 'minimax' | 'openai_compatible' | 'openai' | 'google' | 'openrouter';
+
+/**
  * Partial update. Every field's omission means "leave it alone".
  *
  * ``model_override_*`` keeps the three-state contract of
@@ -3015,6 +3091,7 @@ export type AIProviderRotateKey = {
 export type AIProviderUpdate = {
     name?: (string | null);
     config?: (AIProviderConfigInput | null);
+    chat_only?: (boolean | null);
     base_url?: (string | null);
     model?: (string | null);
     auto_provision_roles?: (Array<(string)> | null);
@@ -7993,7 +8070,13 @@ export type PrivateUserCreate = {
  * One provider, as the server understands it.
  */
 export type ProviderAdapterPublic = {
-    type: AICredentialType;
+    type: AIProviderType;
+    credential_type: AICredentialType;
+    connectable?: boolean;
+    supports_fixed_key?: boolean;
+    supports_scoped_keys?: boolean;
+    scoped_keys_forced?: boolean;
+    fixed_base_url?: (string | null);
     label: string;
     account_config_display_name: string;
     account_config_slug: string;
@@ -8016,8 +8099,10 @@ export type ProviderAdaptersPublic = {
 /**
  * Non-secret configuration for one provider organisation.
  *
- * **The spend limit is not configured here, and deliberately cannot be.** It
- * is set on the provider's own console and is read back — never written — by
+ * **OpenAI's project spend limit is not configured here, and deliberately
+ * cannot be.** (OpenRouter's ``limit_usd`` below is a different thing: a
+ * limit on each key, which only we set.) The project limit is
+ * set on the provider's own console and is read back — never written — by
  * :meth:`verify_spend_limit`; the project is still verified to carry a hard
  * limit before the first key is minted. Cinna held an editable
  * ``spend_limit_cents`` and an "Apply spend limit" action until it was removed:
@@ -8030,6 +8115,8 @@ export type ProviderAdaptersPublic = {
 export type ProviderAdminCredentialConfig = {
     organization_id?: (string | null);
     project_id?: (string | null);
+    limit_usd?: (number | null);
+    limit_reset?: ('daily' | 'weekly' | 'monthly' | null);
 };
 
 /**
@@ -10682,6 +10769,10 @@ export type AddonsGetAddonsDirectoryResponse = (AddonsDirectoryPublic);
 export type AdminAiKeysListAiKeysData = {
     kind?: (AdminAIKeyKind | null);
     limit?: number;
+    /**
+     * Only these per-user keys (repeat the parameter). Excludes shared rows.
+     */
+    membershipId?: (Array<(string)> | null);
     providerId?: (string | null);
     /**
      * Match the holder's email or name, or the credential's name
@@ -10702,9 +10793,10 @@ export type AdminAiKeysRevokeAiKeyResponse = (Message);
 
 export type AdminAiKeysRotateAiKeyData = {
     membershipId: string;
+    requestBody?: (AIKeyRotateRequest | null);
 };
 
-export type AdminAiKeysRotateAiKeyResponse = (Message);
+export type AdminAiKeysRotateAiKeyResponse = (AIKeyMintStarted);
 
 export type AdminAiKeysSetAiKeyAsDefaultData = {
     membershipId: string;
@@ -10716,7 +10808,7 @@ export type AdminAiKeysRetryAiKeyData = {
     membershipId: string;
 };
 
-export type AdminAiKeysRetryAiKeyResponse = (Message);
+export type AdminAiKeysRetryAiKeyResponse = (AIKeyMintStarted);
 
 export type AdminAiProvidersListProviderAdaptersResponse = (ProviderAdaptersPublic);
 
@@ -10756,6 +10848,13 @@ export type AdminAiProvidersVerifyAiProviderData = {
 };
 
 export type AdminAiProvidersVerifyAiProviderResponse = (AIProviderVerifyResult);
+
+export type AdminAiProvidersGrantAiProviderData = {
+    providerId: string;
+    requestBody: AIProviderGrant;
+};
+
+export type AdminAiProvidersGrantAiProviderResponse = (AIProviderGrantResult);
 
 export type AdminAiProvidersRotateAiProviderKeyData = {
     providerId: string;

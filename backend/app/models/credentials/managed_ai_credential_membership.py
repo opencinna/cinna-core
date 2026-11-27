@@ -154,11 +154,17 @@ class ManagedAICredentialMembership(SQLModel, table=True):
         ),
     )
 
-    #: Provider handles for a minted key: ``{project_id, service_account_id,
-    #: api_key_id?, scopes_requested: [], scopes_granted: null}``. Written
-    #: **before** the key is stored, so a process that dies mid-mint leaves
-    #: behind the handles needed to revoke the orphan rather than a leaked key
-    #: nobody can name. NULL on every shared membership.
+    #: Provider handles for a minted key. OpenAI: ``{project_id,
+    #: service_account_id, api_key_id?, scopes_requested, scopes_granted,
+    #: access}`` — a chat-only key carries the scope list in both scope fields
+    #: and ``access: "chat_only"``, a full-access one ``[]`` / ``null`` and
+    #: ``access: "full"``; a scoped mint in progress also carries ``stage``.
+    #: OpenRouter: ``{key_hash, limit_usd, limit_reset, scopes_requested: [],
+    #: scopes_granted: null, access: "chat_only"}``. Legacy refs carry no
+    #: ``access`` — read them through ``ai_providers.base.key_access``.
+    #: Written **before** the key is stored, so a process that dies mid-mint
+    #: leaves behind the handles needed to revoke the orphan rather than a
+    #: leaked key nobody can name. NULL on every shared membership.
     external_key_ref: dict | None = Field(
         default=None, sa_column=Column(PG_JSON, nullable=True)
     )
@@ -207,6 +213,13 @@ class ManagedAICredentialMembership(SQLModel, table=True):
         sa_column=Column(
             sa.Boolean(), nullable=False, server_default=sa.false()
         ),
+    )
+
+    #: A rotate's per-member answer to "chat-only?", read by the next mint in
+    #: place of the Provider's ``chat_only`` and cleared when that mint settles
+    #: ``provisioned``. ``NULL`` = follow the Provider.
+    chat_only_override: bool | None = Field(
+        default=None, sa_column=Column(sa.Boolean(), nullable=True)
     )
 
     created_at: datetime = Field(
