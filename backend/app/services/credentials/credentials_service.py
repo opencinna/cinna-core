@@ -2364,10 +2364,14 @@ If you need credentials for integrations (email, APIs, databases), ask the user 
                     }
                     if stored_token:
                         data_payload["token"] = stored_token
-            # OAuth tokens are minted by the consent flow and refreshed
-            # server-side, never typed. The edit
-            # form omits them, so carry the stored ones forward instead of
-            # letting a save made from a stale dialog drop or roll them back.
+            # Every field of an OAuth credential blob is server-owned: tokens
+            # are minted by the consent flow and refreshed server-side, and
+            # the grant metadata (granted_user_email, granted_user_name,
+            # granted_at, refresh_error, refresh_error_kind, ...) is written
+            # by the callback and refresh paths. None of it is typed in the
+            # edit form, so a generic update keeps the stored blob intact,
+            # stored values winning, instead of letting a save made from a
+            # stale dialog drop or roll any of it back.
             if (
                 isinstance(data_payload, dict)
                 and credential.type.value in CredentialsService.OAUTH_CREDENTIAL_TYPES
@@ -2375,12 +2379,7 @@ If you need credentials for integrations (email, APIs, databases), ask the user 
                 stored = CredentialsService.decrypt_credential_data(
                     session=session, credential=credential
                 )
-                carried = {
-                    field: stored[field]
-                    for field in CredentialsService.OAUTH_TOKEN_FIELDS
-                    if field in stored
-                }
-                data_payload = {**data_payload, **carried}
+                data_payload = {**data_payload, **stored}
             encrypted_data = encrypt_field(json.dumps(data_payload))
             update_dict.pop("credential_data")
             credential.encrypted_data = encrypted_data
@@ -3550,9 +3549,6 @@ If you need credentials for integrations (email, APIs, databases), ask the user 
             session=session,
             agent_id=agent_id
         )
-
-    # Server-managed OAuth token fields: preserved across credential edits.
-    OAUTH_TOKEN_FIELDS = ("access_token", "refresh_token", "expires_at", "token_type", "scope")
 
     # OAuth credential types that have refresh tokens and expiration
     OAUTH_CREDENTIAL_TYPES = {

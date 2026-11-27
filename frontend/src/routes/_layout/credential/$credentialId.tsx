@@ -270,11 +270,15 @@ function OwnedCredentialView({
   }, [focusNameField, form, credential.type])
 
   const mutation = useMutation({
-    mutationFn: (data: FormData) =>
-      CredentialsService.updateCredential({
+    mutationFn: (data: FormData) => {
+      // OAuth blobs are server-owned (minted by the consent flow); never send
+      // them back from the edit form.
+      const { credential_data: _omit, ...rest } = data
+      return CredentialsService.updateCredential({
         id: credentialId,
-        requestBody: data,
-      }),
+        requestBody: isOAuthCredential ? rest : data,
+      })
+    },
     onSuccess: (_res, variables) => {
       showSuccessToast("Credential updated successfully")
       // Mark the form pristine after a save so the credential-with-data
