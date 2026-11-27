@@ -495,6 +495,13 @@ def test_etag_header_and_conditional_get(
         if_none_match=f'"sha256-stale", {etag}',
         expected_status=304,
     )
+    _details(
+        client,
+        owner.headers,
+        item_uuid,
+        if_none_match=f"W/{etag}",
+        expected_status=304,
+    )
     stale = _details(client, owner.headers, item_uuid, if_none_match='"sha256-stale"')
     assert stale.json()["etag"] == etag
 

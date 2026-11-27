@@ -5,6 +5,7 @@ the caller's full compact index (catalog skills, marketplace skills and
 plugins, MCP directory entries) with the ``policy`` its desktop must apply.
 The ETag is a hash of the body; send it back as ``If-None-Match`` to get a 304.
 """
+
 from typing import Literal
 
 from fastapi import APIRouter, Header, Query, Response
@@ -20,6 +21,7 @@ from app.services.addons.addon_directory_service import (
     AddonDirectoryService,
     DirectoryQuery,
 )
+from app.services.agents.agent_details.service import etag_matches
 
 router = APIRouter(prefix="/addons", tags=["addons"])
 
@@ -66,9 +68,7 @@ def get_addons_directory(
         ),
     )
     headers = {"ETag": result.etag, "Cache-Control": "private, no-cache"}
-    if if_none_match and result.etag in {
-        tag.strip() for tag in if_none_match.split(",")
-    }:
+    if etag_matches(if_none_match, result.etag):
         return Response(status_code=304, headers=headers)
     response.headers.update(headers)
     return result

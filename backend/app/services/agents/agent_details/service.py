@@ -98,10 +98,20 @@ def cache_headers(etag: str) -> dict[str, str]:
 
 
 def etag_matches(if_none_match: str | None, etag: str) -> bool:
-    """True when any comma-separated ``If-None-Match`` tag equals ``etag``."""
+    """RFC 9110 ``If-None-Match`` weak comparison against the current ``etag``.
+
+    ``*`` matches any representation; a ``W/`` prefix is ignored on both sides;
+    a comma-separated list (optional whitespace) matches when any tag does.
+    """
     if not if_none_match:
         return False
-    return etag in {tag.strip() for tag in if_none_match.split(",")}
+    if if_none_match.strip() == "*":
+        return True
+    current = etag.strip().removeprefix("W/")
+    for candidate in if_none_match.split(","):
+        if candidate.strip().removeprefix("W/") == current:
+            return True
+    return False
 
 
 # ── small readers ──────────────────────────────────────────────────
