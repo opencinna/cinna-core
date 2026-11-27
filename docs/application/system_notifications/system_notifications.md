@@ -50,7 +50,7 @@ not on every daily run for a persistently-broken environment.
 
 - Subject: `{PROJECT_NAME} — Update the AI model for {instance_name}`
 - Body: agent name, environment name, per-mode detail (affected model + CTA copy), deep link to
-  the agent page (`{FRONTEND_HOST}/agents/{agent_id}`), and a footer note to turn off notifications.
+  the agent page (`{FRONTEND_HOST}/agent/{agent_id}`), and a footer note to turn off notifications.
 - `dedup_scope="environment_id"` (throttle on environment, not session).
 
 **Remediation CTAs:**
@@ -105,7 +105,7 @@ The two scenarios share one dedup key (`environment_id`) so that once the owner 
 **Email content**
 
 - Subject: `{PROJECT_NAME} — Action needed for {instance_name}`
-- Body: agent name, instance name, brief cause line (`summary`, ≤500 characters), a link to the agent page (`{FRONTEND_HOST}/agents/{agent_id}`)
+- Body: agent name, instance name, brief cause line (`summary`, ≤500 characters), a link to the agent page (`{FRONTEND_HOST}/agent/{agent_id}`)
 - Full `detail` (raw uv output, full exception text) is **intentionally omitted** from the email — it lives behind the owner-gated action-log route
 - `dedup_scope="environment_id"`
 

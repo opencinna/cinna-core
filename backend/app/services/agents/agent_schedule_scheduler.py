@@ -237,7 +237,7 @@ async def _skip_schedule_for_critical_env(
                 "environment_id": str(environment.id),
                 "reason": "a scheduled run was skipped",
                 "detail": "a scheduled run was skipped",
-                "link": f"{settings.FRONTEND_HOST}/agents/{agent.id}",
+                "link": f"{settings.FRONTEND_HOST}/agent/{agent.id}",
             },
         )
     except Exception as exc:

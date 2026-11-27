@@ -234,7 +234,7 @@ Location: `backend/app/services/notifications/notification_catalog.py`
 The shared `environment_id` dedup key means one notification type, one Settings toggle, and a unified 30-minute throttle across both the setup-failure path and the cron-skip path per environment.
 
 **Email context keys passed at dispatch:**
-- `project_name`, `agent_name`, `instance_name`, `environment_id`, `reason` (brief summary), `detail` (same as `reason` — full detail is NOT in the email), `link` (`{FRONTEND_HOST}/agents/{agent_id}`)
+- `project_name`, `agent_name`, `instance_name`, `environment_id`, `reason` (brief summary), `detail` (same as `reason` — full detail is NOT in the email), `link` (`{FRONTEND_HOST}/agent/{agent_id}`)
 
 **Recipient:** `Agent.owner_id`
 

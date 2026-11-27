@@ -692,7 +692,7 @@ class EnvironmentLifecycleManager:
                         "instance_name": instance_name,
                         "environment_id": str(environment.id),
                         "detail": detail,
-                        "link": f"{settings.FRONTEND_HOST}/agents/{agent.id}",
+                        "link": f"{settings.FRONTEND_HOST}/agent/{agent.id}",
                     },
                 )
             except Exception as e:
@@ -847,7 +847,7 @@ class EnvironmentLifecycleManager:
                     "environment_id": env_key,
                     "reason": summary,
                     "detail": summary,
-                    "link": f"{settings.FRONTEND_HOST}/agents/{agent.id}",
+                    "link": f"{settings.FRONTEND_HOST}/agent/{agent.id}",
                 },
             )
         except Exception as e:

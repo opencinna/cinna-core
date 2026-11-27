@@ -373,7 +373,7 @@ Context keys passed to the template:
 | `instance_name` | `AgentEnvironment.instance_name` |
 | `environment_id` | `str(env.id)` |
 | `detail` | Per-mode flagged model + CTA copy, joined by `"; "` |
-| `link` | `{FRONTEND_HOST}/agents/{agent.id}` |
+| `link` | `{FRONTEND_HOST}/agent/{agent.id}` |
 
 No schema migration required — the catalog is code-only.
 

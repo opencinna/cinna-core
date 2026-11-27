@@ -349,7 +349,7 @@ async def dispatch_model_deprecation_notifications(session: Session) -> int:
                     "instance_name": env.instance_name or "your environment",
                     "environment_id": env_key,
                     "detail": detail,
-                    "link": f"{settings.FRONTEND_HOST}/agents/{agent.id}",
+                    "link": f"{settings.FRONTEND_HOST}/agent/{agent.id}",
                 },
             )
             dispatched += 1
