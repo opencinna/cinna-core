@@ -93,6 +93,10 @@ Excluded fields (backend-only):
 - `granted_at` - Not needed by agent scripts
 - `refresh_*` bookkeeping fields - backend-only (the whitelist keeps them out of the container); the owner sees only `refresh_error` / `needs_reauthorization` via the metadata endpoint
 
+### Editing a Credential
+
+Saving a Google OAuth credential from the edit dialog keeps the whole stored grant (tokens and grant metadata); only fields the user can type change. The same holds for an MCP provider connected through OAuth: its tokens survive an edit, but switching it to another auth mode or pointing it at a new endpoint discards them and the user must authorize again.
+
 ## Token Refresh Lifecycle
 
 Google access tokens live ~1 hour. Every refresh goes through one backend primitive (`OAuthRefreshService.refresh_if_needed`), so triggers never race each other. A refresh is attempted only when the token has less than the threshold left (default **30 minutes**, setting `OAUTH_REFRESH_THRESHOLD_SECONDS`, valid 60-2400).

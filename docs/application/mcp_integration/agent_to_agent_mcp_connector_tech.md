@@ -121,6 +121,8 @@ Both mode columns are surfaced through the read path that drives the detail-view
 | `oauth_resource` | no | (oauth_dcr) RFC 8707 resource param (the endpoint URL). |
 | `last_error` | no | Last error message (set on refresh failure; cleared on success). Drives the `error` status state. |
 
+**Generic update:** `PUT /credentials/{id}` keeps `token`, the `oauth_*` fields and `last_error` from the stored blob while `auth_mode` stays `oauth_dcr` and `endpoint_url` is unchanged (a null, empty or omitted `auth_mode` / `endpoint_url` counts as unchanged and the stored value is kept). A switch away from `oauth_dcr` or a new endpoint carries nothing forward and drops posted `oauth_*`, so the user re-authorizes. See `oauth_credentials_tech.md` in `docs/agents/agent_credentials/`.
+
 ---
 
 ## Credential Pipeline

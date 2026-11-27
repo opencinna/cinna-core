@@ -83,6 +83,14 @@ Business logic: [OAuth Credentials](oauth_credentials.md). Parent: [Agent Creden
 | `OAUTH_REFRESH_SWEEP_ENABLED` | true | |
 | `OAUTH_REFRESH_SWEEP_INTERVAL_MINUTES` | 10 | |
 
+## Generic Update Preserves Server-Owned Fields
+
+`CredentialsService.update_credential` (`PUT /api/v1/credentials/{id}`) merges the posted `credential_data` through `apply_server_owned_fields(credential_type, stored, payload)` for types in `SERVER_OWNED_FIELD_TYPES` (`OAUTH_CREDENTIAL_TYPES` plus `mcp_provider`). Carried-forward fields come from the decrypted stored blob and win over posted values, so a save from a stale dialog or partial payload cannot drop or roll back tokens. `_server_owned_fields` picks the set:
+
+- Google OAuth types: every stored field.
+- `mcp_provider`: `MCP_PROVIDER_OAUTH_FIELDS` (`token`, the `oauth_*` fields, `last_error`), only while stored `auth_mode` is `oauth_dcr`, the update keeps `auth_mode == oauth_dcr` and `endpoint_url` is unchanged (compared trimmed, trailing `/` ignored). A null, empty or omitted `auth_mode` / `endpoint_url` counts as unchanged and the stored value is written back (also when the endpoint change or mode switch invalidates the OAuth state, so the stored `auth_mode` is never lost).
+- Otherwise nothing is carried. For an `mcp_provider` that was `oauth_dcr`, posted `oauth_*` and `last_error` are dropped as well (`token` is dropped only if the new mode is still `oauth_dcr`, so a `fixed_token` survives); the user re-authorizes.
+
 ## Known Gaps
 
 - `mcp_provider` `oauth_dcr` refresh has no failure cooldown (retried on every sync, start and stream).

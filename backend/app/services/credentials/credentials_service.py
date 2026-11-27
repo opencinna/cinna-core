@@ -6,6 +6,7 @@ import json
 import copy
 import logging
 import re
+from collections.abc import Collection
 from urllib.parse import urlsplit, urlunsplit
 from sqlmodel import Session, col, select
 from sqlalchemy import func as func_sql
@@ -2364,22 +2365,24 @@ If you need credentials for integrations (email, APIs, databases), ask the user 
                     }
                     if stored_token:
                         data_payload["token"] = stored_token
-            # Every field of an OAuth credential blob is server-owned: tokens
-            # are minted by the consent flow and refreshed server-side, and
-            # the grant metadata (granted_user_email, granted_user_name,
-            # granted_at, refresh_error, refresh_error_kind, ...) is written
-            # by the callback and refresh paths. None of it is typed in the
-            # edit form, so a generic update keeps the stored blob intact,
-            # stored values winning, instead of letting a save made from a
-            # stale dialog drop or roll any of it back.
+            # Server-owned fields (minted by a consent flow, refreshed
+            # server-side, never typed) are carried forward from the stored
+            # blob, stored values winning, so a save made from a stale dialog
+            # or a partial API payload cannot drop or roll them back. See
+            # apply_server_owned_fields for the per-type field sets.
             if (
                 isinstance(data_payload, dict)
-                and credential.type.value in CredentialsService.OAUTH_CREDENTIAL_TYPES
+                and credential.type.value
+                in CredentialsService.SERVER_OWNED_FIELD_TYPES
             ):
                 stored = CredentialsService.decrypt_credential_data(
                     session=session, credential=credential
                 )
-                data_payload = {**data_payload, **stored}
+                data_payload = CredentialsService.apply_server_owned_fields(
+                    credential_type=credential.type.value,
+                    stored=stored,
+                    payload=data_payload,
+                )
             encrypted_data = encrypt_field(json.dumps(data_payload))
             update_dict.pop("credential_data")
             credential.encrypted_data = encrypted_data
@@ -3562,6 +3565,141 @@ If you need credentials for integrations (email, APIs, databases), ask the user 
         "gmeet_oauth_readonly",
         "gtasks_oauth",
     }
+
+    # mcp_provider fields written by MCPProviderOAuthService for an
+    # ``oauth_dcr`` connection: the DCR client, the discovered authorization
+    # server endpoints, the RFC 8707 resource, the minted access token and its
+    # refresh state, and the refresh-failure marker.
+    MCP_PROVIDER_OAUTH_FIELDS = frozenset(
+        {
+            "token",
+            "oauth_client_id",
+            "oauth_client_secret",
+            "oauth_authorization_server",
+            "oauth_authorization_endpoint",
+            "oauth_token_endpoint",
+            "oauth_resource",
+            "oauth_refresh_token",
+            "oauth_token_expires_at",
+            "oauth_scope",
+            "last_error",
+        }
+    )
+
+    # Credential types whose blob holds server-owned fields a generic update
+    # must preserve (see apply_server_owned_fields).
+    SERVER_OWNED_FIELD_TYPES = OAUTH_CREDENTIAL_TYPES | {"mcp_provider"}
+
+    @staticmethod
+    def _server_owned_fields(
+        credential_type: str, stored: dict, payload: dict
+    ) -> Collection[str]:
+        """
+        The stored fields a generic update keeps for ``credential_type``.
+
+        - Google OAuth types: every field. Tokens come from the consent flow
+          and refresh, and the grant metadata (granted_user_email,
+          granted_user_name, granted_at, refresh_error, ...) from the callback
+          and refresh paths; nothing in the blob is typed by the user.
+        - ``mcp_provider``: MCP_PROVIDER_OAUTH_FIELDS, but only while the
+          stored connection is ``oauth_dcr`` and the update keeps both
+          ``auth_mode == "oauth_dcr"`` and the same ``endpoint_url``. Switching
+          auth mode away abandons the OAuth state; a new endpoint invalidates
+          it, since the DCR client is registered with the old endpoint's
+          authorization server and the tokens are bound to the old resource.
+          In both cases nothing is carried and the user re-authorizes.
+        - Anything else: nothing.
+        """
+        if credential_type in CredentialsService.OAUTH_CREDENTIAL_TYPES:
+            return stored.keys()
+        if credential_type == "mcp_provider":
+            if CredentialsService._mcp_provider_oauth_state_kept(stored, payload):
+                return CredentialsService.MCP_PROVIDER_OAUTH_FIELDS
+        return ()
+
+    # mcp_provider connection-identity fields: user-editable, but a falsy
+    # posted value (None / "") counts as omitted and never overwrites the
+    # stored one.
+    MCP_PROVIDER_IDENTITY_FIELDS = ("auth_mode", "endpoint_url")
+
+    @staticmethod
+    def _mcp_provider_posted(payload: dict, field: str, stored: dict) -> object:
+        """The effective value of ``field``: posted if truthy, else stored."""
+        return payload.get(field) or stored.get(field)
+
+    @staticmethod
+    def _mcp_provider_oauth_state_kept(stored: dict, payload: dict) -> bool:
+        """
+        True iff an update leaves an ``oauth_dcr`` connection's OAuth state
+        valid. A falsy or omitted ``auth_mode`` / ``endpoint_url`` means
+        "unchanged".
+        """
+        if stored.get("auth_mode") != "oauth_dcr":
+            return False
+        effective = CredentialsService._mcp_provider_posted
+        if effective(payload, "auth_mode", stored) != "oauth_dcr":
+            return False
+
+        def _norm(url: object) -> str:
+            return str(url or "").strip().rstrip("/")
+
+        new_endpoint = effective(payload, "endpoint_url", stored)
+        return _norm(new_endpoint) == _norm(stored.get("endpoint_url"))
+
+    @staticmethod
+    def apply_server_owned_fields(
+        credential_type: str, stored: dict, payload: dict
+    ) -> dict:
+        """
+        Return ``payload`` with the type's server-owned fields carried forward
+        from ``stored``, stored values winning over anything posted.
+
+        For an ``mcp_provider`` whose stored connection is ``oauth_dcr``, a
+        falsy or omitted ``auth_mode`` / ``endpoint_url`` is treated as
+        omitted everywhere: it does not count as a mode switch or an endpoint
+        change, and the stored value is written back. A truthy posted value
+        wins (both are user-editable).
+
+        For an ``mcp_provider`` update that invalidates its OAuth state (auth
+        mode switched away from ``oauth_dcr``, or a new endpoint), posted
+        ``oauth_*`` / ``last_error`` values are dropped too, so a round-tripped
+        stale blob cannot resurrect the old DCR client. A posted ``token``
+        survives only when the new mode is not ``oauth_dcr`` (it is then the
+        user's static token, e.g. ``fixed_token``).
+        """
+        is_dcr_provider = (
+            credential_type == "mcp_provider"
+            and stored.get("auth_mode") == "oauth_dcr"
+        )
+        if is_dcr_provider:
+            # Falsy identity fields fall back to the stored value, so a null
+            # never overwrites the stored auth_mode / endpoint_url.
+            payload = {
+                **{
+                    field: stored[field]
+                    for field in CredentialsService.MCP_PROVIDER_IDENTITY_FIELDS
+                    if field in stored
+                },
+                **{
+                    k: v
+                    for k, v in payload.items()
+                    if v or k not in CredentialsService.MCP_PROVIDER_IDENTITY_FIELDS
+                },
+            }
+        owned = CredentialsService._server_owned_fields(
+            credential_type, stored, payload
+        )
+        if owned:
+            return {
+                **payload,
+                **{field: stored[field] for field in owned if field in stored},
+            }
+        if is_dcr_provider:
+            dropped = set(CredentialsService.MCP_PROVIDER_OAUTH_FIELDS)
+            if payload.get("auth_mode") != "oauth_dcr":
+                dropped.discard("token")
+            return {k: v for k, v in payload.items() if k not in dropped}
+        return payload
 
     # Required fields for each credential type to be considered "complete"
     # Note: api_token has conditional requirements handled in check_credential_completeness
