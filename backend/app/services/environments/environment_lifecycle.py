@@ -414,10 +414,11 @@ class EnvironmentLifecycleManager:
             db_session, environment, agent
         )
 
-        # Refresh the pull-only caches (STATUS.md, CLI_COMMANDS.yaml, skills/)
-        # so they are current at activation rather than waiting for the first
-        # action. Each is best-effort and env→DB only — a failed pull must never
-        # block env start.
+        # Refresh the pull-only caches (STATUS.md, CLI_COMMANDS.yaml, skills/,
+        # docs/AGENT_DETAILS.*) so they are current at activation rather than
+        # waiting for the first action. Each is best-effort and env→DB only — a
+        # failed pull must never block env start.
+        from app.services.agents.agent_details.cache import AgentDetailsCacheService
         from app.services.agents.agent_skills_service import AgentSkillsService
         from app.services.agents.agent_status_service import AgentStatusService
         from app.services.agents.cli_commands_service import CLICommandsService
@@ -439,6 +440,10 @@ class EnvironmentLifecycleManager:
             )
         except Exception as e:
             logger.debug(f"Skills refresh during start sweep failed for env {environment.id}: {e}")
+        # Never raises; failures are logged by the cache service at warning.
+        await AgentDetailsCacheService.refresh_after_action(
+            environment, db_session=db_session, force=True
+        )
 
         # Sync credentials to environment
         _touch_progress(environment, "Syncing credentials...")

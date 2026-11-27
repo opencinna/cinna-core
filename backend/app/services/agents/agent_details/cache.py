@@ -2,20 +2,29 @@
 
 Same shape as :class:`~app.services.agents.cli_commands_service.CLICommandsService`:
 pulled after every backend-triggered action in the env (activation, stream
-end, cron) and forced when the env-core watcher names one of the two paths in
-``WORKSPACE_FILES_CHANGED``. Stores the *resolved* winner (format, raw text,
-warnings); the C4 HTML normalisation runs at serve time. Readers never call
-the adapter, so reading Details never starts an environment.
+end, cron) and on every env-core ``WORKSPACE_FILES_CHANGED``. The end of an
+action (``_FORCING_EVENT_TYPES``) always pulls: it is when the agent may have
+written the file, and a 30 s window opened by the activation pull used to
+swallow the pull after a short first turn. A watcher signal forces when it
+names a Details path or names nothing (legacy alias, older env image). Every
+read is bounded by ``REFRESH_TIMEOUT_SECONDS``: channel turns await the
+terminal handlers inline, under the session lock. Stores the *resolved* winner
+(format, raw text, warnings); the C4 HTML normalisation runs at serve time.
+Readers never call the adapter, so reading Details never starts an
+environment; the owner's explicit refresh (:meth:`fetch_bounded`) reads a
+running environment only.
 """
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from collections.abc import AsyncIterator
 from datetime import UTC, datetime
 from uuid import UUID
 
 from app.models.environments.environment import AgentEnvironment
+from app.models.events.event import EventType
 from app.services.agents.agent_details.custom_file import (
     ABSENT,
     DETAILS_HTML_PATH,
@@ -32,6 +41,20 @@ logger = logging.getLogger(__name__)
 #: env_id -> last fetch (UTC). Process-global, like the CLI-commands limiter.
 _rate_limit_lock: dict[UUID, datetime] = {}
 FORCE_REFRESH_TTL_SECONDS = 30
+#: Upper bound on the owner's explicit refresh (two small reads of a local env).
+REFRESH_TIMEOUT_SECONDS = 10.0
+
+#: Post-action events that always pull, past the rate limit: the end of a turn
+#: or cron run (the agent may have just written the file).
+_FORCING_EVENT_TYPES = frozenset(
+    {
+        EventType.STREAM_COMPLETED,
+        EventType.STREAM_ERROR,
+        EventType.STREAM_INTERRUPTED,
+        EventType.CRON_COMPLETED_OK,
+        EventType.CRON_ERROR,
+    }
+)
 
 
 class AgentDetailsCacheService:
@@ -84,32 +107,72 @@ class AgentDetailsCacheService:
         return resolution
 
     @classmethod
+    async def fetch_bounded(
+        cls,
+        environment: AgentEnvironment,
+        db_session=None,
+        timeout: float = REFRESH_TIMEOUT_SECONDS,
+    ) -> CustomResolution | None:
+        """:meth:`fetch` under ``timeout`` seconds. Never raises: a timeout
+        records ``agent_details_error="timeout"``, an unexpected error is
+        logged; both return ``None`` and the previous copy stays."""
+        try:
+            return await asyncio.wait_for(
+                cls.fetch(environment, db_session=db_session), timeout=timeout
+            )
+        except TimeoutError:
+            logger.warning(
+                "agent_details_fetch_failure agent_id=%s env_id=%s reason=timeout after %ss",
+                environment.agent_id,
+                environment.id,
+                timeout,
+            )
+            cls._persist(environment, db_session, error="timeout")
+        except Exception as exc:
+            logger.warning(
+                "agent_details_fetch_failure agent_id=%s env_id=%s reason=unexpected: %s",
+                environment.agent_id,
+                environment.id,
+                exc,
+                exc_info=True,
+            )
+        return None
+
+    @classmethod
     async def refresh_after_action(
         cls, environment: AgentEnvironment, db_session=None, force: bool = False
     ) -> None:
-        """Best-effort pull; skipped inside the 30 s window unless ``force``."""
+        """Best-effort bounded pull (:meth:`fetch_bounded`, never raises);
+        skipped inside the 30 s window unless ``force``."""
         if not force and cls.is_rate_limited(environment.id):
-            return
-        try:
-            await cls.fetch(environment, db_session=db_session)
-        except Exception as exc:
             logger.debug(
-                "agent_details refresh_after_action failed for env %s: %s",
+                "agent_details refresh skipped for env %s: rate limited",
                 environment.id,
-                exc,
             )
+            return
+        await cls.fetch_bounded(environment, db_session=db_session)
 
     @classmethod
     async def handle_post_action_event(cls, event_data: dict) -> None:
-        """Post-action event handler (see ``app/main.py`` wiring). A
-        ``changed_files`` naming either reserved path bypasses the rate limit."""
+        """Post-action event handler (see ``app/main.py`` wiring). The end of
+        an action (``_FORCING_EVENT_TYPES``) bypasses the rate limit, as does a
+        ``changed_files`` naming either reserved path and a watcher signal
+        naming no files; anything else stays rate-limited."""
         try:
             meta = event_data.get("meta", {}) or {}
             environment_id = meta.get("environment_id")
             if not environment_id:
                 return
             changed_files = meta.get("changed_files") or []
-            force = any(path in changed_files for path in DETAILS_PATHS)
+            event_type = event_data.get("type")
+            force = (
+                event_type in _FORCING_EVENT_TYPES
+                or any(path in changed_files for path in DETAILS_PATHS)
+                or (
+                    event_type == EventType.WORKSPACE_FILES_CHANGED
+                    and not changed_files
+                )
+            )
             from app.core.db import create_session
 
             with create_session() as session:
@@ -118,7 +181,12 @@ class AgentDetailsCacheService:
                     return
                 await cls.refresh_after_action(env, db_session=session, force=force)
         except Exception as exc:
-            logger.debug("agent_details handle_post_action_event swallowed: %s", exc)
+            logger.warning(
+                "agent_details handle_post_action_event failed (%s): %s",
+                event_data.get("type"),
+                exc,
+                exc_info=True,
+            )
 
     # ── helpers ────────────────────────────────────────────────────
 
@@ -186,6 +254,9 @@ class AgentDetailsCacheService:
                 with create_session() as sess:
                     _write(sess)
         except Exception as exc:
-            logger.debug(
-                "agent_details cache persist failed for env %s: %s", environment.id, exc
+            logger.warning(
+                "agent_details cache persist failed for env %s: %s",
+                environment.id,
+                exc,
+                exc_info=True,
             )

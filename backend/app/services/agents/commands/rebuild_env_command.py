@@ -78,8 +78,9 @@ class RebuildEnvCommandHandler(CommandHandler):
 
 async def _rebuild_environment_background(env_id: UUID) -> None:
     """Run the environment rebuild as a background task."""
-    from app.services.environments.environment_service import EnvironmentService
+    from app.services.agents.agent_details.cache import AgentDetailsCacheService
     from app.services.agents.cli_commands_service import CLICommandsService
+    from app.services.environments.environment_service import EnvironmentService
 
     try:
         with create_db_session() as db:
@@ -92,6 +93,9 @@ async def _rebuild_environment_background(env_id: UUID) -> None:
                 env = db.get(AgentEnvironment, env_id)
                 if env:
                     await CLICommandsService.refresh_after_action(env, db_session=db)
+                    await AgentDetailsCacheService.refresh_after_action(
+                        env, db_session=db, force=True
+                    )
         except Exception as exc:
             logger.debug("cli_commands post-rebuild refresh failed for env %s: %s", env_id, exc)
     except Exception as e:

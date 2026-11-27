@@ -14,6 +14,13 @@ from dataclasses import dataclass, field
 
 EMPTY_SUMMARY = "_No details are available for this agent yet._"
 
+#: Untouched template text of ENTRYPOINT_PROMPT.md; treated as "no entrypoint".
+ENTRYPOINT_PLACEHOLDER = (
+    "[Replace this placeholder with a simple 1-2 sentence message that triggers "
+    "your workflow execution. Do NOT include any headers, markdown formatting, or "
+    "explanations - just the plain message text.]"
+)
+
 _PROVIDED_BY_PHRASES = {
     "user": "you provide",
     "publisher": "provided by the publisher",
@@ -104,6 +111,8 @@ def _about(facts: DetailsFacts) -> str:
 
 
 def _how_to_start(facts: DetailsFacts) -> str:
+    if (facts.entrypoint or "").strip() == ENTRYPOINT_PLACEHOLDER:
+        return ""
     body = _block(facts.entrypoint)
     if not body:
         return ""

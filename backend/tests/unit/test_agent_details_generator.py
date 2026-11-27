@@ -17,6 +17,7 @@ import pytest
 from app.services.agents.agent_details.cadence import describe_cron
 from app.services.agents.agent_details.generator import (
     EMPTY_SUMMARY,
+    ENTRYPOINT_PLACEHOLDER,
     DetailsFacts,
     Offers,
     render_markdown,
@@ -80,6 +81,16 @@ def test_empty_sections_are_left_out_and_order_holds() -> None:
         DetailsFacts(about="Only about.", skills=[("s", "d")], release_notes="   ")
     )
     assert _headings(out) == ["## About", "## Skills and plugins"]
+
+
+@pytest.mark.parametrize(
+    "entrypoint",
+    [ENTRYPOINT_PLACEHOLDER, f"\n  {ENTRYPOINT_PLACEHOLDER}\n\n"],
+)
+def test_placeholder_entrypoint_drops_how_to_start(entrypoint: str) -> None:
+    out = render_markdown(_full_facts(entrypoint=entrypoint))
+    assert "## How to start" not in out
+    assert "Replace this placeholder" not in out
 
 
 def test_whats_new_only_when_release_notes_given() -> None:

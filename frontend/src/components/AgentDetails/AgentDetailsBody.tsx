@@ -1,3 +1,5 @@
+import type { ReactNode } from "react"
+
 import type { AgentDetailsPublic } from "@/client"
 import {
   SEGMENTED_LIST_CLASS,
@@ -14,6 +16,8 @@ interface AgentDetailsBodyProps {
   onShownChange: (shown: AgentDetailsShown) => void
   size: "card" | "expanded"
   subjectName: string
+  /** Rendered at the right end of the source-switch row (custom pages only). */
+  switchTrailing?: ReactNode
 }
 
 /**
@@ -30,6 +34,7 @@ export function AgentDetailsBody({
   onShownChange,
   size,
   subjectName,
+  switchTrailing,
 }: AgentDetailsBodyProps) {
   if (details.source !== "custom") {
     return (
@@ -49,14 +54,17 @@ export function AgentDetailsBody({
       onValueChange={(value) => onShownChange(value as AgentDetailsShown)}
       className="min-w-0 gap-3"
     >
-      <TabsList className={SEGMENTED_LIST_CLASS}>
-        <TabsTrigger value="custom" className={SEGMENTED_TRIGGER_CLASS}>
-          Publisher's page
-        </TabsTrigger>
-        <TabsTrigger value="generated" className={SEGMENTED_TRIGGER_CLASS}>
-          Platform summary
-        </TabsTrigger>
-      </TabsList>
+      <div className="flex items-center justify-between gap-2">
+        <TabsList className={SEGMENTED_LIST_CLASS}>
+          <TabsTrigger value="custom" className={SEGMENTED_TRIGGER_CLASS}>
+            Publisher's page
+          </TabsTrigger>
+          <TabsTrigger value="generated" className={SEGMENTED_TRIGGER_CLASS}>
+            Platform summary
+          </TabsTrigger>
+        </TabsList>
+        {switchTrailing}
+      </div>
       <TabsContent value="custom" className={panelClass}>
         <AgentDetailsView
           details={details}

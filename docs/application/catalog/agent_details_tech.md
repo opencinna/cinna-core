@@ -17,7 +17,7 @@ Business rules: [Agent Details](agent_details.md).
 - Git blob read: `GitRepoStorage.read_blob_at` in `backend/app/services/library/git_repo_storage.py`
 - Migration: `backend/app/alembic/versions/32f96c9f24b7_add_agent_details_cache_to_agent_.py`
 - Builder prompt: `backend/app/env-templates/app_core_base/core/prompts/AGENT_DETAILS_GUIDE.md` (generated copy of kit guide 16, see [Local Agent Kit tech](../local_agent_kit/local_agent_kit_tech.md)); pointer line in `BUILDING_AGENT.md`
-- Frontend: `frontend/src/components/AgentDetails/` (`AgentDetailsCard`, `AgentDetailsBody`, `AgentDetailsView`, `AgentDetailsMarkdown`, `AgentDetailsExpandDialog`, `AgentDetailsPreviewCard`, `useAgentDetails.ts`); hosts `frontend/src/components/Install/InstallPage.tsx`, `frontend/src/routes/_layout/catalog/items/$uuid.tsx`, `frontend/src/components/Agents/AgentBundleTab.tsx`
+- Frontend: `frontend/src/components/AgentDetails/` (`AgentDetailsCard`, `AgentDetailsBody`, `AgentDetailsView`, `AgentDetailsMarkdown`, `AgentDetailsExpandDialog`, `AgentDetailsPreviewCard`, `AgentDetailsOwnerDialog`, `useAgentDetails.ts`); hosts `frontend/src/components/Install/InstallPage.tsx`, `frontend/src/routes/_layout/catalog/items/$uuid.tsx`, `frontend/src/components/Agents/AgentBundleTab.tsx`, `frontend/src/components/Agents/AgentConfigTab.tsx`
 - Tests: `backend/tests/api/agents/core/agents_details_test.py`, `backend/tests/api/catalog/catalog_item_details_test.py`, `backend/tests/api/catalog/catalog_desktop_details_test.py`, `backend/tests/unit/test_agent_details_cache.py`, `backend/tests/unit/test_agent_details_generator.py`, `backend/tests/unit/test_agent_details_resolution.py`, helper `backend/tests/utils/agent_details.py`; e2e `frontend/tests/e2e/agentDetails.e2e.mjs`
 
 ## API (JWT; desktop and mobile OAuth tokens included)
@@ -25,6 +25,7 @@ Business rules: [Agent Details](agent_details.md).
 | Route | Notes |
 |-------|-------|
 | `GET /api/v1/catalog/items/{item_uuid}/details?revision_number=` | `AgentDetailsPublic`; `revision_number` int >= 1, default latest catalog version. 404 `{"detail": "Catalog item not found"}` (same body as `GET /catalog/items/{item_uuid}`) for no access, unknown uuid, a skill, no catalog versions, an unknown or non-catalog `revision_number`. Access goes through `CatalogItemService.visible_item` |
+| `POST /api/v1/agents/{id}/details/refresh` | `AgentDetailsPublic` after `AgentDetailsService.refresh_for_agent`: a fresh bounded read of the running environment, then the same answer as the GET. Same 404 and ETag headers as the GET. Never starts an environment; a stopped environment, timeout or adapter error answers from the cache; an installed bundle answers from its installed revision unchanged |
 | `GET /api/v1/agents/{id}/details` | `AgentDetailsPublic`; owner or active superuser, else 404 `{"detail": "Agent not found"}` (where `read_agent` answers 400 to a non-owner) |
 
 Both send `ETag` and `Cache-Control: private, no-cache`; an `If-None-Match` containing the ETag (comma
@@ -80,24 +81,26 @@ cloud revision; without it, a desktop one. Cadence is built from `cron_string` o
 
 `generator.render_markdown(DetailsFacts)`: sections in fixed order (About, How to start, Things you can ask,
 Commands, Runs on its own, Skills and plugins, Connects to, Also offers, What's new); empty sections are
-dropped, none at all gives `EMPTY_SUMMARY`. `DetailsFacts` has no prompt or secret field. Author text is
+dropped (How to start also when the stripped entrypoint equals `ENTRYPOINT_PLACEHOLDER`), none at all gives `EMPTY_SUMMARY`. `DetailsFacts` has no prompt or secret field. Author text is
 escaped (`\ [ ] < >`), block markers neutralised.
 
 ## Live cache (`cache.py`)
 
 Columns on `agent_environment` (all nullable, no backfill): `agent_details_format` (String 16),
 `agent_details_content` (Text, raw winner), `agent_details_warnings` (JSON), `agent_details_fetched_at`,
-`agent_details_error` (String 256, `adapter_error`). Same shape as the CLI-commands cache.
+`agent_details_error` (String 256, `adapter_error` or `timeout`). Same shape as the CLI-commands cache.
 
 - `AgentDetailsCacheService.fetch(env)`: probes both paths through the env adapter, resolves, persists. Both
   absent clears the cache. An adapter error records `agent_details_error` and keeps the previous copy.
-- `refresh_after_action(env, force)`: best-effort; skipped inside a 30 s per-env window (process-global
-  `_rate_limit_lock`) unless `force`.
-- `handle_post_action_event(event_data)`: forced when `changed_files` names `docs/AGENT_DETAILS.html` or <!-- nocheck -->
-  `.md` (env-core watches both; only environments rebuilt with the two watched paths report them, others rely on the post-action pull). Registered in the `app/main.py` lifespan for each pull-only `SyncedFile`
+- `fetch_bounded(env, db_session, timeout=REFRESH_TIMEOUT_SECONDS)`: `fetch` under `asyncio.wait_for` (10 s); never raises. A timeout persists `agent_details_error="timeout"` and the previous copy stays; any other error is logged at warning and returns `None`. Used by `refresh_after_action` and by the owner's refresh.
+- `refresh_after_action(env, force)`: best-effort, built on `fetch_bounded`; skipped inside a 30 s per-env window (process-global
+  `_rate_limit_lock`) unless `force`. Forced by `EnvironmentLifecycleManager` at environment start and by the rebuild command (`_rebuild_environment_background`) after the rebuild.
+- `handle_post_action_event(event_data)`: forced when the event type is in `_FORCING_EVENT_TYPES` (`STREAM_COMPLETED`, `STREAM_ERROR`, `STREAM_INTERRUPTED`, `CRON_COMPLETED_OK`, `CRON_ERROR`: the end of an action, when the agent may have written the file; the 30 s window opened by the activation pull used to swallow it), when `changed_files` names `docs/AGENT_DETAILS.html` or <!-- nocheck -->
+  `.md` (env-core watches both; only environments rebuilt with the two watched paths report them), or when a `WORKSPACE_FILES_CHANGED` names no files (legacy alias, older env image). Other events (`ENVIRONMENT_ACTIVATED`, `CRON_TRIGGER_SESSION`, a watcher signal naming other files) stay rate-limited. Failures are logged at warning. Registered in the `app/main.py` lifespan for each pull-only `SyncedFile`
   key through `_PULL_ONLY_HANDLERS`; the two keys share one handler, so the loop registers each distinct
   handler once per event.
-- Readers use `_custom_from_cache`; the adapter is never called on a read.
+- `AgentDetailsService.refresh_for_agent(session, user, agent_id)` (async): after the `for_agent` ownership check, calls `fetch_bounded` only when the agent is not an installed bundle and its active environment is `running`, then returns `for_agent` in the threadpool. Persisted `agent_details_error` values: `adapter_error`, `timeout`.
+- Readers use `_custom_from_cache`; the adapter is never called on a read. `STREAM_INTERRUPTED` is among the post-action events registered for every pull-only cache.
 
 ## Publish notices
 
@@ -112,6 +115,7 @@ logs them with `logger.warning`.
 `["catalog","items",uuid,"details",rev|"latest"]`, keeps the previous version's data while a pinned one
 loads) and `useAgentDetails(agentId)` (key `["agent", id, "details"]`, covered by publish invalidation). A 404
 resolves to `null` and the card hides; other errors retry once.
+`AgentDetailsCard` takes `variant` (`card` default, `plain` for the catalog item page: no card or header, Expand only). `useRefreshAgentDetails(agentId)` is a mutation on `POST /agents/{id}/details/refresh` (404 resolves to `null`) that writes its result into the `useAgentDetails` query entry. `AgentDetailsPreviewCard` Refresh calls it (`isRefreshing` = mutation pending or query fetching). `AgentDetailsOwnerDialog` (opened from the settings Information card in `AgentConfigTab`) mounts its body only while open, fires the mutation once per open, shows a loading state instead of cached data, then `AgentDetailsBody` with the Publisher's page / Platform summary switch (generated-only pages get a hint to ask the building agent for a custom page).
 `AgentDetailsView` renders HTML in `<iframe srcDoc sandbox="allow-popups allow-popups-to-escape-sandbox"
 referrerPolicy="no-referrer">` with an explicit white background (a frame follows the OS colour scheme, not
 the app skin); markdown goes through `AgentDetailsMarkdown`, a dedicated `react-markdown` + `rehype-sanitize`

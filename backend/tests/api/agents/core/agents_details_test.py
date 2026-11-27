@@ -18,6 +18,8 @@ Scenarios:
      the files clears it. No prompt or schedule prompt text leaks.
   2. Installed bundle: snapshot custom file + installed revision number; the
      installer's own workspace file is ignored; the publisher install stays live.
+  4. Refresh (POST /details/refresh): fresh read past the rate limit, 404 for
+     non-owners, stopped env / adapter error serve the cache.
   3. Access: non-owner and unknown id → identical 404; superuser → 200;
      ETag header == body etag, 304 on If-None-Match.
 
@@ -32,7 +34,11 @@ from sqlmodel import Session
 from app.core.config import settings
 from tests.stubs.environment_adapter_stub import EnvironmentTestAdapter
 from tests.utils.agent import create_agent_via_api, get_agent, update_agent
-from tests.utils.agent_details import clear_agent_details_rate_limit, get_agent_details
+from tests.utils.agent_details import (
+    clear_agent_details_rate_limit,
+    get_agent_details,
+    refresh_agent_details,
+)
 from tests.utils.background_tasks import drain_tasks
 from tests.utils.bundle import install_bundle, make_bundle_public, make_user_and_headers
 from tests.utils.environment import set_environment_auth_token, stop_environment
@@ -291,3 +297,128 @@ def test_access_and_conditional_get(
     # ── Phase 4: superuser ──────────────────────────────────────────
     su = get_agent_details(client, superuser_token_headers, agent_id)
     assert su.json() == r.json()
+
+
+# ── Scenario 4: the owner's explicit refresh ─────────────────────────────
+
+REFRESH_KEYS = {
+    "source", "format", "content", "generated", "warnings", "revision_number", "etag",
+}
+
+
+def test_refresh_reads_the_running_env_past_the_rate_limit(
+    client: TestClient,
+    superuser_token_headers: dict[str, str],
+    patch_environment_adapter,
+) -> None:
+    """
+      1. Activation cached the first file; the env file then changes.
+      2. GET still serves the old copy; POST /details/refresh returns the new
+         one (past the 30 s limit), with ETag + Cache-Control and no extra keys.
+      3. A following GET serves the refreshed copy.
+    """
+    _, headers = make_developer(client, superuser_token_headers)
+    adapter = _route_adapter(patch_environment_adapter, {MD_PATH: b"# First\n"})
+    agent = create_agent_via_api(client, headers, name="Refreshable")
+    drain_tasks()
+    agent_id = agent["id"]
+    assert get_agent_details(client, headers, agent_id).json()["content"] == "# First\n"
+
+    adapter.workspace_files[MD_PATH] = b"# Fresh\n"
+    assert get_agent_details(client, headers, agent_id).json()["content"] == "# First\n"
+
+    r = refresh_agent_details(client, headers, agent_id)
+    body = r.json()
+    assert set(body) == REFRESH_KEYS
+    assert (body["source"], body["format"], body["content"]) == (
+        "custom", "markdown", "# Fresh\n",
+    )
+    assert body["revision_number"] is None
+    assert r.headers["etag"] == body["etag"]
+    assert r.headers["cache-control"] == "private, no-cache"
+    assert get_agent_details(client, headers, agent_id).json() == body
+
+
+def test_refresh_ignores_if_none_match(
+    client: TestClient,
+    superuser_token_headers: dict[str, str],
+    patch_environment_adapter,
+) -> None:
+    """Refresh never answers 304, even with the current ETag."""
+    _, headers = make_developer(client, superuser_token_headers)
+    _route_adapter(patch_environment_adapter, {MD_PATH: b"# Same\n"})
+    agent = create_agent_via_api(client, headers, name="No 304")
+    drain_tasks()
+    etag = get_agent_details(client, headers, agent["id"]).json()["etag"]
+    h = {**headers, "If-None-Match": etag}
+    r = client.post(f"{API}/agents/{agent['id']}/details/refresh", headers=h)
+    assert r.status_code == 200, r.text
+    assert r.json()["etag"] == etag
+
+
+def test_refresh_is_404_for_a_non_owner_and_unknown_id(
+    client: TestClient,
+    superuser_token_headers: dict[str, str],
+    patch_environment_adapter,
+) -> None:
+    """Non-owner and unknown id → the same 404; a superuser → 200."""
+    _, owner = make_developer(client, superuser_token_headers)
+    _, other = make_developer(client, superuser_token_headers)
+    _route_adapter(patch_environment_adapter)
+    agent = create_agent_via_api(client, owner, name="Guarded refresh")
+    drain_tasks()
+    agent_id = agent["id"]
+
+    denied = refresh_agent_details(client, other, agent_id, expected_status=404)
+    assert denied.json() == NOT_FOUND
+    unknown = refresh_agent_details(client, owner, str(uuid.uuid4()), expected_status=404)
+    assert unknown.content == denied.content
+    owner_body = refresh_agent_details(client, owner, agent_id).json()
+    assert refresh_agent_details(
+        client, superuser_token_headers, agent_id
+    ).json() == owner_body
+
+
+def test_refresh_on_a_stopped_env_serves_the_cache_without_starting_it(
+    client: TestClient,
+    superuser_token_headers: dict[str, str],
+    patch_environment_adapter,
+) -> None:
+    """A stopped env is not read and not started: the cached copy answers."""
+    _, headers = make_developer(client, superuser_token_headers)
+    adapter = _route_adapter(patch_environment_adapter, {MD_PATH: b"# Cached\n"})
+    agent = create_agent_via_api(client, headers, name="Stopped refresh")
+    drain_tasks()
+    agent_id = agent["id"]
+    env_id = get_agent(client, headers, agent_id)["active_environment_id"]
+    cached = get_agent_details(client, headers, agent_id).json()
+    stop_environment(client, headers, env_id)
+
+    adapter.workspace_files[MD_PATH] = b"# Changed while stopped\n"
+    body = refresh_agent_details(client, headers, agent_id).json()
+    assert body == cached
+    assert get_agent(client, headers, agent_id)["active_environment_id"] == env_id
+    envs = client.get(f"{API}/agents/{agent_id}/environments", headers=headers)
+    if envs.status_code == 200:
+        data = envs.json()
+        items = data["data"] if isinstance(data, dict) else data
+        assert all(e["status"] != "running" for e in items if e["id"] == env_id)
+
+
+def test_refresh_adapter_error_and_timeout_serve_the_cache(
+    client: TestClient,
+    superuser_token_headers: dict[str, str],
+    patch_environment_adapter,
+) -> None:
+    """An adapter error answers 200 with the cached copy (timeout: unit test)."""
+    _, headers = make_developer(client, superuser_token_headers)
+    adapter = _route_adapter(patch_environment_adapter, {MD_PATH: b"# Kept\n"})
+    agent = create_agent_via_api(client, headers, name="Flaky refresh")
+    drain_tasks()
+    agent_id = agent["id"]
+    cached = get_agent_details(client, headers, agent_id).json()
+    async def _broken(path: str):  # noqa: ARG001 — adapter signature
+        raise RuntimeError("env unreachable")
+
+    adapter.fetch_workspace_item_with_meta = _broken
+    assert refresh_agent_details(client, headers, agent_id).json() == cached

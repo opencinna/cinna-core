@@ -1,4 +1,4 @@
-import { useQuery } from "@tanstack/react-query"
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 
 import {
   type AgentDetailsPublic,
@@ -86,5 +86,23 @@ export function useAgentDetails(agentId: string) {
     queryFn: () =>
       nullOn404(() => AgentsService.getAgentDetails({ id: agentId })),
     retry: retryOnce,
+  })
+}
+
+/**
+ * A fresh read of the agent's own Details from its running environment
+ * (`POST /agents/{id}/details/refresh`). A stopped environment, a timeout or
+ * an environment error still answers 200 with the cached copy, so this never
+ * fails for an unreachable env. The result replaces the `useAgentDetails`
+ * cache entry, so every surface reading that query sees the fresh copy.
+ */
+export function useRefreshAgentDetails(agentId: string) {
+  const queryClient = useQueryClient()
+  return useMutation({
+    mutationFn: () =>
+      nullOn404(() => AgentsService.refreshAgentDetails({ id: agentId })),
+    onSuccess: (details) => {
+      queryClient.setQueryData(agentDetailsQueryKey(agentId), details)
+    },
   })
 }

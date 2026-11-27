@@ -37,3 +37,18 @@ def get_agent_details(
         f"agent details: expected {expected_status}, got {r.status_code}: {r.text}"
     )
     return r
+
+
+def refresh_agent_details(
+    client: TestClient,
+    headers: dict[str, str],
+    agent_id: str,
+    *,
+    expected_status: int = 200,
+):
+    """``POST /agents/{id}/details/refresh``; returns the raw response."""
+    r = client.post(f"{API}/agents/{agent_id}/details/refresh", headers=headers)
+    assert r.status_code == expected_status, (
+        f"agent details refresh: expected {expected_status}, got {r.status_code}: {r.text}"
+    )
+    return r

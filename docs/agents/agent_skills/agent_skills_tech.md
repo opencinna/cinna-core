@@ -624,7 +624,7 @@ choose one remedy for the shared code was wrong half the time.
 `app/main.py` maps registry key `"skills"` →
 `AgentSkillsService.handle_post_action_event` in `_PULL_ONLY_HANDLERS`, and the
 loop over `pull_only_files()` subscribes it to the same event set every pull-only
-cache uses (`ENVIRONMENT_ACTIVATED`, `STREAM_COMPLETED` / `STREAM_ERROR`, the
+cache uses (`ENVIRONMENT_ACTIVATED`, `STREAM_COMPLETED` / `STREAM_INTERRUPTED` / `STREAM_ERROR`, the
 `CRON_*` family, `WORKSPACE_FILES_CHANGED`).
 
 A `WORKSPACE_FILES_CHANGED` whose `changed_files` names `skills/` sets

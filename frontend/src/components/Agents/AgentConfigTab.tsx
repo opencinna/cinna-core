@@ -3,6 +3,7 @@ import { Info, ScrollText } from "lucide-react"
 import { useCallback, useState } from "react"
 
 import type { AgentPublic } from "@/client"
+import { AgentDetailsOwnerDialog } from "@/components/AgentDetails/AgentDetailsOwnerDialog"
 import { Button } from "@/components/ui/button"
 import {
   Card,
@@ -48,6 +49,7 @@ export function AgentConfigTab({
   const [refinerModalOpen, setRefinerModalOpen] = useState(false)
   const [triggerPromptModalOpen, setTriggerPromptModalOpen] = useState(false)
   const [examplePromptsModalOpen, setExamplePromptsModalOpen] = useState(false)
+  const [detailsOpen, setDetailsOpen] = useState(false)
 
   const openWithRefresh = useCallback(
     (setter: (open: boolean) => void) => {
@@ -90,6 +92,9 @@ export function AgentConfigTab({
                 onClick={() => openWithRefresh(setExamplePromptsModalOpen)}
               >
                 Example Prompts
+              </Button>
+              <Button variant="outline" onClick={() => setDetailsOpen(true)}>
+                Details
               </Button>
             </div>
           </CardContent>
@@ -198,6 +203,12 @@ export function AgentConfigTab({
         open={workflowModalOpen}
         onClose={() => setWorkflowModalOpen(false)}
         readOnly={readOnly}
+      />
+      <AgentDetailsOwnerDialog
+        open={detailsOpen}
+        onOpenChange={setDetailsOpen}
+        agentId={agent.id}
+        agentName={agent.name}
       />
       <EditRefinerPromptModal
         agentId={agent.id}

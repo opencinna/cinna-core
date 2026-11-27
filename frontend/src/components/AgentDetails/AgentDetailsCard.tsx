@@ -50,6 +50,13 @@ interface AgentDetailsCardProps {
   /** The owner's preview lists Details-file problems above the pane. */
   showWarnings?: boolean
   refresh?: { onRefresh: () => void; isRefreshing: boolean }
+  /**
+   * "plain" drops the card chrome and header: the document sits directly on
+   * the page, with only an Expand button (at the end of the source switch
+   * row when there is one). Ignores `title`, `description`, `showWarnings`
+   * and `refresh`. Default "card".
+   */
+  variant?: "card" | "plain"
 }
 
 function HeaderIconButton({
@@ -104,6 +111,7 @@ export function AgentDetailsCard({
   description,
   showWarnings = false,
   refresh,
+  variant = "card",
 }: AgentDetailsCardProps) {
   const [shown, setShown] = useState<AgentDetailsShown>("custom")
   const [expanded, setExpanded] = useState(false)
@@ -120,6 +128,54 @@ export function AgentDetailsCard({
   const warnings = showWarnings
     ? Array.from(new Set(details?.warnings ?? []))
     : []
+
+  const dialog = details && (
+    <AgentDetailsExpandDialog
+      open={expanded}
+      onOpenChange={setExpanded}
+      details={details}
+      shown={shown}
+      onShownChange={setShown}
+      subjectName={subjectName}
+    />
+  )
+
+  const expandButton = (
+    <HeaderIconButton label="Expand" onClick={() => setExpanded(true)}>
+      <Maximize2 className="h-3.5 w-3.5" />
+    </HeaderIconButton>
+  )
+
+  if (variant === "plain") {
+    return (
+      <div className="space-y-3">
+        {details ? (
+          <>
+            {details.source !== "custom" && (
+              <div className="flex justify-end">{expandButton}</div>
+            )}
+            <AgentDetailsBody
+              switchTrailing={expandButton}
+              details={details}
+              shown={shown}
+              onShownChange={setShown}
+              size="card"
+              subjectName={subjectName}
+            />
+          </>
+        ) : error && !isLoading ? (
+          <QueryErrorAlert
+            error={error}
+            fallback="Couldn't load the details"
+            onRetry={onRetry}
+          />
+        ) : (
+          <Skeleton className="h-[420px] w-full rounded-md" />
+        )}
+        {dialog}
+      </div>
+    )
+  }
 
   return (
     <Card>
@@ -183,16 +239,7 @@ export function AgentDetailsCard({
           <Skeleton className="h-[420px] w-full rounded-md" />
         )}
       </CardContent>
-      {details && (
-        <AgentDetailsExpandDialog
-          open={expanded}
-          onOpenChange={setExpanded}
-          details={details}
-          shown={shown}
-          onShownChange={setShown}
-          subjectName={subjectName}
-        />
-      )}
+      {dialog}
     </Card>
   )
 }

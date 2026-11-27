@@ -372,10 +372,13 @@ async def lifespan(app: FastAPI):
     # Gap 1 (STATUS.md was previously not pulled on activation; CLI commands
     # already was). Per-env rate limiting inside refresh_after_action dedupes
     # bursts. Each event carries ``environment_id`` in meta.
+    # ``STREAM_INTERRUPTED`` is emitted *instead of* STREAM_COMPLETED for a
+    # stopped turn, which may still have written files before the stop.
     _POST_ACTION_EVENTS = (
         EventType.ENVIRONMENT_ACTIVATED,
         EventType.STREAM_COMPLETED,
         EventType.STREAM_ERROR,
+        EventType.STREAM_INTERRUPTED,
         EventType.CRON_COMPLETED_OK,
         EventType.CRON_TRIGGER_SESSION,
         EventType.CRON_ERROR,

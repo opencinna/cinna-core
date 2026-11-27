@@ -183,6 +183,32 @@ def get_agent_details(
     return details
 
 
+@router.post("/{id}/details/refresh", response_model=AgentDetailsPublic)
+async def refresh_agent_details(
+    session: SessionDep,
+    current_user: CurrentUser,
+    response: Response,
+    id: uuid.UUID,
+) -> AgentDetailsPublic:
+    """
+    The agent's Details page after a fresh read of ``docs/AGENT_DETAILS.html``
+    / ``.md`` from its running environment (bounded to a few seconds, past the
+    background rate limit). A stopped environment is never started, and a
+    stopped, slow or failing one answers with the cached copy, same as
+    ``GET /agents/{id}/details``. An installed bundle answers from its
+    installed revision unchanged. 404 unless the caller owns the agent (or is
+    an active superuser).
+    """
+    try:
+        details = await AgentDetailsService.refresh_for_agent(
+            session, current_user, id
+        )
+    except AgentDetailsNotFoundError:
+        raise HTTPException(status_code=404, detail=AGENT_NOT_FOUND_DETAIL)
+    response.headers.update(cache_headers(details.etag))
+    return details
+
+
 @router.post(
     "/",
     response_model=AgentPublic,

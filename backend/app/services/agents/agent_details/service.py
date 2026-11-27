@@ -10,8 +10,9 @@
   custom file and credential slots from the installed revision.
 
 A missing snapshot, repo or commit degrades to the revision-row facts with no
-custom file; it never errors. Everything here is sync: routes run it in the
-threadpool.
+custom file; it never errors. Everything here is sync (routes run it in the
+threadpool) except :meth:`AgentDetailsService.refresh_for_agent`, the owner's
+explicit fresh read of a running environment.
 """
 
 from __future__ import annotations
@@ -346,22 +347,35 @@ class AgentDetailsService:
     # ── Agent ──────────────────────────────────────────────────────
 
     @staticmethod
-    def for_agent(
-        session: Session, user: User, agent_id: uuid.UUID
-    ) -> AgentDetailsPublic:
-        """Details of an agent the caller owns (or any agent, for an active
-        superuser). Raises :class:`AgentDetailsNotFoundError` otherwise."""
+    def _readable_agent(session: Session, user: User, agent_id: uuid.UUID) -> Agent:
+        """The agent when the caller owns it (or is an active superuser).
+        Raises :class:`AgentDetailsNotFoundError` otherwise."""
         agent = session.get(Agent, agent_id)
         allowed = agent is not None and (
             agent.owner_id == user.id or (user.is_superuser and user.is_active)
         )
         if not allowed:
             raise AgentDetailsNotFoundError(AGENT_NOT_FOUND_DETAIL)
-        env = (
+        return agent
+
+    @staticmethod
+    def _active_environment(
+        session: Session, agent: Agent
+    ) -> AgentEnvironment | None:
+        return (
             session.get(AgentEnvironment, agent.active_environment_id)
             if agent.active_environment_id
             else None
         )
+
+    @staticmethod
+    def for_agent(
+        session: Session, user: User, agent_id: uuid.UUID
+    ) -> AgentDetailsPublic:
+        """Details of an agent the caller owns (or any agent, for an active
+        superuser). Raises :class:`AgentDetailsNotFoundError` otherwise."""
+        agent = AgentDetailsService._readable_agent(session, user, agent_id)
+        env = AgentDetailsService._active_environment(session, agent)
         installed = AgentDetailsService._installed_revision(session, agent)
         facts = AgentDetailsService._facts_from_agent(session, agent, env, installed)
         if installed is not None:
@@ -376,6 +390,35 @@ class AgentDetailsService:
                 )
             return _answer(facts, custom, installed.revision_number)
         return _answer(facts, AgentDetailsService._custom_from_cache(env), None)
+
+    @staticmethod
+    async def refresh_for_agent(
+        session: Session, user: User, agent_id: uuid.UUID
+    ) -> AgentDetailsPublic:
+        """:meth:`for_agent` after a fresh read of the live custom file.
+
+        The read happens only for a live agent (not an installed bundle, whose
+        file is its installed revision's) whose active environment is
+        ``running``; it bypasses the post-action rate limit, never starts an
+        environment and is bounded by ``REFRESH_TIMEOUT_SECONDS``. A stopped
+        environment, a timeout or an adapter error answers from the cache.
+        Raises :class:`AgentDetailsNotFoundError` like :meth:`for_agent`.
+        """
+        from starlette.concurrency import run_in_threadpool
+
+        from app.services.agents.agent_details.cache import AgentDetailsCacheService
+
+        agent = AgentDetailsService._readable_agent(session, user, agent_id)
+        env = AgentDetailsService._active_environment(session, agent)
+        if (
+            env is not None
+            and env.status == "running"
+            and AgentDetailsService._installed_revision(session, agent) is None
+        ):
+            await AgentDetailsCacheService.fetch_bounded(env, db_session=session)
+        return await run_in_threadpool(
+            AgentDetailsService.for_agent, session, user, agent_id
+        )
 
     @staticmethod
     def _installed_revision(

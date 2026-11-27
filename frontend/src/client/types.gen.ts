@@ -11570,6 +11570,12 @@ export type AgentsGetAgentDetailsData = {
 
 export type AgentsGetAgentDetailsResponse = (AgentDetailsPublic);
 
+export type AgentsRefreshAgentDetailsData = {
+    id: string;
+};
+
+export type AgentsRefreshAgentDetailsResponse = (AgentDetailsPublic);
+
 export type AgentsCreateAgentWithFlowData = {
     requestBody: AgentCreateFlowRequest;
 };

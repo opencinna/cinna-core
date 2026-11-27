@@ -54,7 +54,7 @@ The platform summary is fixed-order markdown, with empty sections left out, and 
 | Section | Source |
 |---------|--------|
 | About | description |
-| How to start | entrypoint prompt, as a quote |
+| How to start | entrypoint prompt, as a quote; left out when the entrypoint is still the untouched template placeholder |
 | Things you can ask | example prompts |
 | Commands | the agent's CLI commands (`/run:<name>`), see [CLI Commands](../../agents/cli_commands/cli_commands.md) |
 | Runs on its own | schedules, cadence worded from the cron string only; a disabled schedule is marked "paused", on live, revision and desktop-snapshot answers alike |
@@ -77,9 +77,17 @@ so the summary emits no links, images or raw HTML.
 | Installed bundle (an agent installed from the catalog) | the **installed** revision's snapshot, with that revision's credential slots | the installed revision's number |
 
 Reading never starts an environment. For a live agent the custom file comes from a cache on the active
-environment, refreshed after any backend-triggered action, and at once when the environment reports a change
-to either reserved path; a stopped environment shows the last copy. See the
-[tech doc](agent_details_tech.md).
+environment. The cache is pulled when the environment starts or is rebuilt, at the end of every session turn
+(finished, failed or stopped) and scheduled run, and at once when the environment reports a change to either
+reserved path; a stopped environment shows the last copy. The owner can also ask for a fresh read of a
+running environment (the Details dialog and the Bundle tab's Refresh do). See the [tech doc](agent_details_tech.md).
+
+Two rules, by decision:
+
+- **Catalog Details stay the published version**, including in the Desktop app: they never show the
+  publisher's working copy.
+- **The agent's own Details show the latest from its environment**: what the workspace holds now, not
+  the version last published.
 
 ## Access
 
@@ -92,14 +100,15 @@ to either reserved path; a stopped environment shows the last copy. See the
 ## Surfaces in the web app
 
 - **Install page**: a Details card above the credentials form (fixed-height pane, Expand opens a dialog).
-- **Catalog item page** (desktop items only): the card follows the version picked in the Versions Sheet; the 404 case hides the card. Cloud items redirect to the install page, whose card always shows the latest version.
-- **Bundle tab (owner)**: "Details preview" of the last pulled copy of the file (the database cache, not a
-  live read), with a Refresh button and an alert that lists file problems (`both_present`, `too_large`,
+- **Catalog item page** (desktop items only): the page shows the Details document directly, without card chrome or header (only an Expand button above it); it follows the version picked in the Versions Sheet; the 404 case hides the card. Cloud items redirect to the install page, whose card always shows the latest version.
+- **Agent settings, Information card (owner)**: a "Details" button opens a dialog that reads the latest copy from the agent's environment on every open (a loading state, no cached page shown meanwhile). With a custom page it offers the Publisher's page / Platform summary switch; with none it shows the platform summary and tells the owner to ask the building agent for a custom page. A stopped environment shows the last cached copy.
+- **Bundle tab (owner)**: "Details preview" of the file (opens on the cached copy), with a Refresh button that does a fresh read from the running environment and an alert that lists file problems (`both_present`, `too_large`,
   `invalid_encoding`) before publishing. The `both_present` alert text is neutral and never names the
-  winner. Edits arrive when the env-core watcher reports them (only on environments rebuilt with the two
-  watched paths) or on the next activation, session or cron run, subject to the 30 s per-env rate limit
-  unless the change names the path. Refresh re-reads the cache and does not contact the environment. A
-  deletion outside a session shows only after the next post-action pull.
+  winner. Without a Refresh, edits arrive when the env-core watcher reports them (only on environments
+  rebuilt with the two watched paths) or on the next start, rebuild, or end of a session turn or cron run.
+  Refresh reads the running environment (never starting it), waits at most a few seconds, and falls back to
+  the cached copy when the environment is stopped, slow or failing; for an installed bundle it changes nothing,
+  since that page is the installed revision's.
 - A publisher's HTML page renders in a sandboxed frame (no scripts, no same-origin); markdown renders
   through a dedicated sanitising renderer that blocks raw HTML, non-http(s) links and images.
 
@@ -121,4 +130,5 @@ through the git source only logs them.
 
 ## Changelog
 
+- Own-agent Details are fresh: the owner's Details dialog and the Bundle tab Refresh read the running environment (`POST /agents/{id}/details/refresh`); the cache is also pulled at environment start and after a rebuild, and every end of a turn (including a stopped one) pulls regardless of the 30 s window. Catalog Details stay the published version.
 - First version: reserved file, generated summary, catalog, agent and publish-notice surfaces, discovery flag.

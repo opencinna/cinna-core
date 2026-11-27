@@ -26,6 +26,7 @@ from unittest.mock import patch
 
 import pytest
 
+from app.models.events.event import EventType
 from app.services.agents.agent_details import cache as _mod
 from app.services.agents.agent_details.cache import AgentDetailsCacheService
 from app.services.agents.agent_details.custom_file import (
@@ -225,7 +226,7 @@ def test_a_successful_fetch_clears_a_previous_error() -> None:
 # ── refresh / post-action event ──────────────────────────────────────────
 
 
-def _run_event(env, changed_files=None, *, event_meta=None) -> list:
+def _run_event(env, changed_files=None, *, event_meta=None, event_type=None) -> list:
     """Run handle_post_action_event against ``env``; return fetch calls."""
     calls: list = []
 
@@ -245,7 +246,10 @@ def _run_event(env, changed_files=None, *, event_meta=None) -> list:
         patch.object(AgentDetailsCacheService, "fetch", side_effect=_fake_fetch),
         patch("app.core.db.create_session", _create_session),
     ):
-        asyncio.run(AgentDetailsCacheService.handle_post_action_event({"meta": meta}))
+        asyncio.run(AgentDetailsCacheService.handle_post_action_event(
+                {"meta": meta, **({"type": event_type} if event_type else {})}
+            )
+        )
     return calls
 
 
@@ -273,3 +277,81 @@ def test_rate_limit_window_expires() -> None:
     env = _env()
     _mod._rate_limit_lock[env.id] = datetime.now(UTC).replace(year=2000)
     assert not AgentDetailsCacheService.is_rate_limited(env.id)
+
+
+@pytest.mark.parametrize(
+    "event_type",
+    [
+        EventType.STREAM_COMPLETED,
+        EventType.STREAM_ERROR,
+        EventType.STREAM_INTERRUPTED,
+        EventType.CRON_COMPLETED_OK,
+        EventType.CRON_ERROR,
+    ],
+)
+def test_post_action_events_force_past_the_limit(event_type) -> None:
+    env = _env()
+    AgentDetailsCacheService._mark_rate_limit(env.id)
+    assert _run_event(env, event_type=event_type) == [env.id]
+
+
+def test_watcher_event_forces_only_for_empty_or_details_paths() -> None:
+    env = _env()
+    wfc = EventType.WORKSPACE_FILES_CHANGED
+    AgentDetailsCacheService._mark_rate_limit(env.id)
+    assert _run_event(env, [], event_type=wfc) == [env.id]
+    assert _run_event(env, event_type=wfc) == [env.id]  # no changed_files at all
+    assert _run_event(env, ["skills/", DETAILS_MD_PATH], event_type=wfc) == [env.id]
+    assert _run_event(env, [DETAILS_HTML_PATH], event_type=wfc) == [env.id]
+    assert _run_event(env, ["docs/CLI_COMMANDS.yaml"], event_type=wfc) == []
+
+
+@pytest.mark.parametrize(
+    "event_type", [EventType.ENVIRONMENT_ACTIVATED, EventType.CRON_TRIGGER_SESSION]
+)
+def test_activation_and_cron_trigger_stay_rate_limited(event_type) -> None:
+    env = _env()
+    AgentDetailsCacheService._mark_rate_limit(env.id)
+    assert _run_event(env, event_type=event_type) == []
+    assert _run_event(env, ["docs/CLI_COMMANDS.yaml"], event_type=event_type) == []
+
+
+def test_event_without_type_respects_the_rate_limit() -> None:
+    env = _env()
+    AgentDetailsCacheService._mark_rate_limit(env.id)
+    assert _run_event(env) == []
+
+
+def test_fetch_bounded_times_out_and_returns_none() -> None:
+    env = _env()
+
+    class _Hang(_FakeAdapter):
+        async def fetch_workspace_item_with_meta(self, path: str):
+            await asyncio.sleep(5)
+
+    with _adapter(_Hang({})):
+        result = asyncio.run(
+            AgentDetailsCacheService.fetch_bounded(
+                env, db_session=_FakeSession(env), timeout=0.05
+            )
+        )
+    assert result is None
+    assert env.agent_details_content is None
+    assert env.agent_details_error == "timeout"
+
+
+def test_timeout_keeps_the_previous_copy_and_records_the_error() -> None:
+    env = _env(agent_details_format="markdown", agent_details_content="# Old\n")
+
+    class _Hang(_FakeAdapter):
+        async def fetch_workspace_item_with_meta(self, path: str):
+            await asyncio.sleep(5)
+
+    with _adapter(_Hang({})):
+        asyncio.run(
+            AgentDetailsCacheService.fetch_bounded(
+                env, db_session=_FakeSession(env), timeout=0.05
+            )
+        )
+    assert env.agent_details_content == "# Old\n"
+    assert env.agent_details_error == "timeout"

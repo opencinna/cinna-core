@@ -156,6 +156,7 @@ function CatalogItemRoute() {
                   error={details.error}
                   onRetry={() => details.refetch()}
                   subjectName={item.display_name || item.name}
+                  variant="plain"
                 />
                 <ReleaseNotesCard revision={shownRevision} />
               </div>
