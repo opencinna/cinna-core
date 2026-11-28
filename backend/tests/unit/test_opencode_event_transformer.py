@@ -217,39 +217,51 @@ class TestToolLifecycle:
 
         assert "cwd" not in json.dumps(events[0].metadata["tool_input"])
 
-    def test_update_for_an_unseen_call_is_named_from_its_kind_not_its_title(self, transformer):
+    # Unseen-call shapes below are the in_progress/failed updates OpenCode
+    # 2.2.5 sends (Kind/MCP probe): ``title`` is the tool name, or the
+    # command for shell; a completed update carries neither kind nor title.
+    @pytest.mark.parametrize("kind,title,expected", [
+        ("read", "read", "read"), ("edit", "edit", "edit"), ("edit", "write", "write"),
+        ("execute", "echo hi", "bash"), ("fetch", "webfetch", "webfetch"),
+        ("edit", "Child task: edit", "edit"),
+    ])
+    def test_unseen_call_named_from_kind_when_title_confirms_a_builtin(self, transformer, kind, title, expected):
         events = _run(transformer, [
+            {"sessionUpdate": "tool_call_update", "toolCallId": "c", "status": "in_progress",
+             "title": title, "kind": kind},
             {"sessionUpdate": "tool_call_update", "toolCallId": "c", "status": "completed",
-             "title": "https://example.com", "kind": "fetch",
              "content": [{"type": "content", "content": {"type": "text", "text": "ok"}}]},
         ])
 
         assert [e.type for e in events] == [SDKEventType.TOOL_USE, SDKEventType.TOOL_RESULT]
-        assert events[0].tool_name == "webfetch"
+        assert events[0].tool_name == expected
         assert "tool_name_unknown" not in events[0].metadata
+        assert events[1].metadata["tool_name"] == expected
 
-    def test_unseen_call_with_a_path_title_is_named_from_kind(self, transformer):
-        events = _run(transformer, [
-            {"sessionUpdate": "tool_call_update", "toolCallId": "c", "status": "completed",
-             "title": "/app/workspace/notes.md", "kind": "edit",
-             "content": [{"type": "content", "content": {"type": "text", "text": "ok"}}]},
-        ])
-
-        assert events[0].tool_name == "edit"
-        assert "tool_name_unknown" not in events[0].metadata
-        assert events[1].metadata["tool_name"] == "edit"
-
-    @pytest.mark.parametrize("kind,expected", [
-        ("read", "read"), ("edit", "edit"),
-        ("execute", "bash"), ("fetch", "webfetch"),
+    @pytest.mark.parametrize("kind,title", [
+        # MCP server "apply" + tool "patch": OpenCode gives it kind edit.
+        ("edit", "apply_patch"), ("edit", "Apply_Patch"),
+        # A kind whose title is not that kind's built-in.
+        ("edit", "/app/workspace/notes.md"), ("read", "probe_read"),
+        ("fetch", "https://example.com"), ("edit", ""),
     ])
-    def test_unseen_call_kinds_map_to_builtin_names(self, transformer, kind, expected):
+    def test_unseen_call_with_an_unconfirmed_kind_is_an_unknown_tool(self, transformer, kind, title):
         events = _run(transformer, [
             {"sessionUpdate": "tool_call_update", "toolCallId": "c", "status": "in_progress",
-             "title": "some human label", "kind": kind},
+             "title": title, "kind": kind},
         ])
 
-        assert events[0].tool_name == expected
+        assert events[0].tool_name == "tool"
+        assert events[0].metadata["tool_name_unknown"] is True
+
+    def test_seen_mcp_call_with_an_edit_kind_keeps_its_own_name(self, transformer):
+        events = _run(transformer, [
+            _tool_call("c", "apply_patch", title="apply_patch", kind="edit"),
+            _tool_update("c", "in_progress", raw_input={}),
+        ])
+
+        assert events[0].tool_name == "apply_patch"
+        assert "tool_name_unknown" not in events[0].metadata
 
     @pytest.mark.parametrize("kind", ["other", "think", "delete", "move", "switch_mode", "search", None])
     def test_unseen_call_of_another_kind_is_an_unknown_tool(self, transformer, kind):

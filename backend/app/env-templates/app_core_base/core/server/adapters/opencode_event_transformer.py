@@ -63,18 +63,34 @@ _TEXT_KINDS = {
     "agent_thought_chunk": SDKEventType.THINKING,
 }
 
-# ACP ``kind`` → unified tool name, for a ``tool_call_update`` whose
-# ``tool_call`` (and so its ``name``) was never seen. Only kinds OpenCode gives
-# to built-ins alone, mapped to a pre-allowed built-in of that kind (``edit``
-# also covers write/patch, ``read`` also list). ``search`` is left out: OpenCode may give it to MCP tools (Context7), and naming those ``grep`` would pre-approve them. The
-# ``title`` is never used: on an update it is a human label (a file path, a
-# command), not a tool name.
-_KIND_TOOL_NAMES = {
-    "read": "read",
-    "edit": "edit",
-    "execute": "bash",
-    "fetch": "webfetch",
+# Naming a ``tool_call_update`` whose ``tool_call`` (and so its ``name``) was
+# never seen. OpenCode 2.2.5 derives ``kind`` from the lowercased tool name
+# (``bash``→``shell``, ``apply_patch``→``patch``): ``shell`` → execute,
+# ``webfetch`` → fetch, ``edit``/``write``/``patch`` → edit, ``read`` → read,
+# anything else (every ``<server>_<tool>`` MCP tool) → other/search. One MCP
+# name still lands on a built-in kind: server ``apply`` + tool ``patch`` is
+# ``apply_patch`` → edit, and nothing in the update marks it as MCP. So a kind
+# names a built-in only when the update's ``title`` confirms it: on an
+# in_progress/failed update OpenCode sets ``title`` to the tool name (to the
+# command for shell; a child session prefixes ``"<child title>: "``).
+# ``execute`` needs no confirmation: no ``<server>_<tool>`` name lowercases to
+# ``shell``/``bash``. ``search`` is never mapped: OpenCode gives it to
+# Context7's MCP tools. Unconfirmed → unknown (see _tool_events).
+_EXECUTE_KIND_TOOL_NAME = "bash"
+_KIND_BUILTIN_TITLES = {
+    "read": ("read",),
+    "edit": ("edit", "write"),
+    "fetch": ("webfetch",),
 }
+
+
+def _kind_tool_name(kind: str, title: str) -> str:
+    """Built-in name of an unseen call from its ``kind`` and ``title``, or ""."""
+    if kind == "execute":
+        return _EXECUTE_KIND_TOOL_NAME
+    label = title.rsplit(": ", 1)[-1].strip().lower()
+    return label if label in _KIND_BUILTIN_TITLES.get(kind, ()) else ""
+
 
 # Name and metadata flag of a call whose tool cannot be told. The backend
 # does not flag a call carrying the flag in ``tools_needing_approval``.
@@ -275,9 +291,9 @@ class OpenCodeEventTransformer:
             call["input"] = raw_input
         if not call["name"]:
             # A tool_call_update for a call whose tool_call we never saw: name
-            # it from its kind when that names a built-in; otherwise it stays
-            # unknown (see _tool_events).
-            call["name"] = _KIND_TOOL_NAMES.get(call["kind"], "")
+            # it from its kind when the title confirms a built-in; otherwise it
+            # stays unknown (see _tool_events).
+            call["name"] = _kind_tool_name(call["kind"], call["title"])
         return call
 
     def _handle_tool_call(self, update: dict, session_id: str) -> list[SDKEvent]:
