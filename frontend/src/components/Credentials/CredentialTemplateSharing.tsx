@@ -59,6 +59,8 @@ const FORCE_PRIVATE_TYPES = new Set<string>([
   "gmeet_oauth_readonly",
   "gtasks_oauth",
   "google_service_account",
+  // An installer uploads their own secret file; the publisher's never ships.
+  "file",
 ])
 
 // Known credential_data field schemas per type. Source of truth — mirrors
@@ -273,30 +275,36 @@ export function CredentialTemplateSharing({
 
   return (
     <Card>
-      <CardHeader>
-        <div className="flex items-start justify-between">
-          <div className="space-y-1.5">
-            <CardTitle className="flex items-center gap-2">
-              <Files className="h-5 w-5" />
-              Share as Template
-            </CardTitle>
-            <CardDescription>
-              {allowTemplate
-                ? "Bundles that need this credential will ship its non-private fields as defaults; users fill in the private ones."
-                : "Enable to publish this credential as a template on bundles that require it."}
-            </CardDescription>
-          </div>
+      <CardHeader className="pb-3">
+        {/* The switch is the header action: on the title row, with the
+            description full width below, matching CredentialSharing. */}
+        <CardTitle className="flex items-center gap-2 min-w-0">
+          <Files className="h-5 w-5" />
+          Share as Template
           <Switch
             checked={allowTemplate}
             onCheckedChange={handleToggle}
             disabled={updateMutation.isPending}
             aria-label="Allow template sharing"
-            className="ml-4 mt-1"
+            className="ml-auto"
           />
-        </div>
+        </CardTitle>
+        <CardDescription>
+          {allowTemplate
+            ? "Bundles that need this credential will ship its non-private fields as defaults; users fill in the private ones."
+            : "Enable to publish this credential as a template on bundles that require it."}
+        </CardDescription>
       </CardHeader>
       <CardContent className="space-y-4">
-        {allowTemplate && isForcePrivateType && (
+        {allowTemplate && isForcePrivateType && credential.type === "file" && (
+          <p className="text-sm text-muted-foreground">
+            Each user uploads their own file, so the file is never shipped.
+            Only the credential's <span className="font-medium">name</span>{" "}
+            and <span className="font-medium">notes</span> go with the bundle
+            as setup instructions.
+          </p>
+        )}
+        {allowTemplate && isForcePrivateType && credential.type !== "file" && (
           <p className="text-sm text-muted-foreground">
             This credential type is per-user (each user authenticates
             themselves), so no field values are shared. Only the

@@ -8,12 +8,14 @@ import { z } from "zod"
 import type { CredentialPublic, CredentialWithData } from "@/client"
 import { CredentialsService } from "@/client"
 import NotFound from "@/components/Common/NotFound"
+import { QueryErrorAlert } from "@/components/Common/QueryErrorAlert"
 import { AgentApiConnectionScopesCard } from "@/components/Credentials/AgentApiConnectionScopesCard"
 import { AgentApiCredentialDetail } from "@/components/Credentials/AgentApiCredentialDetail"
 import { OAuthCredentialFields } from "@/components/Credentials/CredentialFields"
 import { ServiceUriField } from "@/components/Credentials/CredentialFields/ServiceUriField"
 import {
   ApiTokenCredentialForm,
+  FileCredentialView,
   GenericCredentialForm,
   OAuthCredentialForm,
   OdooCredentialForm,
@@ -99,6 +101,8 @@ function getCredentialTypeLabel(type: string): string {
       return "Agent REST API"
     case "mcp_provider":
       return "MCP Provider"
+    case "file":
+      return "Secret file"
     default:
       return type
   }
@@ -264,7 +268,12 @@ function OwnedCredentialView({
   }, [credential, form])
 
   useEffect(() => {
-    if (focusNameField && credential.type !== "ssh_key") {
+    // ssh_key and file land on their own first action, not the name.
+    if (
+      focusNameField &&
+      credential.type !== "ssh_key" &&
+      credential.type !== "file"
+    ) {
       form.setFocus("name", { shouldSelect: true })
     }
   }, [focusNameField, form, credential.type])
@@ -311,6 +320,13 @@ function OwnedCredentialView({
     "gmeet_oauth_readonly",
     "gtasks_oauth",
   ].includes(credential.type)
+
+  // file ("Secret file") has its own grid: the stored file's facts with
+  // Replace / Rename, a name / slot / notes form that never sends
+  // credential_data, and the sharing cards once a file is stored.
+  if (credential.type === "file") {
+    return <FileCredentialView credential={credential} />
+  }
 
   // ssh_key has its own dedicated edit surface: public key + fingerprint are
   // read-only with copy buttons, host_aliases / name / notes are editable, and
@@ -607,7 +623,12 @@ function CredentialDetail() {
   // decrypted secrets, so it should cross the wire when the page needs it and
   // not once per tab switch. Nothing here depends on focus-refetch — every
   // mutation that changes this data invalidates the key explicitly.
-  const { data: credentialWithData, isLoading: dataLoading } = useQuery({
+  const {
+    data: credentialWithData,
+    isLoading: dataLoading,
+    error: dataError,
+    refetch: refetchWithData,
+  } = useQuery({
     queryKey: ["credential-with-data", credentialId],
     queryFn: () =>
       CredentialsService.readCredentialWithData({ id: credentialId }),
@@ -726,6 +747,20 @@ function CredentialDetail() {
       <div className="p-6 md:p-8 overflow-y-auto">
         <div className="mx-auto max-w-7xl">
           <SharedCredentialView credential={credentialMeta} />
+        </div>
+      </div>
+    )
+  }
+
+  if (dataError) {
+    return (
+      <div className="p-6 md:p-8">
+        <div className="mx-auto max-w-7xl">
+          <QueryErrorAlert
+            error={dataError}
+            fallback="Could not load this credential"
+            onRetry={() => void refetchWithData()}
+          />
         </div>
       </div>
     )

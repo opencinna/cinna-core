@@ -67,6 +67,7 @@ const CREDENTIAL_TYPE_LABELS: Record<CredentialType, string> = {
   ssh_key: "SSH Key",
   agent_api: "Agent REST API",
   mcp_provider: "MCP Provider",
+  file: "Secret file",
 }
 
 // Read through a `Map` rather than indexing the object with a wire string: the

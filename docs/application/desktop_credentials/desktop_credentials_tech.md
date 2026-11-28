@@ -307,6 +307,7 @@ config-driven.
   request stage).
 - `POST /materialize` responses carry `Cache-Control: no-store`; `GET` list responses carry
   `Cache-Control: private, no-cache`.
+- `DesktopMaterializedCredential.secret_file` (`{filename, content_base64}` or `None`) carries a `file` credential's content; `entry.credential_data` carries metadata and the cloud `file_path`, which Desktop rewrites. An empty-draft file credential is delivered with `entry.credential_data == {}` and `secret_file: null`. The 10 MiB per-agent total does not bound a materialize request (up to 50 ids). `file` is in `LOCALLY_COMPATIBLE_TYPES`. See [Secret File Credentials](../../agents/agent_credentials/file_credentials_tech.md).
 - `DesktopMaterializedCredential.ssh_key` and `DesktopCredentialMaterializeResponse.owner_identity`
   are typed fields that are always `None` — kept in the schema only so an older Desktop client that
   still parses them does not break; neither `ssh_key` nor `mcp_provider` credentials, nor `agent_api` connections, are

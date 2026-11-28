@@ -78,13 +78,13 @@ Four locale/communication preference columns (migration adds these to `user`):
 ### Credential CRUD (triggers environment sync)
 - `backend/app/api/routes/credentials.py`
   - `POST /api/v1/credentials/` - Create credential (encrypts data)
-  - `PATCH /api/v1/credentials/{id}` - Update credential (triggers sync to all linked running environments)
+  - `PUT /api/v1/credentials/{id}` - Update credential (triggers sync to all linked running environments)
   - `DELETE /api/v1/credentials/{id}` - Delete credential (triggers sync to remove from environments)
 
 ### Agent-Credential Linking (triggers environment sync)
 - `backend/app/api/routes/agents.py`
   - `GET /api/v1/agents/{id}/credentials` - List all credentials linked to an agent. Decrypts each credential and returns `is_placeholder` (bool) + `status` (`"complete"` / `"incomplete"`, derived from `CredentialsService.check_credential_completeness`) alongside the standard credential fields. Used by `AgentCredentialsTab` to drive the per-row "Setup needed" badge and the summary alert
-  - `POST /api/v1/agents/{agent_id}/credentials/{credential_id}` - Link credential to agent
+  - `POST /api/v1/agents/{agent_id}/credentials/{credential_id}` - Link credential to agent. Attaching a `file` credential over the 10 MiB per-agent total is refused with 400 `detail={"code": "file_credentials_total_too_large", "message": ...}`; see [Secret File Credentials](file_credentials_tech.md)
   - `DELETE /api/v1/agents/{agent_id}/credentials/{credential_id}` - Unlink credential from agent
 
 ### User Details and Locale Endpoints
@@ -146,7 +146,7 @@ New service responsible for the `current_user` credentials.json block and the "U
 - `_sync_agent_data()` - Called after start/restart/rebuild, syncs prompts and credentials to container
 
 ### AgentEnvService (`backend/app/env-templates/app_core_base/core/server/agent_env_service.py`)
-- `update_credentials()` - Writes `credentials.json` and `README.md` to workspace/credentials/
+- `update_credentials()` - Writes `credentials.json` and `README.md` to workspace/credentials/. For `file` credentials it takes the sibling `secret_files` payload (`[{credential_id, filename, content_base64}]`): the files are written to `credentials/files/<id>/<filename>` first, `credentials.json` is replaced, and only then are stale files under `credentials/files/` swept. See [Secret File Credentials](file_credentials_tech.md)
 - `get_credentials_readme()` - Loads README content for inclusion in agent prompt
 
 ### PromptGenerator (`backend/app/env-templates/app_core_base/core/server/prompt_generator.py`)

@@ -58,6 +58,8 @@ Template sharing is designed for bundle publishers who want to pre-configure par
    - `template_prefilled_data` — the non-private values already present, shown as read-only context
 4. When the installer fills in the private fields via `PUT /agents/{agent_id}/setup-credentials/{credential_id}`, `CredentialsService.update_credential` runs a completeness check: if all required fields for the credential type now pass, `is_placeholder` is flipped to `False` (the same flip happens when the owner completes Google authorization for an OAuth placeholder in `handle_oauth_callback`). The runtime gate then re-runs; if the install is ready, `INSTALL_SETUP_COMPLETED` fires over WebSocket and the setup banner clears
 
+**Secret files are never templated.** `file` is in `PublishService._TEMPLATE_FORCE_PRIVATE_TYPES` (and the frontend mirror): the whole `credential_data` is dropped, the installer uploads their own file, and only the name and notes travel. If linking an installer's own file credential (or a publisher one) would take the install over the 10 MiB per-agent secret-file total, the provisioner falls back to a placeholder instead of failing the install. See [Secret File Credentials](file_credentials.md).
+
 **If the installer already owns a suitable credential:**
 
 The installer can choose `mode="use_existing"` on the install form. `_setup_install_credentials` detects this and skips template materialisation — linking the existing credential directly. The credential may be owned, directly shared, or reachable through a user group share; a group-reachable one is linked rather than swapped for a placeholder.

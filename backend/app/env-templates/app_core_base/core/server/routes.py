@@ -852,6 +852,7 @@ async def update_credentials(credentials: CredentialsUpdate):
             credentials_readme=credentials.credentials_readme,
             service_account_files=credentials.service_account_files,
             ssh_keys=credentials.ssh_keys,
+            secret_files=credentials.secret_files,
         )
 
         return {

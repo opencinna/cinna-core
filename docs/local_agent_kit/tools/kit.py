@@ -222,7 +222,10 @@ CREDENTIAL_TYPES = (
     "google_service_account",
     "api_token",
     "ssh_key",
+    "file",
 )
+# Contract 1.30.0: a `file` slot's optional `filename`, the platform's basename rule.
+CREDENTIAL_FILENAME_RE = re.compile(r"^[A-Za-z0-9._-]{1,128}$")
 SCHEDULE_TYPES = ("static_prompt", "script_trigger")
 
 PROMPT_KEYS = ("workflow", "entrypoint", "refiner")
@@ -1902,6 +1905,24 @@ def _validate_credentials(credentials: object, report: Report) -> None:
                 report.error(
                     f"{MANIFEST_NAME}: `{label}.env_prefix` must match ^[A-Z][A-Z0-9_]*_$."
                 )
+        filename = slot.get("filename")
+        if filename is not None:
+            if (
+                not isinstance(filename, str)
+                or not CREDENTIAL_FILENAME_RE.fullmatch(filename)
+                or filename in (".", "..")
+            ):
+                report.error(
+                    f"{MANIFEST_NAME}: `{label}.filename` must be a file name matching "
+                    "^[A-Za-z0-9._-]{1,128}$ (not . or ..)."
+                )
+            elif credential_type != "file":
+                # Contract 1.30.0. A WARNING: the reader matches on it only for a
+                # `file` slot, so elsewhere it is inert, not wrong.
+                report.warn(
+                    f"{MANIFEST_NAME}: `{label}.filename` is used only by a `file` slot; "
+                    f"it is ignored for type {credential_type!r}."
+                )
         fields = slot.get("fields")
         if fields is not None and (
             not isinstance(fields, list) or not all(isinstance(f, str) and f for f in fields)
@@ -2745,6 +2766,7 @@ SKILL_CREDENTIAL_TYPES = frozenset(
         "api_token",
         "ssh_key",
         "agent_api",
+        "file",
     }
 )
 

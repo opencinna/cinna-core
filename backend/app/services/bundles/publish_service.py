@@ -1253,6 +1253,8 @@ class PublishService:
         "gmeet_oauth_readonly",
         "gtasks_oauth",
         "google_service_account",
+        # file: an installer uploads their own secret file (D6).
+        "file",
     })
 
     # Per-type templatable allowlist. When a type has an entry, ONLY those

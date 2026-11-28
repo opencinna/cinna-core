@@ -12,6 +12,8 @@ docs:
   google SA tech: google_service_account_tech.md
   ssh key: ssh_key_credentials.md
   ssh key tech: ssh_key_credentials_tech.md
+  secret file: file_credentials.md
+  secret file tech: file_credentials_tech.md
   sharing: credential_sharing.md
   sharing tech: credential_sharing_tech.md
   security hardening: credential_security_hardening.md
@@ -45,6 +47,7 @@ Agents access user-provided credentials (email, APIs, databases, OAuth services)
 8. **google_service_account** - Google Service Account (private key JSON)
 9. **api_token** - Generic API Token (Bearer or Custom template)
 10. **ssh_key** - SSH key pair (generated or imported) materialized into `~/.ssh/` inside the agent container for `git clone git@…`, `ssh …`, etc. See [SSH Key Credentials](ssh_key_credentials.md).
+11. **file** - One uploaded secret file ("Secret file" in the web app: a certificate, a keystore, a config file), at most 1 MiB per file and 10 MiB per agent, delivered to the environment as a file under `credentials/files/` and never present in `credentials.json`. See [Secret File Credentials](file_credentials.md).
 
 ## User Stories / Flows
 
@@ -211,6 +214,7 @@ workspace/
 - [Credentials Whitelist](credentials_whitelist.md) - Three-layer security model, per-type allowed fields, whitelist vs blacklist rationale
 - [Google Service Account](google_service_account.md) - SA JSON key files, standalone file sync, file-path references in credentials.json
 - [Credential Sharing](credential_sharing.md) - User-to-user credential sharing with read-only access for recipients
+- [Secret File Credentials](file_credentials.md) - `file` credential type: upload limits, replace semantics, `secret_files` delivery, readers
 - [SSH Key Credentials](ssh_key_credentials.md) - SSH key pair credentials: generate/import, ~/.ssh/ materialization, known_hosts seeding, security model
 - [Agent Prompts](../agent_prompts/agent_prompts.md) - Credentials README included in building mode prompt <!-- TODO: create agent_prompts docs -->
 - [Agent Bundles & Installs](../agent_bundles/agent_bundles.md) - Install-time placeholder credentials and the runtime gate; the Credentials tab is the primary surface for resolving gate blocks after install

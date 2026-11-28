@@ -226,10 +226,10 @@ import threading
 from contextlib import contextmanager
 
 
-def test_helper_version_is_1_29_1_and_not_ahead_of_the_contract(reader) -> None:
+def test_helper_version_is_1_30_0_and_not_ahead_of_the_contract(reader) -> None:
     # HELPER_VERSION names the contract the helper last changed in; later
     # contracts that leave the helper alone do not move it.
-    assert reader.HELPER_VERSION == "1.29.1"
+    assert reader.HELPER_VERSION == "1.30.0"
     if KIT_SOURCE == "docs":
         contract = (SCRIPT.parents[3] / "CONTRACT_VERSION").read_text().strip()
         as_tuple = lambda v: tuple(int(p) for p in v.split("."))  # noqa: E731
@@ -973,3 +973,225 @@ def test_cleanup_does_not_remove_scratch_files_registered_under_another_pid(
     pid[0] -= 1  # the owner exits: now it is removed
     locked._remove_scratch_files()
     assert not path.exists()
+
+
+# ---------------------------------------------------------------------------
+# `file` credentials (contract 1.30.0): credential_file_path / credential_file_bytes
+# ---------------------------------------------------------------------------
+
+import base64  # noqa: E402
+
+
+def _file_entry(cid: str, filename: str, *, service_uri: str | None = None,
+                content: bytes | None = b"payload", name: str | None = None,
+                file_path: str | None = "auto", extra: dict | None = None) -> dict:
+    """A delivered `file` entry; writes the bytes under credentials/files/ when given."""
+    data: dict = {"filename": filename, "size": len(content or b"")}
+    if file_path == "auto":
+        file_path = f"credentials/files/{cid}/{filename}"
+    if file_path is not None:
+        data["file_path"] = file_path
+    entry = {"id": cid, "name": name or f"cred {cid}", "type": "file",
+             "service_uri": service_uri, "credential_data": data}
+    entry.update(extra or {})
+    return entry
+
+
+def _disk_file(reader, cid: str, filename: str, content: bytes) -> None:
+    target = reader.AGENT_ROOT / "credentials" / "files" / cid / filename
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_bytes(content)
+
+
+def test_file_credential_resolves_by_slot_id_and_filename(reader) -> None:
+    _write(
+        reader,
+        [{"name": "Signing key", "type": "file", "service_uri": "signing"}],
+        [
+            _file_entry("file-a", "a.pem", service_uri="signing"),
+            _file_entry("file-b", "b.pem"),
+            _file_entry("file-c", "c.pem"),
+        ],
+    )
+    for cid, name, body in (("file-a", "a.pem", b"A"), ("file-b", "b.pem", b"B"),
+                            ("file-c", "c.pem", b"C")):
+        _disk_file(reader, cid, name, body)
+
+    assert reader.credential_file_bytes("Signing key") == b"A"   # manifest slot name
+    assert reader.credential_file_bytes("signing") == b"A"       # service_uri
+    assert reader.credential_file_bytes("file-b") == b"B"        # credential id
+    assert reader.credential_file_bytes("c.pem") == b"C"         # original filename
+    path = Path(reader.credential_file_path("file-b"))
+    assert path == (reader.AGENT_ROOT / "credentials" / "files" / "file-b" / "b.pem").resolve()
+    assert path.read_bytes() == b"B"
+
+
+def test_file_credential_precedence_slot_then_filename_then_id_then_entry_filename(reader) -> None:
+    # name "k" is: the slot's service_uri (entry S), an id (entry I), a filename (entry F).
+    slots = [{"name": "Key", "type": "file", "service_uri": "k"}]
+    entries = [
+        _file_entry("k", "i.bin"),
+        _file_entry("file-s", "s.bin", service_uri="k"),
+        _file_entry("file-f", "k"),
+    ]
+    _write(reader, slots, entries)
+    for e in entries:
+        _disk_file(reader, e["id"], e["credential_data"]["filename"], e["id"].encode())
+    assert reader.credential_file_bytes("k") == b"file-s"          # slot beats id and filename
+
+    # Manifest slot `filename` beats id and entry filename (no slot-lookup match).
+    slots = [{"name": "Key", "type": "file", "service_uri": "other", "filename": "wanted.bin"}]
+    entries = [
+        _file_entry("file-w", "wanted.bin"),
+        _file_entry("file-i", "z.bin"),
+    ]
+    _write(reader, slots, entries)
+    for e in entries:
+        _disk_file(reader, e["id"], e["credential_data"]["filename"], e["id"].encode())
+    assert reader.credential_file_bytes("Key") == b"file-w"
+
+    # id beats entry filename.
+    _write(reader, [], [_file_entry("dup", "x.bin"), _file_entry("file-n", "dup")])
+    _disk_file(reader, "dup", "x.bin", b"by-id")
+    _disk_file(reader, "file-n", "dup", b"by-filename")
+    assert reader.credential_file_bytes("dup") == b"by-id"
+
+
+def test_file_credential_ambiguous_match_raises_instead_of_guessing(reader) -> None:
+    entries = [_file_entry("file-a", "same.txt"), _file_entry("file-b", "same.txt")]
+    _write(reader, [], entries)
+    for e in entries:
+        _disk_file(reader, e["id"], "same.txt", b"x")
+    with pytest.raises(reader.CredentialError, match="matches several secret files") as exc:
+        reader.credential_file_path("same.txt")
+    assert "file-a" in str(exc.value) and "file-b" in str(exc.value)
+    with pytest.raises(reader.CredentialError, match="matches several secret files"):
+        reader.credential_file_bytes("same.txt")
+    # Asking by id is unambiguous.
+    assert reader.credential_file_bytes("file-a") == b"x"
+
+
+def test_file_credential_missing_escaping_and_unlisted_files(reader, tmp_path: Path) -> None:
+    (tmp_path / "outside.txt").write_bytes(b"outside")
+    _write(
+        reader,
+        [],
+        [
+            _file_entry("gone", "gone.txt"),                                        # no file on disk
+            _file_entry("esc", "esc.txt", file_path="outside.txt"),                 # outside credentials/
+            _file_entry("esc2", "esc2.txt", file_path="credentials/../outside.txt"),
+            _file_entry("nopath", "nopath.txt", file_path=None),
+        ],
+    )
+    for name in ("gone",):
+        with pytest.raises(reader.CredentialError, match="is missing"):
+            reader.credential_file_path(name)
+        with pytest.raises(reader.CredentialError, match="is missing"):
+            reader.credential_file_bytes(name)
+    for name in ("esc", "esc2"):
+        with pytest.raises(reader.CredentialError, match="is outside credentials/"):
+            reader.credential_file_path(name)
+        with pytest.raises(reader.CredentialError, match="is outside credentials/"):
+            reader.credential_file_bytes(name)
+    with pytest.raises(reader.CredentialError, match="has no secret file"):
+        reader.credential_file_path("nopath")
+
+    # A loose file in credentials/ that no entry names is never found (D12).
+    (reader.AGENT_ROOT / "credentials" / "loose.txt").write_bytes(b"loose")
+    with pytest.raises(reader.CredentialError, match="not configured"):
+        reader.credential_file_path("loose.txt")
+
+
+def test_file_credential_ignores_non_file_entries_and_placeholders(reader) -> None:
+    _write(
+        reader,
+        [],
+        [
+            {"id": "tok", "name": "tok", "type": "api_token", "service_uri": "pick",
+             "credential_data": {"filename": "x.txt"}},
+            _file_entry("ph", "ph.txt", service_uri="pick", extra={"is_placeholder": True}),
+        ],
+    )
+    with pytest.raises(reader.CredentialError, match="not configured"):
+        reader.credential_file_path("pick")
+    with pytest.raises(reader.CredentialError, match="not configured"):
+        reader.credential_file_path("tok")
+
+
+def _inline(cid: str, filename: str, content: bytes, **kw) -> dict:
+    entry = _file_entry(cid, filename, **kw)
+    entry["secret_file"] = {"filename": filename, "content_base64": base64.b64encode(content).decode()}
+    entry["credential_data"].pop("file_path", None)
+    return entry
+
+
+def test_locked_secret_file_is_written_to_scratch_with_private_modes_and_removed_at_exit(
+    locked, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    scratch = tmp_path / "scratch"
+    scratch.mkdir()
+    registered: list = []
+    monkeypatch.setattr(locked, "atexit", types.SimpleNamespace(register=registered.append))
+    monkeypatch.setenv("CINNA_CREDENTIALS_SCRATCH", str(scratch))
+    entry = _inline("file-1", "client.pem", b"\x00pem-bytes")
+    with _broker([entry]) as httpd:
+        monkeypatch.setenv("CINNA_CREDENTIALS_URL", _url(httpd))
+        path = Path(locked.credential_file_path("file-1"))
+        again = Path(locked.credential_file_path("client.pem"))
+    assert path == again == scratch / str(os.getpid()) / "file-1" / "client.pem"
+    assert path.read_bytes() == b"\x00pem-bytes"
+    assert stat.S_IMODE(path.stat().st_mode) == 0o600
+    assert stat.S_IMODE(path.parent.stat().st_mode) == 0o700
+    assert stat.S_IMODE(path.parent.parent.stat().st_mode) == 0o700
+    assert registered == [locked._remove_scratch_files]
+    locked._remove_scratch_files()
+    assert not path.exists()
+    assert not path.parent.exists()
+
+
+def test_locked_secret_file_bytes_writes_nothing(
+    locked, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    scratch = tmp_path / "scratch"
+    scratch.mkdir()
+    monkeypatch.setenv("CINNA_CREDENTIALS_SCRATCH", str(scratch))
+    with _broker([_inline("file-1", "client.pem", b"bytes-only")]) as httpd:
+        monkeypatch.setenv("CINNA_CREDENTIALS_URL", _url(httpd))
+        assert locked.credential_file_bytes("client.pem") == b"bytes-only"
+    assert list(scratch.iterdir()) == []
+    assert not locked._scratch_files
+
+
+def test_locked_secret_file_path_without_scratch_or_with_missing_root(
+    locked, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    entry = _inline("file-1", "client.pem", b"x")
+    with _broker([entry]) as httpd:
+        monkeypatch.setenv("CINNA_CREDENTIALS_URL", _url(httpd))
+        with pytest.raises(locked.CredentialError, match="CINNA_CREDENTIALS_SCRATCH") as exc:
+            locked.credential_file_path("file-1")
+        assert not isinstance(exc.value, locked.CredentialLocked)
+        assert not locked._scratch_files
+
+        scratch = tmp_path / "scratch"   # never created: Desktop removed it at lock
+        monkeypatch.setenv("CINNA_CREDENTIALS_SCRATCH", str(scratch))
+        with pytest.raises(locked.CredentialLocked):
+            locked.credential_file_path("file-1")
+    assert not scratch.exists()
+    assert not locked._scratch_files
+
+
+@pytest.mark.parametrize("bad", ["../escape.txt", "cert.pem\n"])
+def test_locked_secret_file_with_unsafe_inline_filename_is_refused(
+    locked, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, bad: str
+) -> None:
+    scratch = tmp_path / "scratch"
+    scratch.mkdir()
+    monkeypatch.setenv("CINNA_CREDENTIALS_SCRATCH", str(scratch))
+    entry = _inline("file-1", "ok.txt", b"x")
+    entry["secret_file"]["filename"] = bad
+    with _broker([entry]) as httpd:
+        monkeypatch.setenv("CINNA_CREDENTIALS_URL", _url(httpd))
+        with pytest.raises(locked.CredentialError, match="not a safe file name"):
+            locked.credential_file_path("file-1")
+    assert list(scratch.rglob("*")) == []

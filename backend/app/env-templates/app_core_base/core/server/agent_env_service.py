@@ -1,6 +1,8 @@
 """
 Agent Environment Service - Business logic for agent environment operations.
 """
+import base64
+import binascii
 import hashlib
 import io
 import json
@@ -10,10 +12,11 @@ import re
 import shutil
 import stat
 import tarfile
+import tempfile
 import zipfile
 import uuid
 from pathlib import Path, PurePosixPath
-from typing import Optional, Tuple
+from typing import NamedTuple, Optional, Tuple
 from datetime import datetime
 
 from .models import FileNode, FolderSummary, WorkspaceTreeResponse
@@ -38,6 +41,28 @@ logger = logging.getLogger(__name__)
 _SSH_KEY_UUID_RE = re.compile(
     r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
 )
+
+# Basename rule for a `file` credential's filename. Mirrors the backend's
+# `credentials_service._FILE_CREDENTIAL_NAME_RE`; `.` and `..` are refused
+# separately.
+_SECRET_FILE_NAME_RE = re.compile(r"^[A-Za-z0-9._-]{1,128}$")
+
+
+def _is_safe_secret_file_name(filename: object) -> bool:
+    return (
+        isinstance(filename, str)
+        and filename not in (".", "..")
+        and _SECRET_FILE_NAME_RE.fullmatch(filename) is not None
+    )
+
+
+class _SecretFilesWrite(NamedTuple):
+    """What a secret-file write left for the sweep that follows it."""
+
+    files_root: Path
+    kept_ids: set[str]  # ids of valid entries; their files/<id>/ is kept
+    written: dict[str, str]  # id -> filename actually written this sync
+    updated: list[str]  # credentials/-relative paths written
 
 
 # First line of every file cinna writes under ~/.ssh/. `update_ssh_keys` only
@@ -289,6 +314,7 @@ class AgentEnvService:
         credentials_readme: str,
         service_account_files: list[dict] | None = None,
         ssh_keys: list[dict] | None = None,
+        secret_files: list[dict] | None = None,
     ) -> list[str]:
         """
         Update credentials in workspace credentials directory.
@@ -300,11 +326,19 @@ class AgentEnvService:
         SSH keys are written to ~/.ssh/ (NOT credentials/) and reconciled on
         every sync via `update_ssh_keys()`.
 
+        `file` credentials are written to credentials/files/<id>/<filename>
+        BEFORE credentials.json, so a reader never sees a `file_path` whose
+        file is not on disk yet; stale and orphaned files are swept only
+        AFTER credentials.json is replaced, so a reader mid-sync never loses
+        the file its old `file_path` names (D8).
+
         Args:
             credentials_json: List of credentials with full data
             credentials_readme: Markdown content with redacted credentials
             service_account_files: List of standalone SA JSON key files
             ssh_keys: List of SSH key bundles to materialize under ~/.ssh/
+            secret_files: List of {credential_id, filename, content_base64}
+                for `file` credentials
 
         Returns:
             List of updated filenames
@@ -320,6 +354,16 @@ class AgentEnvService:
         updated_files = []
 
         try:
+            # Secret files first: credentials.json points at them by
+            # `file_path`. A failure here must not block the other credentials.
+            secret_write: _SecretFilesWrite | None = None
+            try:
+                secret_write = self._write_secret_files(secret_files or [])
+                if secret_write is not None:
+                    updated_files.extend(secret_write.updated)
+            except Exception as secret_err:
+                logger.error(f"Failed to update secret files (continuing): {secret_err}")
+
             # Write credentials.json with full data
             # Atomic replace: scripts re-read this file on every access, so a
             # reader must never see a half-written file.
@@ -337,6 +381,13 @@ class AgentEnvService:
                 raise
             updated_files.append("credentials.json")
             logger.info(f"Updated credentials.json ({len(credentials_json)} credentials)")
+
+            # Sweep only now that credentials.json no longer names them.
+            if secret_write is not None:
+                try:
+                    updated_files.extend(self._sweep_secret_files(secret_write))
+                except Exception as sweep_err:
+                    logger.error(f"Failed to sweep secret files (continuing): {sweep_err}")
 
             # Write README.md with redacted data
             readme_file = self.credentials_dir / "README.md"
@@ -396,6 +447,195 @@ class AgentEnvService:
         except Exception as e:
             logger.error(f"Failed to update credentials: {e}")
             raise IOError(f"Failed to update credentials: {str(e)}")
+
+    # ------------------------------------------------------------------ #
+    # Secret files (credentials/files/<id>/<filename>)                    #
+    # ------------------------------------------------------------------ #
+
+    def update_secret_files(self, entries: list[dict]) -> list[str]:
+        """
+        Materialize `file` credentials under credentials/files/ and reconcile it.
+
+        Write then sweep in one call. `update_credentials()` runs the two
+        halves (`_write_secret_files`, `_sweep_secret_files`) separately, with
+        the credentials.json replace in between.
+
+        Steps (run on every sync, idempotent):
+          1. Refuse (log, write nothing, remove nothing) when credentials/files
+             is a symlink or not a directory; otherwise mkdir it 0700.
+          2. Per entry: `credential_id` must be a lowercase UUID, `filename`
+             a safe basename, `content_base64` strict base64; otherwise the
+             entry is skipped with a warning. Write files/<id>/<filename>
+             (dir 0700, file 0600) through a temp file + os.replace.
+          3. Reconcile, only inside files/: remove every files/<x> whose name
+             is not a valid entry's id (a link is unlinked, never followed),
+             and inside each written files/<id>/ every entry other than the
+             current filename (a renamed file).
+
+        Never touches anything outside credentials/files/. Logs carry ids and
+        filenames only, never content.
+
+        Args:
+            entries: List of {credential_id, filename, content_base64}.
+
+        Returns:
+            credentials/-relative paths that were written or removed.
+        """
+        written = self._write_secret_files(entries)
+        if written is None:
+            return []
+        return written.updated + self._sweep_secret_files(written)
+
+    def _write_secret_files(self, entries: list[dict]) -> _SecretFilesWrite | None:
+        """Steps 1-2 of `update_secret_files`: write, remove nothing.
+
+        Returns None when credentials/files is refused (step 1), so no sweep
+        may follow; otherwise what the sweep needs.
+        """
+        files_root = self.credentials_dir / "files"
+        if os.path.lexists(files_root):
+            root_mode = os.lstat(files_root).st_mode
+            if stat.S_ISLNK(root_mode) or not stat.S_ISDIR(root_mode):
+                logger.error(
+                    "Refusing to sync secret files: %s is a symlink or not a directory",
+                    files_root,
+                )
+                return None
+        files_root.mkdir(mode=0o700, parents=True, exist_ok=True)
+        os.chmod(files_root, 0o700)
+
+        updated: list[str] = []
+        kept_ids: set[str] = set()
+        written: dict[str, str] = {}
+
+        for entry in entries:
+            cred_id = entry.get("credential_id") if isinstance(entry, dict) else None
+            filename = entry.get("filename") if isinstance(entry, dict) else None
+            if not (isinstance(cred_id, str) and _SSH_KEY_UUID_RE.fullmatch(cred_id)):
+                logger.warning("Skipping secret file with an invalid credential_id=%r", cred_id)
+                continue
+            if not _is_safe_secret_file_name(filename):
+                logger.warning(
+                    "Skipping secret file for credential_id=%s: invalid filename %r",
+                    cred_id, filename,
+                )
+                continue
+            data = self._decode_secret_file_content(entry.get("content_base64"))
+            if data is None:
+                logger.warning(
+                    "Skipping secret file %s for credential_id=%s: content is not valid base64",
+                    filename, cred_id,
+                )
+                continue
+
+            kept_ids.add(cred_id)
+            try:
+                self._write_secret_file(files_root / cred_id, filename, data)
+            except OSError as e:
+                logger.error(
+                    "Failed to write secret file %s for credential_id=%s: %s",
+                    filename, cred_id, e.strerror or type(e).__name__,
+                )
+                continue
+            written[cred_id] = filename
+            updated.append(f"files/{cred_id}/{filename}")
+            logger.info("Wrote secret file %s for credential_id=%s", filename, cred_id)
+
+        return _SecretFilesWrite(files_root, kept_ids, written, updated)
+
+    def _sweep_secret_files(self, state: _SecretFilesWrite) -> list[str]:
+        """Step 3 of `update_secret_files`: remove orphaned files/<x> entries
+        and stale names inside each written files/<id>/. Returns the removed
+        credentials/-relative paths."""
+        files_root, kept_ids, written = state.files_root, state.kept_ids, state.written
+        updated: list[str] = []
+        if os.path.lexists(files_root):
+            root_mode = os.lstat(files_root).st_mode
+            if stat.S_ISLNK(root_mode) or not stat.S_ISDIR(root_mode):
+                logger.error(
+                    "Refusing to sweep secret files: %s is a symlink or not a directory",
+                    files_root,
+                )
+                return []
+        else:
+            return []
+
+        for child in list(files_root.iterdir()):
+            if child.name in kept_ids:
+                continue
+            if self._remove_secret_file_path(child):
+                updated.append(f"files/{child.name}")
+                logger.info("Removed orphaned secret file entry files/%s", child.name)
+
+        for cred_id, filename in written.items():
+            for child in list((files_root / cred_id).iterdir()):
+                if child.name == filename:
+                    continue
+                if self._remove_secret_file_path(child):
+                    updated.append(f"files/{cred_id}/{child.name}")
+                    logger.info(
+                        "Removed stale secret file files/%s/%s", cred_id, child.name
+                    )
+
+        return updated
+
+    @staticmethod
+    def _decode_secret_file_content(content_base64: object) -> bytes | None:
+        """Strictly decoded bytes of `content_base64`, or None when invalid."""
+        if not isinstance(content_base64, str):
+            return None
+        try:
+            return base64.b64decode(content_base64, validate=True)
+        except (binascii.Error, ValueError):
+            return None
+
+    @staticmethod
+    def _write_secret_file(id_dir: Path, filename: str, data: bytes) -> None:
+        """Atomically write `id_dir/filename` (dir 0700, file 0600).
+
+        A symlink or non-directory at `id_dir` is removed first, so the write
+        never follows a link out of credentials/files/.
+        """
+        if os.path.lexists(id_dir):
+            mode = os.lstat(id_dir).st_mode
+            if stat.S_ISLNK(mode) or not stat.S_ISDIR(mode):
+                os.unlink(id_dir)
+        id_dir.mkdir(mode=0o700, exist_ok=True)
+        os.chmod(id_dir, 0o700)
+
+        fd, tmp_name = tempfile.mkstemp(dir=id_dir, prefix=".tmp-")
+        try:
+            with os.fdopen(fd, "wb") as fh:
+                fh.write(data)
+                fh.flush()
+                os.fsync(fh.fileno())
+            os.chmod(tmp_name, 0o600)
+            os.replace(tmp_name, id_dir / filename)
+        except BaseException:
+            # Never leave a partial secret file behind.
+            try:
+                os.unlink(tmp_name)
+            except FileNotFoundError:
+                pass
+            raise
+
+    @staticmethod
+    def _remove_secret_file_path(path: Path) -> bool:
+        """Remove `path` without following links; True when it was removed."""
+        try:
+            mode = os.lstat(path).st_mode
+            if stat.S_ISDIR(mode):
+                shutil.rmtree(path)
+            else:
+                os.unlink(path)
+            return True
+        except FileNotFoundError:
+            return False
+        except OSError as e:
+            logger.error(
+                "Failed to remove %s: %s", path.name, e.strerror or type(e).__name__
+            )
+            return False
 
     # ------------------------------------------------------------------ #
     # SSH key materialization (~/.ssh/)                                   #

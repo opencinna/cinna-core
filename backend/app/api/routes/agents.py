@@ -62,7 +62,10 @@ from app.services.agents.agent_details.service import (
     cache_headers,
     etag_matches,
 )
-from app.services.credentials.credentials_service import CredentialsService
+from app.services.credentials.credentials_service import (
+    CredentialsService,
+    FileCredentialsTotalError,
+)
 from app.services.agents.agent_scheduler_service import AgentSchedulerService, ScheduleError
 from app.services.agents.agent_handover_service import AgentHandoverService, HandoverError
 from app.services.sessions.session_service import SessionService
@@ -534,6 +537,10 @@ async def add_credential_to_agent(
             is_superuser=current_user.is_superuser
         )
         return Message(message="Credential linked successfully")
+    except FileCredentialsTotalError as e:
+        raise HTTPException(
+            status_code=400, detail={"code": e.code, "message": e.message}
+        )
     except ValueError as e:
         # Service raises ValueError for not found or permission errors
         status_code = 404 if "not found" in str(e).lower() else 400

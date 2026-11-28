@@ -967,8 +967,14 @@ class CredentialProvisioner:
                 # Accept a credential the installer owns OR one explicitly
                 # shared with them (e.g. a slot-tagged credential the
                 # publisher pre-shared before install).
-                if selected and CredentialProvisioner._installer_can_see(
-                    session, agent=agent, credential=selected
+                if (
+                    selected
+                    and CredentialProvisioner._installer_can_see(
+                        session, agent=agent, credential=selected
+                    )
+                    and CredentialProvisioner._fits_file_total(
+                        session, agent, selected
+                    )
                 ):
                     if CredentialProvisioner._ensure_link(
                         session, agent.id, selected.id
@@ -984,8 +990,9 @@ class CredentialProvisioner:
                     )
                     continue
                 logger.warning(
-                    "Credential %s not owned by or shared with install owner %s "
-                    "— falling back to placeholder",
+                    "Credential %s not owned by or shared with install owner %s, "
+                    "or over the agent's secret-file total — falling back to "
+                    "placeholder",
                     selected_credential_id,
                     agent.owner_id,
                 )
@@ -1191,7 +1198,13 @@ class CredentialProvisioner:
             and own.id == parsed.publisher_credential_id
             and own.owner_id != agent.owner_id
         )
-        if own is not None and not stale_publisher_share:
+        # D11: an own secret file that would take the agent over the total
+        # falls through to the template/placeholder outcomes below.
+        if (
+            own is not None
+            and not stale_publisher_share
+            and CredentialProvisioner._fits_file_total(session, agent, own)
+        ):
             return _SlotDecision("linked_existing", own, publisher_failed)
         if parsed.provided_by == "template":
             return _SlotDecision("template_materialised", None)
@@ -1306,6 +1319,16 @@ class CredentialProvisioner:
                     "%s — falling through for spec '%s'",
                     credential_id,
                     agent.owner_id,
+                    spec_name,
+                )
+            return None
+        if not CredentialProvisioner._fits_file_total(session, agent, publisher_cred):
+            if log:
+                logger.warning(
+                    "Publisher credential %s would take install %s over the "
+                    "secret-file total — falling through for spec '%s'",
+                    credential_id,
+                    agent.id,
                     spec_name,
                 )
             return None
@@ -1467,6 +1490,36 @@ class CredentialProvisioner:
         session.add(AgentCredentialLink(agent_id=agent_id, credential_id=credential_id))
         session.flush()
         return True
+
+    @staticmethod
+    def _fits_file_total(
+        session: Session, agent: Agent, credential: Credential
+    ) -> bool:
+        """Linking ``credential`` keeps ``agent`` within the secret-file total
+        (D11). Always true for other types and for a link that already
+        exists (an existing link is never re-checked). Links flushed earlier
+        in the same install are counted."""
+        if credential.type != CredentialType.FILE:
+            return True
+        already_linked = session.exec(
+            select(AgentCredentialLink).where(
+                AgentCredentialLink.agent_id == agent.id,
+                AgentCredentialLink.credential_id == credential.id,
+            )
+        ).first()
+        if already_linked is not None:
+            return True
+        return (
+            CredentialsService.check_file_credentials_total(
+                session,
+                credential=credential,
+                agent_ids=[agent.id],
+                new_size=CredentialsService.file_credential_size(
+                    CredentialsService.decrypt_credential_data(session, credential)
+                ),
+            )
+            is None
+        )
 
     @staticmethod
     def _share_row(

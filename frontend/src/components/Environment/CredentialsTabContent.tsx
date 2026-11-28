@@ -42,6 +42,8 @@ function getCredentialTypeLabel(type: string): string {
       return "API Token"
     case "ssh_key":
       return "SSH Key"
+    case "file":
+      return "Secret file"
     default:
       return type
   }

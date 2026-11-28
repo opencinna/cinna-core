@@ -24,7 +24,7 @@ Define how data flows between agents, environments, and installs, ensuring consi
 |-----------------|-------------|----------|
 | **Bundle-owned** | Snapshotted into the bundle revision at publish time; replaced on apply-update | Workflow prompt, scripts, docs, knowledge, files, workspace_requirements.txt |
 | **App Data (persistent)** | Per-user, per-bundle persistent volume; survives uninstall/reinstall; never overwritten by updates | `/app/workspace/app-data/storage/`, `uploads/`, `cache/` |
-| **Credentials (synced)** | Linked to the install via `AgentCredentialLink`; synced into `workspace/credentials/` on every start | Integration credentials, service API keys |
+| **Credentials (synced)** | Linked to the install via `AgentCredentialLink`; synced into `workspace/credentials/` on every start | Integration credentials, service API keys, secret files under `credentials/files/` (reconciled on every sync, never bundle content) |
 | **User** | Data owned by user, shared across their agents | AI credentials |
 | **Environment Runtime** | Data generated during execution, never synced | Logs, databases |
 
@@ -232,7 +232,8 @@ Agent Model (DB) → Environment Lifecycle Manager → Docker Adapter → Docker
 ├── artifacts/                   # Agent-built outputs to publish as artifacts (kit role `artifacts`); workspace-resident, per-user, NOT bundle-owned; survives rebuild
 ├── uploads/                     # Per-install runtime user-provided files — NOT bundle-owned;
 │                                #   preserved on apply-update; copied on env migration
-├── credentials/                 # Credentials (synced from platform on every start)
+├── credentials/                 # Credentials (synced from platform on every start);
+│                                #   files/<id>/<filename> = secret files, reconciled on each sync, never bundle content
 ├── plugins/                     # LLM plugins (synced dynamically; merged on install/update)
 ├── logs/                        # Session logs (Runtime — never synced or copied)
 ├── databases/                   # Runtime databases (Runtime — never synced or copied)

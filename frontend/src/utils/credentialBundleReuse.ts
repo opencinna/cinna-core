@@ -25,6 +25,7 @@ const BUNDLE_REUSABLE: Record<CredentialType, boolean> = {
   ssh_key: false,
   agent_api: true,
   mcp_provider: false,
+  file: false,
 }
 
 export function isBundleReusableCredentialType(type: CredentialType): boolean {

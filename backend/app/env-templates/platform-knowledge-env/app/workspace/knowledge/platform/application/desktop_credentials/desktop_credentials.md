@@ -35,7 +35,7 @@ plain computer are ever eligible, and only with the credential owner's explicit,
 - **Locally compatible type** — one of a fixed, small allowlist of credential types that are
   self-contained enough to work on a plain computer: `email_imap`, `email_smtp`, `odoo`,
   `api_token`, `google_service_account` (its full service-account key JSON is delivered alongside
-  the entry), and the nine Google OAuth types (`gmail_oauth`, `gdrive_oauth`, `gcalendar_oauth`,
+  the entry), `file` (a secret file: its `{filename, content_base64}` is delivered beside the entry as `secret_file`, and Desktop writes it to its own path), and the nine Google OAuth types (`gmail_oauth`, `gdrive_oauth`, `gcalendar_oauth`,
   `gmeet_oauth` and their `_readonly` variants, plus `gtasks_oauth`, which has no read-only variant), which are Core-brokered (see Google OAuth below). A Desktop-created `gtasks_oauth` credential defaults to the name "Google Tasks".
   Every other type is refused, listed nowhere, and delivered to no one — see Business
   Rules.

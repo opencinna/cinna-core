@@ -4,6 +4,10 @@ Credentials Service - Business logic for credential operations.
 import uuid
 import json
 import copy
+import base64
+import binascii
+import hashlib
+import math
 import logging
 import re
 from collections.abc import Collection
@@ -44,6 +48,50 @@ AGENT_API_CAPABILITY_REQUESTS_PATH = "/_cinna/improvement-requests"
 # directives into the generated `~/.ssh/config` (e.g., an alias containing a
 # newline could add an `IdentityFile /etc/shadow` line).
 _SSH_HOST_ALIAS_RE = re.compile(r"^[A-Za-z0-9_.\-*?\[\]]+$")
+
+
+# ``file`` credentials (a secret file uploaded whole). D4: 1 MiB per file;
+# D11: 10 MiB of decoded content per agent across its linked file credentials.
+FILE_CREDENTIAL_MAX_BYTES = 1_048_576
+FILE_CREDENTIALS_AGENT_TOTAL_MAX_BYTES = 10_485_760
+# Longest strict base64 string whose decoded length can still be <= the cap;
+# checked before decoding so an oversized upload is refused without a decode.
+_FILE_CREDENTIAL_MAX_BASE64_CHARS = 4 * math.ceil(FILE_CREDENTIAL_MAX_BYTES / 3) + 4
+_FILE_CREDENTIAL_NAME_RE = re.compile(r"^[A-Za-z0-9._-]{1,128}$")
+# Keys a metadata-only edit (no ``content_base64``) may carry. ``size`` and
+# ``sha256`` are tolerated because the edit form round-trips ``with-data``;
+# their posted values are ignored, the stored ones always win (D1).
+_FILE_CREDENTIAL_METADATA_KEYS = frozenset({"filename", "mime_type", "size", "sha256"})
+
+
+class FileCredentialError(Exception):
+    """A ``file`` credential payload was refused (D4).
+
+    ``code`` is one of ``file_too_large``, ``invalid_filename``,
+    ``invalid_file_content``, ``invalid_file_credential``; the routes answer
+    422 with ``detail=<code>``. Never carries any of the content.
+    """
+
+    def __init__(self, code: str) -> None:
+        self.code = code
+        super().__init__(code)
+
+
+class FileCredentialsTotalError(ValueError):
+    """Linking or replacing a ``file`` credential would take one or more agents
+    over ``FILE_CREDENTIALS_AGENT_TOTAL_MAX_BYTES`` (D11).
+
+    A ``ValueError`` whose ``str`` is the user-facing message, so a route that
+    only catches ``ValueError`` still refuses with the message. The routes
+    answer 400 with ``detail={"code": code, "message": message}``.
+    """
+
+    code = "file_credentials_total_too_large"
+
+    def __init__(self, message: str, over_agent_ids: list[uuid.UUID]) -> None:
+        self.message = message
+        self.over_agent_ids = over_agent_ids
+        super().__init__(message)
 
 
 class CredentialInUseError(Exception):
@@ -101,6 +149,9 @@ class CredentialsService:
         # in any README/prompt render. endpoint_url / label / auth_mode / transport
         # are shown in clear.
         "mcp_provider": ["token", "oauth_client_secret", "oauth_refresh_token"],
+        # file: the content travels only in the sibling `secret_files` payload;
+        # the whitelist already drops it, this guards the README render.
+        "file": ["content_base64"],
     }
 
     # WHITELIST: Fields that ARE allowed to be exposed to agent environment
@@ -221,6 +272,11 @@ class CredentialsService:
         # whitelist guarantees the credential (token + endpoint) never lands in
         # credentials.json or its README render.
         "mcp_provider": [],
+        # file: metadata and the path the env wrote the file to. The content
+        # (content_base64) travels only in the sibling `secret_files` payload,
+        # written to credentials/files/<id>/<filename>, and MUST NEVER be
+        # whitelisted here.
+        "file": ["filename", "mime_type", "size", "sha256", "file_path"],
     }
 
     @staticmethod
@@ -789,6 +845,19 @@ class CredentialsService:
             "file_path": f"credentials/{credential_id}.json",
             "project_id": credential_data.get("project_id", ""),
             "client_email": credential_data.get("client_email", ""),
+        }
+
+    @staticmethod
+    def _process_file_credential_for_env(credential_data: dict, credential_id: str) -> dict:
+        """The ``credentials.json`` shape of a ``file`` credential: metadata and
+        ``file_path``, never the content (written separately from ``secret_files``)."""
+        filename = credential_data.get("filename", "")
+        return {
+            "filename": filename,
+            "mime_type": credential_data.get("mime_type"),
+            "size": credential_data.get("size"),
+            "sha256": credential_data.get("sha256"),
+            "file_path": f"credentials/files/{credential_id}/{filename}",
         }
 
     @staticmethod
@@ -1780,6 +1849,33 @@ If you need credentials for integrations (email, APIs, databases), ask the user 
                 lines.append("        break")
                 lines.append("```")
                 lines.append("")
+            elif cred_type == "file":
+                lines.append(f"### Secret File Credential: {cred_name}")
+                lines.append(f"**ID**: `{cred_id}`")
+                lines.append(f"**Filename**: `{credential_data.get('filename', '')}`")
+                lines.append(f"**Size**: {credential_data.get('size')} bytes")
+                lines.append(f"**SHA-256**: `{credential_data.get('sha256', '')}`")
+                lines.append(f"**File path**: `{credential_data.get('file_path', '')}`")
+                lines.append("")
+                lines.append(
+                    "**Note**: The file is written inside the environment at its "
+                    "`file_path` (0600). Its content is NOT in credentials.json. "
+                    "Pass the path to the library that needs the file, or read "
+                    "the bytes; never print or copy the content."
+                )
+                lines.append("")
+                lines.append("```python")
+                lines.append("from core.cinna_api import credentials")
+                lines.append("")
+                lines.append(f"path = credentials.credential_file_path(\"{cred_id}\")")
+                lines.append(f"data = credentials.credential_file_bytes(\"{cred_id}\")")
+                lines.append("```")
+                lines.append("")
+                lines.append(
+                    "A kit agent's own scripts use the kit helper instead: "
+                    "`credential_file_path(\"<slot>\")` from `cinna_credentials`."
+                )
+                lines.append("")
 
         if any(c.get("type") in CredentialsService.OAUTH_CREDENTIAL_TYPES for c in credentials):
             lines.extend(CredentialsService._google_oauth_http_fallback_lines())
@@ -1848,6 +1944,27 @@ If you need credentials for integrations (email, APIs, databases), ask the user 
                 cred["credential_data"] = CredentialsService._process_service_account_credential(
                     cred["credential_data"], cred["id"]
                 )
+
+        # Collect secret files before whitelisting. `secret_files` is the
+        # SIBLING payload carrying a `file` credential's content out-of-band:
+        # the env writes each to credentials/files/<id>/<filename> (0600) and
+        # reconciles that directory; credentials.json gets metadata and
+        # file_path only. A placeholder / empty draft ships no secret file but
+        # its entry is still listed.
+        secret_files: list[dict] = []
+        for cred in credentials:
+            if cred["type"] != "file" or not cred.get("credential_data"):
+                continue
+            blob = cred["credential_data"]
+            if blob.get("content_base64") and blob.get("filename"):
+                secret_files.append({
+                    "credential_id": cred["id"],
+                    "filename": blob["filename"],
+                    "content_base64": blob["content_base64"],
+                })
+            cred["credential_data"] = CredentialsService._process_file_credential_for_env(
+                blob, cred["id"]
+            )
 
         # Collect SSH key bundles before whitelisting.
         # `ssh_keys` is the SIBLING payload to `service_account_files`. It carries
@@ -1992,6 +2109,7 @@ If you need credentials for integrations (email, APIs, databases), ask the user 
             "credentials_json": filtered_credentials,
             "credentials_readme": readme_content,
             "service_account_files": service_account_files,
+            "secret_files": secret_files,
             "ssh_keys": ssh_keys,
         }
 
@@ -2215,6 +2333,10 @@ If you need credentials for integrations (email, APIs, databases), ask the user 
             Created Credential model
         """
         credential_data = credential_in.credential_data if credential_in.credential_data is not None else {}
+        if credential_in.type == CredentialType.FILE and credential_data:
+            credential_data = CredentialsService.prepare_file_credential_data(
+                credential_data, None
+            )
         encrypted_data = encrypt_field(json.dumps(credential_data))
 
         template_private_fields = list(credential_in.template_private_fields or [])
@@ -2383,6 +2505,36 @@ If you need credentials for integrations (email, APIs, databases), ask the user 
                     stored=stored,
                     payload=data_payload,
                 )
+            # A ``file`` credential: validate and normalise (D2/D4), carrying
+            # the stored content forward on a metadata edit, then refuse a
+            # growing replace that would take a linked agent over the total
+            # cap (D11). Raises before anything is written.
+            # An empty or null payload on a file that has stored content is
+            # "untouched" (a PUT without ``content_base64`` keeps the stored
+            # content); on an empty draft it stays an empty draft.
+            stored_file: dict = {}
+            if credential.type == CredentialType.FILE:
+                # Lock the row and read the stored blob fresh, so a concurrent
+                # replace or attach of this credential is serialised (D11).
+                stored_file = CredentialsService._lock_file_credential_data(
+                    session, credential.id
+                )
+            if credential.type == CredentialType.FILE and (
+                data_payload or stored_file.get("content_base64")
+            ):
+                is_replace = isinstance(data_payload, dict) and (
+                    "content_base64" in data_payload
+                )
+                data_payload = CredentialsService.prepare_file_credential_data(
+                    data_payload, stored_file
+                )
+                if is_replace:
+                    CredentialsService._assert_file_replace_fits(
+                        session,
+                        credential=credential,
+                        new_size=data_payload["size"],
+                        stored_size=CredentialsService.file_credential_size(stored_file),
+                    )
             encrypted_data = encrypt_field(json.dumps(data_payload))
             update_dict.pop("credential_data")
             credential.encrypted_data = encrypted_data
@@ -3217,6 +3369,26 @@ If you need credentials for integrations (email, APIs, databases), ask the user 
             )
         ).first()
         if not existing_link:
+            if credential.type == CredentialType.FILE:
+                # D11: lock the credential (serialises a concurrent replace
+                # of it) and then the agent (serialises concurrent attaches
+                # to it), read the size under the lock, and refuse a link
+                # that takes the agent over the secret-file total.
+                locked_data = CredentialsService._lock_file_credential_data(
+                    session, credential.id
+                )
+                session.exec(
+                    select(Agent).where(Agent.id == agent_id).with_for_update()
+                ).first()
+                total_error = CredentialsService.check_file_credentials_total(
+                    session,
+                    credential=credential,
+                    agent_ids=[agent_id],
+                    new_size=CredentialsService.file_credential_size(locked_data),
+                )
+                if total_error is not None:
+                    session.rollback()
+                    raise total_error
             session.add(AgentCredentialLink(agent_id=agent_id, credential_id=credential_id))
             session.commit()
 
@@ -3427,6 +3599,228 @@ If you need credentials for integrations (email, APIs, databases), ask the user 
             agent_id=agent_id,
             credential_id=credential_id
         )
+
+    # ── file credentials (D1–D4, D11) ────────────────────────────────────
+
+    @staticmethod
+    def _validated_file_credential_name(value: object) -> str:
+        if (
+            not isinstance(value, str)
+            or value in (".", "..")
+            or not _FILE_CREDENTIAL_NAME_RE.fullmatch(value)
+        ):
+            raise FileCredentialError("invalid_filename")
+        return value
+
+    @staticmethod
+    def _validated_file_credential_mime_type(value: object) -> str | None:
+        if value is None or value == "":
+            return None
+        if not isinstance(value, str):
+            raise FileCredentialError("invalid_file_credential")
+        return value
+
+    @staticmethod
+    def _decode_file_credential_content(value: object) -> bytes:
+        """Strict base64 → bytes, refusing oversize before decoding (D4)."""
+        if not isinstance(value, str):
+            raise FileCredentialError("invalid_file_content")
+        if len(value) > _FILE_CREDENTIAL_MAX_BASE64_CHARS:
+            raise FileCredentialError("file_too_large")
+        try:
+            decoded = base64.b64decode(value, validate=True)
+        except (binascii.Error, ValueError):
+            raise FileCredentialError("invalid_file_content") from None
+        if not decoded:
+            raise FileCredentialError("invalid_file_content")
+        if len(decoded) > FILE_CREDENTIAL_MAX_BYTES:
+            raise FileCredentialError("file_too_large")
+        return decoded
+
+    @staticmethod
+    def prepare_file_credential_data(raw: dict, stored: dict | None) -> dict:
+        """Validate and normalise a ``file`` credential's ``credential_data``.
+
+        With ``content_base64``: a full replace; ``size`` and ``sha256`` are
+        computed from the decoded bytes, client-sent values dropped (D1).
+        Without it: a metadata edit; the stored content is carried forward and
+        only ``filename`` / ``mime_type`` may change (D2).
+
+        Returns ``{filename, content_base64, mime_type, size, sha256}``.
+
+        Raises:
+            FileCredentialError: with a D4 code; the message never carries content.
+        """
+        if not isinstance(raw, dict):
+            raise FileCredentialError("invalid_file_credential")
+
+        if "content_base64" in raw:
+            decoded = CredentialsService._decode_file_credential_content(
+                raw["content_base64"]
+            )
+            return {
+                "filename": CredentialsService._validated_file_credential_name(
+                    raw.get("filename")
+                ),
+                "content_base64": base64.b64encode(decoded).decode("ascii"),
+                "mime_type": CredentialsService._validated_file_credential_mime_type(
+                    raw.get("mime_type")
+                ),
+                "size": len(decoded),
+                "sha256": hashlib.sha256(decoded).hexdigest(),
+            }
+
+        if set(raw) - _FILE_CREDENTIAL_METADATA_KEYS:
+            raise FileCredentialError("invalid_file_credential")
+        stored = stored or {}
+        stored_content = stored.get("content_base64")
+        if not stored_content:
+            raise FileCredentialError("invalid_file_credential")
+        # Stored blobs are always written by this helper; recomputing covers a
+        # blob that somehow lacks the derived fields.
+        size, sha256 = stored.get("size"), stored.get("sha256")
+        if not isinstance(size, int) or not sha256:
+            decoded = base64.b64decode(stored_content)
+            size, sha256 = len(decoded), hashlib.sha256(decoded).hexdigest()
+        return {
+            "filename": CredentialsService._validated_file_credential_name(
+                raw["filename"] if "filename" in raw else stored.get("filename")
+            ),
+            "content_base64": stored_content,
+            "mime_type": CredentialsService._validated_file_credential_mime_type(
+                raw["mime_type"] if "mime_type" in raw else stored.get("mime_type")
+            ),
+            "size": size,
+            "sha256": sha256,
+        }
+
+    @staticmethod
+    def _lock_file_credential_data(
+        session: Session, credential_id: uuid.UUID
+    ) -> dict:
+        """Lock the ``Credential`` row (``FOR UPDATE``) and return its stored
+        data decrypted from a fresh read, not the session's cached copy.
+
+        Both a replace and an attach of a ``file`` credential take this lock
+        first, so the D11 total check of one sees the other's commit."""
+        encrypted = session.exec(
+            select(Credential.encrypted_data)
+            .where(Credential.id == credential_id)
+            .with_for_update()
+        ).one()
+        return json.loads(decrypt_field(encrypted)) if encrypted else {}
+
+    @staticmethod
+    def file_credential_size(data: dict | None) -> int:
+        """Decoded byte size of a stored ``file`` blob: the stored ``size``,
+        else the decoded content's length; 0 for an empty draft."""
+        if not data:
+            return 0
+        size = data.get("size")
+        if isinstance(size, int) and not isinstance(size, bool):
+            return size
+        content = data.get("content_base64")
+        if not content:
+            return 0
+        try:
+            return len(base64.b64decode(content))
+        except (binascii.Error, ValueError):
+            return 0
+
+    @staticmethod
+    def check_file_credentials_total(
+        session: Session,
+        *,
+        credential: Credential,
+        agent_ids: list[uuid.UUID],
+        new_size: int,
+        replace: bool = False,
+    ) -> FileCredentialsTotalError | None:
+        """Would ``credential`` at ``new_size`` bytes take any of ``agent_ids``
+        over the per-agent secret-file total (D11)? Read-only, never raises.
+
+        For each agent, sums every *other* linked ``file`` credential's stored
+        size. ``replace`` picks the message: an attach names the agent, a
+        replace names only the count (a shared credential can be linked to
+        another user's agents). Returns ``None`` at once for any other type or
+        an empty file.
+        """
+        if credential.type != CredentialType.FILE or new_size <= 0 or not agent_ids:
+            return None
+        over: list[tuple[uuid.UUID, int]] = []
+        for agent_id in agent_ids:
+            others = session.exec(
+                select(Credential)
+                .join(
+                    AgentCredentialLink,
+                    col(AgentCredentialLink.credential_id) == Credential.id,
+                )
+                .where(
+                    AgentCredentialLink.agent_id == agent_id,
+                    Credential.type == CredentialType.FILE,
+                    Credential.id != credential.id,
+                )
+            ).all()
+            total = new_size + sum(
+                CredentialsService.file_credential_size(
+                    CredentialsService.decrypt_credential_data(session, other)
+                )
+                for other in others
+            )
+            if total > FILE_CREDENTIALS_AGENT_TOTAL_MAX_BYTES:
+                over.append((agent_id, total))
+        if not over:
+            return None
+        over_ids = [agent_id for agent_id, _ in over]
+        if replace:
+            message = (
+                f"This file would take {len(over_ids)} linked agent(s) over the "
+                "10 MB limit for secret files per agent. Detach this credential "
+                "from those agents or use a smaller file."
+            )
+        else:
+            agent_id, total = over[0]
+            agent = session.get(Agent, agent_id)
+            agent_name = agent.name if agent is not None else str(agent_id)
+            mb = f"{total / 1_048_576:.1f}"
+            message = (
+                f'Secret files attached to agent "{agent_name}" would total {mb} MB; '
+                "the limit is 10 MB per agent. Detach a secret file from this "
+                "agent or use a smaller file."
+            )
+        return FileCredentialsTotalError(message, over_ids)
+
+    @staticmethod
+    def _assert_file_replace_fits(
+        session: Session,
+        *,
+        credential: Credential,
+        new_size: int,
+        stored_size: int,
+    ) -> None:
+        """Refuse a growing replace that takes a linked agent over the total
+        (D11). A shrinking or equal replace is never refused. Locks the linked
+        agents' rows so a concurrent attach cannot race it."""
+        if new_size <= stored_size:
+            return
+        agent_ids = CredentialsService.get_affected_agents(session, credential.id)
+        if not agent_ids:
+            return
+        session.exec(
+            select(Agent)
+            .where(col(Agent.id).in_(agent_ids))
+            .order_by(col(Agent.id))
+            .with_for_update()
+        ).all()
+        total_error = CredentialsService.check_file_credentials_total(
+            session,
+            credential=credential,
+            agent_ids=agent_ids,
+            new_size=new_size,
+            replace=True,
+        )
+        if total_error is not None:
+            raise total_error
 
     @staticmethod
     def get_affected_agents(
@@ -3718,6 +4112,7 @@ If you need credentials for integrations (email, APIs, databases), ask the user 
         "api_token": ["api_token"],  # Base requirement; api_token_template required only for custom type
         "google_service_account": ["type", "project_id", "private_key", "client_email"],
         "ssh_key": ["public_key", "private_key", "fingerprint", "key_type"],
+        "file": ["filename", "content_base64"],
     }
 
     @staticmethod

@@ -223,6 +223,7 @@ SKILL_CREDENTIAL_TYPES: frozenset[str] = frozenset(
         "api_token",
         "ssh_key",
         "agent_api",
+        "file",
     }
 )
 

@@ -199,6 +199,7 @@ tests/
     background_tasks.py    # drain_tasks() for deferred background task execution
     bundle.py              # publish_bundle(), install_bundle(), make_bundle_public(), bundle credential helpers
     credential.py          # create_random_credential(), share_credential_via_api(), set_credential_sharing(), get_credential()
+    file_credential.py     # file (secret file) credentials: file_data(), create_file_credential(), put_credential(), attach_credential(), size/total-cap constants
     desktop_auth.py        # obtain_desktop_tokens() — full authorize/consent/exchange dance
     environment.py         # set_environment_status(), set_environment_auth_token(), link_ai_credential_to_environment() (documented DB-seam helpers)
     fixtures.py            # shared stub fixtures, CREATE_SESSION_TARGETS_*, BACKGROUND_TASK_TARGETS_* patch lists

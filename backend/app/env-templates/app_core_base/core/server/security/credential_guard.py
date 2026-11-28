@@ -39,6 +39,9 @@ class CredentialGuard:
     # Mirror of CredentialsService.SENSITIVE_FIELDS in backend/app/services/credentials_service.py
     # These are the fields whose values must be redacted from agent output.
     # Keep in sync with the backend when new credential types are added.
+    # `file` has no entry on purpose: its content travels only in the sync's
+    # `secret_files` list and never reaches credentials.json, which is all
+    # this guard reads (the backend still lists "content_base64" for it).
     SENSITIVE_FIELDS: dict[str, list[str]] = {
         "email_imap": ["password"],
         "email_smtp": ["password"],

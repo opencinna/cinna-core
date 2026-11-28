@@ -50,10 +50,13 @@ Excluded (backend-only): `refresh_token`, `client_secret`, `granted_at`
 - **api_token** - Allowed: `http_header_name`, `http_header_value` (pre-processed from raw token + template), `service_uri` (non-secret audience/slot id; a `Credential` column injected into the synced data only when set)
 - **google_service_account** - Allowed: `file_path`, `project_id`, `client_email`
 - **ssh_key** - Allowed: `public_key`, `fingerprint`, `key_type`, `host_aliases`
+- **file** - Allowed: `filename`, `mime_type`, `size`, `sha256`, `file_path`
 
 For API tokens, raw fields like `api_token_type`, `api_token_template`, and `api_token` are NOT included — they are pre-processed into ready-to-use HTTP header pairs before whitelisting. The non-secret `service_uri` slot id (stored as a `Credential` column, not inside `credential_data`) is injected into the processed data when present, so agent scripts can read it alongside the header pair.
 
 For SSH keys, `private_key` and `passphrase` are NEVER whitelisted. They travel on a sibling transport — the `ssh_keys` array in the `/config/credentials` payload — and are written directly into `~/.ssh/` (0600) inside the container, so they never appear in `credentials.json` or any agent-readable workspace file. See [SSH Key Credentials](ssh_key_credentials.md) for the full security model and delivery path.
+
+For secret files, `content_base64` is NEVER whitelisted. It travels only on the sibling `secret_files` list and is written to `credentials/files/<id>/<filename>` (0600); `credentials.json` carries metadata and `file_path` only. See [Secret File Credentials](file_credentials.md).
 
 ## Two fields sit outside the whitelist on purpose
 

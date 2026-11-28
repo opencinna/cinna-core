@@ -6,6 +6,7 @@ import type { CredentialType } from "@/client"
  * ``LOCALLY_COMPATIBLE_TYPES`` in the backend ``desktop_credential_service``.
  * Google OAuth types are delivered as an access token Core mints on request
  * (the refresh token and OAuth client secret never leave the server).
+ * A secret file is delivered as the file itself.
  * Everything else is never delivered: ssh_key (the private key never leaves
  * Core), agent_api and mcp_provider. A Record so a new backend type fails the
  * typecheck here until someone decides.
@@ -28,6 +29,7 @@ const LOCALLY_DELIVERABLE: Record<CredentialType, boolean> = {
   ssh_key: false,
   agent_api: false,
   mcp_provider: false,
+  file: true,
 }
 
 export function isLocallyDeliverableCredentialType(

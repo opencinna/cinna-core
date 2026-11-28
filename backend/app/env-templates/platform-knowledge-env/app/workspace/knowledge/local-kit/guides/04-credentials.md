@@ -16,6 +16,10 @@ is already reading a file directly.
 4. If a credential the agent needs is missing, name the slot and stop. Never guess,
    never substitute a test value. An empty optional field (such as `api_token_type`
    on a bearer token) is not a missing credential.
+5. **When Cinna Desktop has locked this agent's credentials:** This agent's
+   credentials are locked. Ask the user to enter values in Cinna (Finish setup),
+   never by editing files in credentials/. Read files with
+   `credential_file_path(...)`, never by path.
 
 If the user pastes a secret into the chat, tell them to put it in
 `credentials/.env` instead, and do not repeat it back.
@@ -82,6 +86,7 @@ cloud. These are the values `type` may take:
 | `gcalendar_oauth`, `gcalendar_oauth_readonly` | `access_token`, `token_type`, `expires_at`, `scope`, `granted_user_email`, `granted_user_name` | Cloud, and Cinna Desktop when the credential is created in Cinna Desktop (New in Attach credential) or on the platform and attached. |
 | `gmeet_oauth`, `gmeet_oauth_readonly`, `gtasks_oauth` | `access_token`, `token_type`, `expires_at`, `scope`, `granted_user_email`, `granted_user_name` | Cloud, and Cinna Desktop when the credential is created in Cinna Desktop (New in Attach credential) or on the platform and attached. |
 | `agent_api` | `base_url`, `spec_url`, `token` | Another agent's REST API. Never typed in `.env`: see below. |
+| `file` | `filename`, `mime_type`, `size`, `sha256` (never the content) | One secret file, such as a certificate or a keystore: "Secret file" in the web app, at most 1 MiB per file and 10 MiB per agent. The host delivers the file; read it with `credential_file_path` / `credential_file_bytes`, see §4. Never typed in `.env`. |
 
 **OAuth types need the platform.** The platform holds the Google refresh token and
 never hands it to the computer; only a short-lived access token arrives. Read it with
@@ -186,6 +191,32 @@ headers = api_token_headers("vendor-api")   # {"Authorization": "Bearer …"}
 resp = requests.get(url, headers=headers, timeout=30)
 ```
 
+A `file` slot is read as a file, never as fields, and never by opening a path
+yourself:
+
+```json
+{"name": "client-cert", "type": "file", "filename": "client.pem",
+ "description": "mTLS client certificate for the vendor API."}
+```
+
+```python
+from cinna_credentials import credential_file_bytes, credential_file_path
+
+pem = credential_file_bytes("client-cert")             # bytes, no file written
+ctx.load_cert_chain(credential_file_path("client-cert"))  # for a library that wants a path
+```
+
+`name` is a slot name, a credential id, or the file's original name, in that
+order: the declared slot (its `service_uri`, else its name, else its optional
+`filename`) first, then an attached credential's id, then its file name. Only
+`file` credentials are candidates, and two matches at the same step raise
+`CredentialError` naming their ids rather than guess. A file that is not
+attached, not filled, or missing on disk raises `CredentialError` too. The
+platform keeps each file to 1 MiB and an agent's files to 10 MiB together. Your
+own files in `credentials/` are never read this way: attach the file as a
+credential in Cinna instead. Prefer `credential_file_bytes` when the library takes
+bytes; the path form may write a file (see below).
+
 `get_credential()` returns `None` when the slot is unconfigured;
 `require_credential()` raises with a message that names the slot and where to fix it
 — and never contains a value.
@@ -206,6 +237,9 @@ the same call sites work unchanged. Two things differ for a script author:
   process, and fails when the app offers no scratch folder. When the app has
   locked again and removed that folder, the call raises `CredentialLocked`
   rather than make it again.
+- `credential_file_path("client-cert")` works the same way: it writes the file
+  (`0600`) under the app's scratch folder for the lifetime of the process and
+  fails without one, while `credential_file_bytes` writes nothing.
 
 **Why the shim exists.** In the cloud the platform injects
 `credentials/credentials.json` and there is no `.env`. The shim prefers that file

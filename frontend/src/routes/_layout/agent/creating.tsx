@@ -4,6 +4,8 @@ import { CheckCircle2, Circle, Loader2, XCircle, AlertTriangle, Key } from "luci
 import { OpenAPI, CredentialsService, AgentsService, SessionsService } from "@/client"
 import { useQuery } from "@tanstack/react-query"
 import useWorkspace from "@/hooks/useWorkspace"
+import useCustomToast from "@/hooks/useCustomToast"
+import { fileTotalCapMessage } from "@/components/Credentials/CredentialForms/secretFileErrors"
 
 type SearchParams = {
   description: string
@@ -78,6 +80,12 @@ function AgentCreating() {
     fileObjects,
   } = Route.useSearch()
   const { workspaceFilter } = useWorkspace()
+  // Held in a ref: `useCustomToast` returns a fresh function per render, and
+  // handleStartSession is a dependency of the countdown effect, which must not
+  // re-run (and re-attach) on every render once the countdown reaches 0.
+  const { showErrorToast } = useCustomToast()
+  const showErrorToastRef = useRef(showErrorToast)
+  showErrorToastRef.current = showErrorToast
   const [steps, setSteps] = useState<Step[]>([
     { id: "create_agent", label: "Creating agent", status: "pending" },
     { id: "start_environment", label: "Starting default environment", status: "pending" },
@@ -269,7 +277,10 @@ function AgentCreating() {
               requestBody: { credential_id: credentialId }
             }).catch(err => {
               console.error(`Failed to share credential ${credentialId}:`, err)
-              // Continue even if one fails
+              // Continue even if one fails, but a secret file refused by the
+              // agent's total size cap is the user's to fix: say so.
+              const totalCap = fileTotalCapMessage(err)
+              if (totalCap) showErrorToastRef.current(totalCap)
             })
           )
         )

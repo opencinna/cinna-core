@@ -209,6 +209,10 @@ The router is mounted a second time under `/api/agent-start`, and every link ins
 
 `/git/<repo_id>.git/...` clones and pushes stream packs both ways. The block uses `proxy_buffering off`, `proxy_request_buffering off`, `client_max_body_size 256m` (= `GIT_MAX_PUSH_BYTES`) and 600 s timeouts (= `GIT_HTTP_TIMEOUT_SECONDS`). There is deliberately no `/api/` alias.
 
+### Credential writes (`/api/v1/credentials`, setup-credentials)
+
+A `file` credential's upload is 1 MiB decoded, about 1.40 MB of base64, above the 1 MB body default of the `/api/` block. `frontend/nginx.conf` has a regex location for `POST /api/v1/credentials/`, `PUT /api/v1/credentials/{id}` and `PUT /api/v1/agents/{id}/setup-credentials/{cid}` with `client_max_body_size 2m`; the backend answers 422 `file_too_large` above 1 MiB. A production proxy in front must allow the same body size on those paths. See [Secret File Credentials](../agents/agent_credentials/file_credentials.md).
+
 ## Frontend container nginx
 
 `frontend/nginx.conf` is baked into the frontend image. It keeps per-path blocks with `set $upstream http://backend:8000; proxy_pass $upstream;` and Docker's resolver, so nginx starts even before the backend container resolves. It must route the same backend paths as the production config, apart from those local docker-compose never sends through it (`/mcp/`, `/ws/`, `/acp/`, `/agent-hooks/`; the SPA reaches the backend directly via `VITE_API_URL`). `frontend/nginx-backend-not-found.conf` is a mountable snippet that returns 404 for `/api`, `/docs`, `/redoc` when the frontend container runs without a backend.

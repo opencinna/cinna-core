@@ -28,6 +28,16 @@ life left, otherwise one fetched (and refreshed if needed) from the platform's
 ``POST /api/v1/agent/credentials/{id}/access-token``. Failures raise
 :class:`CredentialRefreshError`, whose message is written for a person.
 
+Secret files
+------------
+A ``file`` credential's content is synced to
+``credentials/files/<id>/<filename>``; its credentials.json entry carries only
+``credential_data.file_path`` and metadata. :meth:`_Credentials.credential_file_path`
+returns the absolute path and :meth:`_Credentials.credential_file_bytes` the
+bytes. ``name`` is the slot (``service_uri``), else the credential id, else the
+file's ``filename``, in that order. Failures raise :class:`CredentialMissing`
+(``not_linked``, ``not_configured`` or ``file_missing``).
+
 This module must stay importable with no network and without ``requests``:
 :class:`AgentApiSession` is defined on first use; the token endpoint is called
 with stdlib ``urllib``.
@@ -57,6 +67,7 @@ _OWNER_IDENTITY_TYPE = "owner_identity_token"
 _SYNTHETIC_TYPES = frozenset({_CURRENT_USER_TYPE, _OWNER_IDENTITY_TYPE})
 
 _AGENT_API_TYPE = "agent_api"
+_FILE_TYPE = "file"
 
 
 #: Human words for an issued agent_api key the platform synced token-less
@@ -84,7 +95,9 @@ class CredentialMissing(Exception):
     ``key_status`` carries the detailed status (e.g. ``"revoked_by_issuer"``).
     ``accepts_id`` marks a lookup that also accepted a credential id (see
     :meth:`_Credentials.agent_api_session`); the ``not_linked`` message then
-    says so. ``str(exc)`` is stable and written for a person: relay it verbatim.
+    says so. ``"file_missing"`` is a secret-file lookup that found no file on
+    disk, or (with ``candidate_ids`` set) more than one matching credential.
+    ``str(exc)`` is stable and written for a person: relay it verbatim.
     """
 
     def __init__(
@@ -93,16 +106,32 @@ class CredentialMissing(Exception):
         reason: str,
         key_status: str | None = None,
         accepts_id: bool = False,
+        candidate_ids: tuple[str, ...] = (),
     ):
         # ``args`` must be the constructor arguments so the exception
         # round-trips through pickle; ``__str__`` builds the message.
-        super().__init__(slot, reason, key_status, accepts_id)
+        candidate_ids = tuple(candidate_ids)
+        super().__init__(slot, reason, key_status, accepts_id, candidate_ids)
         self.slot = slot
         self.reason = reason
         self.key_status = key_status
         self.accepts_id = accepts_id
+        self.candidate_ids = candidate_ids
 
     def __str__(self) -> str:
+        if self.reason == "file_missing":
+            if self.candidate_ids:
+                return (
+                    f"credential_missing: more than one secret file matches "
+                    f"'{self.slot}' (credential ids: "
+                    f"{', '.join(self.candidate_ids)}). Fix: pass one of these "
+                    "credential ids instead."
+                )
+            return (
+                f"credential_missing: the secret file for '{self.slot}' is not "
+                "in the workspace. Fix: rebuild the environment so it receives "
+                "secret files, or re-upload the file on the credential."
+            )
         if self.reason in _UNAVAILABLE_REASON_WORDS:
             detail = f", {self.key_status}" if self.key_status else ""
             return (
@@ -633,6 +662,91 @@ class _Credentials:
             if header and token:
                 session.set_credential_header(header, token)
         return session
+
+    def credential_file_path(self, name: str) -> str:
+        """
+        Return the absolute path of a ``file`` credential's synced file.
+
+        ``name`` is matched against ``file`` credentials only: the slot
+        (``service_uri``) first, then the credential ``id``, then
+        ``credential_data.filename``; the first rule with any match decides.
+
+        Raises :class:`CredentialMissing`: ``not_linked`` (nothing matches),
+        ``not_configured`` (the match is a placeholder with no file yet), or
+        ``file_missing`` (two usable matches, with ``.candidate_ids``; or the
+        file is not on disk under ``credentials/files/``). Reads fresh.
+        """
+        return str(self._secret_file_path(self._load(), name))
+
+    def credential_file_bytes(self, name: str) -> bytes:
+        """
+        Return the bytes of a ``file`` credential's synced file.
+
+        Resolves ``name`` and raises exactly like :meth:`credential_file_path`.
+        """
+        path = self._secret_file_path(self._load(), name)
+        try:
+            return path.read_bytes()
+        except OSError:
+            raise CredentialMissing(name, "file_missing") from None
+
+    @classmethod
+    def _secret_file_path(cls, entries: list[dict], name: str) -> Path:
+        """The on-disk path of the ``file`` credential ``name`` resolves to."""
+        entry = cls._find_file_entry(entries, name)
+        data = entry.get("credential_data")
+        file_path = data.get("file_path") if isinstance(data, dict) else None
+        if not isinstance(file_path, str) or not file_path:
+            raise CredentialMissing(name, "file_missing")
+
+        workspace_root = _CREDENTIALS_PATH.parent.parent
+        try:
+            files_root = (workspace_root / "credentials" / "files").resolve()
+            path = (workspace_root / file_path).resolve()
+        except (OSError, RuntimeError):
+            raise CredentialMissing(name, "file_missing") from None
+        if path == files_root or not path.is_relative_to(files_root):
+            raise CredentialMissing(name, "file_missing")
+        if not path.is_file():
+            raise CredentialMissing(name, "file_missing")
+        return path
+
+    @classmethod
+    def _find_file_entry(cls, entries: list[dict], name: str) -> dict:
+        """The one usable ``file`` entry for ``name`` (slot, then id, then
+        filename), or raise :class:`CredentialMissing`."""
+        if not isinstance(name, str) or not name:
+            raise CredentialMissing(str(name), "not_linked")
+        candidates = [c for c in entries if c.get("type") == _FILE_TYPE]
+
+        def filename_of(cred: dict) -> Any:
+            data = cred.get("credential_data")
+            return data.get("filename") if isinstance(data, dict) else None
+
+        rules = (
+            lambda c: c.get("service_uri") == name,
+            lambda c: str(c.get("id")) == name,
+            lambda c: filename_of(c) == name,
+        )
+        for matches in rules:
+            group = [c for c in candidates if matches(c)]
+            if not group:
+                continue
+            usable = [
+                c for c in group
+                if c.get("is_placeholder") is not True and not c.get("unavailable_reason")
+            ]
+            if len(usable) > 1:
+                raise CredentialMissing(
+                    name,
+                    "file_missing",
+                    candidate_ids=tuple(str(c.get("id")) for c in usable),
+                )
+            if usable:
+                return usable[0]
+            unavailable = next((c for c in group if c.get("unavailable_reason")), None)
+            cls._raise_if_unusable(unavailable or group[0], name)
+        raise CredentialMissing(name, "not_linked")
 
     @staticmethod
     def _find_slot(entries: list[dict], slot: str) -> dict | None:

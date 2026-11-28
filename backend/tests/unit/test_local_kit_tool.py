@@ -2351,6 +2351,46 @@ def test_duplicate_credential_slot_names_are_a_warning(scaffolded_agent: Path) -
     assert payload["errors"] == []
 
 
+def _validate_with_slots(scaffolded_agent: Path, slots: list[dict]) -> tuple[int, dict]:
+    manifest_path = scaffolded_agent / "cinna-agent.json"
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    manifest["credentials"] = slots
+    manifest_path.write_text(json.dumps(manifest, indent=2), encoding="utf-8")
+    result = run_kit("validate", str(scaffolded_agent), "--json")
+    return result.returncode, json.loads(result.stdout)
+
+
+def test_a_file_slot_accepts_a_well_formed_filename(scaffolded_agent: Path) -> None:
+    code, payload = _validate_with_slots(
+        scaffolded_agent, [{"name": "key", "type": "file", "filename": "client.pem"}]
+    )
+    assert code == 0, payload
+    assert payload["errors"] == []
+    assert not any("filename" in warning for warning in payload["warnings"]), payload
+
+
+@pytest.mark.parametrize("bad", [".", "..", "a/b", "../x", "", "a" * 129, "has space", 5, "cert.pem\n"])
+def test_a_file_slot_with_a_malformed_filename_is_an_error(
+    scaffolded_agent: Path, bad: object
+) -> None:
+    code, payload = _validate_with_slots(
+        scaffolded_agent, [{"name": "key", "type": "file", "filename": bad}]
+    )
+    assert code == 1, payload
+    assert any("filename" in error for error in payload["errors"]), payload
+
+
+def test_filename_on_a_non_file_slot_is_a_warning(scaffolded_agent: Path) -> None:
+    code, payload = _validate_with_slots(
+        scaffolded_agent, [{"name": "inbox", "type": "api_key", "filename": "x.txt"}]
+    )
+    assert code == 0, payload
+    assert payload["errors"] == []
+    assert any(
+        "filename" in warning and "file" in warning for warning in payload["warnings"]
+    ), payload
+
+
 def test_a_misplaced_env_file_stays_an_ERROR(scaffolded_agent: Path) -> None:
     """The demotions are severity parity; the secret gate is not one of them."""
     (scaffolded_agent / "leaked.env").write_text("TOKEN=x\n", encoding="utf-8")

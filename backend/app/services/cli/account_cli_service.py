@@ -2188,6 +2188,11 @@ class AccountCLIService:
                     "Bearer tokens need only 'api_token'; the 'custom' variant also "
                     "needs 'api_token_template'."
                 )
+            elif ct == CredentialType.FILE:
+                note = (
+                    "Upload the file on the credential page; the CLI cannot send "
+                    "file content yet."
+                )
             items.append(
                 AccountCredentialTypeInfo(
                     type=ct,

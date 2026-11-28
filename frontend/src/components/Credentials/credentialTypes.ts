@@ -7,6 +7,7 @@
 import {
   Briefcase,
   Calendar,
+  FileKey,
   HardDrive,
   Inbox,
   Key,
@@ -76,6 +77,14 @@ export const CREDENTIAL_TYPE_GROUPS: CredentialTypeGroup[] = [
         defaultName: "SSH Key",
         keywords: "ssh key git deploy private public",
         icon: KeyRound,
+      },
+      {
+        type: "file",
+        label: "Secret file",
+        defaultName: "Secret file",
+        keywords:
+          "file secret upload certificate pem key p12 keystore json config",
+        icon: FileKey,
       },
       {
         // Sits here rather than in its own row above the groups: from the

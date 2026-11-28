@@ -1182,3 +1182,59 @@ def test_shared_agent_api_connection_is_refused_and_never_listed_even_opted_in(
         assert result["items"] == []
         assert _refused(result) == {conn_id: "unsupported_type"}
         assert token not in json.dumps(result)
+
+
+# ── `file` credentials: listed, materialised with `secret_file`, no content in the entry ──
+
+
+def test_file_credential_is_listed_and_materialised_with_secret_file(client: TestClient) -> None:
+    """
+    1. A complete file credential is listed; the list carries no content
+    2. Materialize returns `secret_file` {filename, content_base64}; the entry has
+       metadata and no content; `service_account_file` and `ssh_key` are null
+    3. An empty draft is delivered with empty credential_data and no secret file
+    """
+    import base64
+
+    from tests.utils.file_credential import (
+        create_file_credential,
+        post_file_credential,
+        sha256_hex,
+    )
+
+    _, uh = create_random_user_with_headers(client)
+    dh, _ = desktop_session(client, uh)
+    content = b"-----BEGIN CERT-----\nfixture-secret-body\n-----END CERT-----\n"
+    cred = create_file_credential(client, uh, content=content, filename="cert.pem")
+    update_credential(client, uh, cred["id"], allow_local_use=True)
+
+    # ── Phase 1: listed, no content ──────────────────────────────────
+    r = list_desktop_credentials(client, dh)
+    assert "fixture-secret-body" not in r.text
+    assert "content_base64" not in r.text
+    assert cred["id"] in {i["id"] for i in r.json()["items"]}
+
+    # ── Phase 2: materialised with the inline file ───────────────────
+    result = materialize_desktop_credentials(client, dh, [cred["id"]])
+    item = _items(result)[cred["id"]]
+    assert item["secret_file"] == {
+        "filename": "cert.pem",
+        "content_base64": base64.b64encode(content).decode("ascii"),
+    }
+    assert item["service_account_file"] is None
+    assert item["ssh_key"] is None
+    assert item["entry"]["type"] == "file"
+    entry_data = item["entry"]["credential_data"]
+    assert entry_data["filename"] == "cert.pem"
+    assert entry_data["size"] == len(content)
+    assert entry_data["sha256"] == sha256_hex(content)
+    assert "content_base64" not in json.dumps(item["entry"])
+    assert "fixture-secret-body" not in json.dumps(item["entry"])
+
+    # ── Phase 3: an empty draft never carries a secret file ──────────
+    draft = post_file_credential(client, uh, {}).json()
+    update_credential(client, uh, draft["id"], allow_local_use=True)
+    result = materialize_desktop_credentials(client, dh, [draft["id"]])
+    delivered = _items(result)[draft["id"]]
+    assert delivered["secret_file"] is None
+    assert delivered["entry"]["credential_data"] == {}

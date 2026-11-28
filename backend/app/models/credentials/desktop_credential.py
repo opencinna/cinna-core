@@ -109,6 +109,10 @@ class DesktopMaterializedCredential(SQLModel):
     revision: str
     entry: dict[str, Any]
     service_account_file: dict[str, Any] | None = None
+    # A ``file`` credential's content: ``{filename, content_base64}``; null for
+    # every other type and for an empty draft. ``entry.credential_data`` carries
+    # the metadata and Core's cloud ``file_path``.
+    secret_file: dict[str, Any] | None = None
     # Always null: ssh_key credentials are never delivered to a device (the
     # private key never leaves Core). Kept so existing Desktop clients parse.
     ssh_key: None = None

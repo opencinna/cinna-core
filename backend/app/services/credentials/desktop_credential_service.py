@@ -110,6 +110,7 @@ LOCALLY_COMPATIBLE_TYPES: frozenset[CredentialType] = frozenset(
         CredentialType.GMEET_OAUTH,
         CredentialType.GMEET_OAUTH_READONLY,
         CredentialType.GTASKS_OAUTH,
+        CredentialType.FILE,
     }
 )
 
@@ -567,6 +568,15 @@ class DesktopCredentialService:
             f["credential_id"]: f["json_content"]
             for f in bundle["service_account_files"]
         }
+        # A ``file`` credential's content rides beside the entry (whose
+        # file_path is the cloud path; Desktop rewrites it to its own).
+        secret = {
+            f["credential_id"]: {
+                "filename": f["filename"],
+                "content_base64": f["content_base64"],
+            }
+            for f in bundle["secret_files"]
+        }
         entries = {
             e["id"]: e for e in bundle["credentials_json"] if e["id"] in revisions
         }
@@ -596,6 +606,7 @@ class DesktopCredentialService:
                     revision=revisions[cid],
                     entry=entry,
                     service_account_file=files.get(cid),
+                    secret_file=secret.get(cid),
                 )
             )
             await DesktopCredentialService._audit_delivery(

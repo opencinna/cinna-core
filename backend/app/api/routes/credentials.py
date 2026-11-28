@@ -30,6 +30,8 @@ from app.models import (
 from app.services.credentials.credentials_service import (
     CredentialsService,
     CredentialInUseError,
+    FileCredentialError,
+    FileCredentialsTotalError,
 )
 from app.services.credentials.credential_share_service import CredentialShareService
 from app.services.credentials.issued_credentials_service import (
@@ -345,6 +347,15 @@ def read_credential_with_data(
                 credential_data_dict["credential_data"] = {
                     key: value for key, value in data.items() if key != "token"
                 }
+        # A ``file`` credential's content is never returned by an API read
+        # (D5): the page shows filename, size and sha256 only. A PUT without
+        # ``content_base64`` carries the stored content forward (D2).
+        if credential_data_dict.get("type") == CredentialType.FILE.value:
+            data = credential_data_dict.get("credential_data")
+            if isinstance(data, dict):
+                credential_data_dict["credential_data"] = {
+                    key: value for key, value in data.items() if key != "content_base64"
+                }
         return CredentialWithData(**credential_data_dict)
     except ValueError as e:
         # Service raises ValueError for not found or permission errors
@@ -492,11 +503,14 @@ def create_credential(
         except ValueError as e:
             raise HTTPException(status_code=422, detail=str(e))
 
-    credential = CredentialsService.create_credential(
-        session=session,
-        credential_in=credential_in,
-        owner_id=current_user.id
-    )
+    try:
+        credential = CredentialsService.create_credential(
+            session=session,
+            credential_in=credential_in,
+            owner_id=current_user.id
+        )
+    except FileCredentialError as e:
+        raise HTTPException(status_code=422, detail=e.code)
     return _credential_to_public(session, credential)
 
 
@@ -548,6 +562,12 @@ async def update_credential(
             is_superuser=current_user.is_superuser
         )
         return _credential_to_public(session, credential)
+    except FileCredentialError as e:
+        raise HTTPException(status_code=422, detail=e.code)
+    except FileCredentialsTotalError as e:
+        raise HTTPException(
+            status_code=400, detail={"code": e.code, "message": e.message}
+        )
     except ValueError as e:
         # Service raises ValueError for not found or permission errors
         status_code = 404 if "not found" in str(e).lower() else 400

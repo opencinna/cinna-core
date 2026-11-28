@@ -156,6 +156,8 @@ load-bearing:
    `_process_service_account_credential` (a `{file_path, project_id, client_email}` reference).
    `ssh_key` rows have `private_key` / `passphrase` moved to a sibling `ssh_keys` list and their
    in-file data replaced by `_process_ssh_key_for_env` (public metadata only).
+   `file` rows have `{credential_id, filename, content_base64}` moved to a sibling `secret_files` list and
+   their in-file data replaced by `_process_file_credential_for_env` (metadata and `file_path`).
 4. **Rewrite URLs for the container network.** `_rewrite_agent_api_urls_for_env` swaps only the
    scheme+host of `base_url` / `spec_url` to `settings.AGENT_ENV_BACKEND_URL`, preserving the path,
    because the stored value is the public `FRONTEND_HOST` proxy URL the UI shows. Done *before*
@@ -176,7 +178,7 @@ load-bearing:
    `SENSITIVE_FIELDS` values with `***REDACTED***` — but only when the field has a non-empty value, so
    an unconfigured field still reads as empty.
 
-The return value is `{credentials_json, credentials_readme, service_account_files, ssh_keys}`.
+The return value is `{credentials_json, credentials_readme, service_account_files, ssh_keys, secret_files}`.
 
 ### 5. The MCP manifest is built separately
 
@@ -211,6 +213,11 @@ failure; MCP sync is always caught and treated as non-blocking by both callers
 - calls `update_ssh_keys`, which materializes private keys into `~/.ssh/` (never under
   `credentials/`, which is a user-visible workspace surface), seeds `known_hosts`, and reconciles
   orphaned `id_<uuid>` files. Its failure is caught so it cannot block the rest of the sync;
+- writes each `secret_files` entry to `credentials/files/<id>/<filename>` (dir 0700, file 0600) **before**
+  `credentials.json`, then — after `credentials.json` is replaced — sweeps `credentials/files/`: every
+  `files/<x>` not belonging to a current entry and every stale name inside a written `files/<id>/`
+  (separate from the `*.json` reconcile above; never follows links, never leaves `files/`). See
+  [Secret File Credentials](../agents/agent_credentials/file_credentials.md);
 - feeds the *whitelisted* values to `credential_guard.update_values`
   (`backend/app/env-templates/app_core_base/core/server/security/credential_guard.py`) for SSE output
   redaction. SSH private keys are deliberately not fed to the guard — they never appear in any
@@ -331,6 +338,10 @@ create / start / resume / rebuild:
   `ssh_keys` payload straight into `~/.ssh/`. A consequence noted in the code: `CredentialGuard` is
   fed only the whitelisted values, so private-key bodies are not output-redacted — they are simply
   never in an agent-readable file.
+- **`file` content never appears in `credentials.json` either.** It travels on the sibling `secret_files`
+  payload and lands under `credentials/files/`. An environment that has not been rebuilt keeps its old
+  core, which drops `secret_files`, so the reader raises `file_missing` until the env is rebuilt.
+  `CredentialGuard` has no `file` entry, so printed file content is not output-redacted.
 - **Issued `agent_api` keys reach only their recipient's own environments or Desktop.** A key never
   lands where someone else's agent runs, and a key that is no longer active is delivered **without
   its token** (`unavailable_reason` + `key_status`) rather than silently dropped, so the slot can

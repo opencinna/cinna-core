@@ -10,7 +10,7 @@ Replaces an earlier two-step wizard (enter name → pick type → submit → for
 
 1. User clicks **Add Credential** on the Credentials page.
 2. Modal opens with a search box at the top (autofocused) and four category groups:
-   - **API & Access** — `api_token`, `ssh_key` (slate palette)
+   - **API & Access** — `api_token`, `ssh_key`, `file` ("Secret file") (slate palette)
    - **Email** — `email_imap`, `email_smtp` (amber palette)
    - **Google** — `gmail_oauth`, `gmail_oauth_readonly`, `gdrive_oauth`, `gdrive_oauth_readonly`, `gcalendar_oauth`, `gcalendar_oauth_readonly`, `gmeet_oauth`, `gmeet_oauth_readonly`, `gtasks_oauth`, `google_service_account` (blue palette)
    - **Applications** — `odoo` (violet palette)
@@ -25,6 +25,7 @@ Replaces an earlier two-step wizard (enter name → pick type → submit → for
 ## Special Cases
 
 - **ssh_key** — the backend requires `credential_data` at creation, so the widget sends `{ mode: "generate", key_type: "ed25519" }` by default. A fresh key pair is generated server-side; the user sees the resulting public key + fingerprint on the detail page (which uses `SSHKeyEditView`). The name field is focused there via the same `focusNameField` mechanism (no separate wizard step for SSH keys any more).
+- **file** — created empty (`{ name, type }`); the detail page shows the "Secret file" card with the upload drop zone. See [Secret File Credentials](file_credentials.md).
 - **All other types** — created with only `{ name, type, user_workspace_id? }`; the user fills in `credential_data` on the detail page.
 - **Wrong type chosen** — because creation happens on click, an unwanted type selection leaves a placeholder credential the user must delete manually. Accepted trade-off for removing the name-first step.
 

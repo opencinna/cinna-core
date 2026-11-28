@@ -65,6 +65,10 @@ class CredentialsUpdate(BaseModel):
     # The private key and passphrase are NOT exposed to scripts via credentials.json —
     # they only live as on-disk files for standard SSH tools to consume.
     ssh_keys: list[dict] | None = None
+    # `file` credentials written to credentials/files/<credential_id>/<filename>.
+    # Each entry: {credential_id, filename, content_base64}. The content never
+    # appears in credentials.json, which carries only `file_path` and metadata.
+    secret_files: list[dict] | None = None
 
 
 class FileNode(BaseModel):

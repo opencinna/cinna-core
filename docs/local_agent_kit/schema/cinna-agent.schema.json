@@ -182,7 +182,8 @@
               "gtasks_oauth",
               "google_service_account",
               "api_token",
-              "ssh_key"
+              "ssh_key",
+              "file"
             ],
             "x-scope": "portable",
             "x-import": "imported"
@@ -208,6 +209,13 @@
             "items": {"type": "string", "minLength": 1},
             "x-scope": "portable",
             "x-import": "ignored"
+          },
+          "filename": {
+            "description": "A `file` slot only (contract 1.30.0): the secret file's original name, so the reader can match an attached credential by it. A basename, not `.` or `..`. Never the file's content.",
+            "type": "string",
+            "pattern": "^[A-Za-z0-9._-]{1,128}$",
+            "x-scope": "portable",
+            "x-import": "used for matching only"
           },
           "optional": {"type": "boolean", "x-scope": "portable", "x-import": "ignored"}
         }

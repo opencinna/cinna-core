@@ -21081,7 +21081,7 @@ This row surfaces that gap so the UI can prompt a republish.`
 
 export const CredentialTypeSchema = {
     type: 'string',
-    enum: ['email_imap', 'email_smtp', 'odoo', 'gmail_oauth', 'gmail_oauth_readonly', 'gdrive_oauth', 'gdrive_oauth_readonly', 'gcalendar_oauth', 'gcalendar_oauth_readonly', 'gmeet_oauth', 'gmeet_oauth_readonly', 'gtasks_oauth', 'google_service_account', 'api_token', 'ssh_key', 'agent_api', 'mcp_provider'],
+    enum: ['email_imap', 'email_smtp', 'odoo', 'gmail_oauth', 'gmail_oauth_readonly', 'gdrive_oauth', 'gdrive_oauth_readonly', 'gcalendar_oauth', 'gcalendar_oauth_readonly', 'gmeet_oauth', 'gmeet_oauth_readonly', 'gtasks_oauth', 'google_service_account', 'api_token', 'ssh_key', 'agent_api', 'mcp_provider', 'file'],
     title: 'CredentialType'
 } as const;
 
@@ -22956,6 +22956,18 @@ export const DesktopMaterializedCredentialSchema = {
                 }
             ],
             title: 'Service Account File'
+        },
+        secret_file: {
+            anyOf: [
+                {
+                    additionalProperties: true,
+                    type: 'object'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Secret File'
         },
         ssh_key: {
             type: 'null',

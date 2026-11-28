@@ -51,7 +51,11 @@ from app.services.catalog.exceptions import CatalogError
 from app.services.bundles.install_readiness_gate import InstallReadinessGate
 from app.services.bundles.install_service import InstallError, InstallService
 from app.services.bundles.publish_service import PublishService
-from app.services.credentials.credentials_service import CredentialsService
+from app.services.credentials.credentials_service import (
+    CredentialsService,
+    FileCredentialError,
+    FileCredentialsTotalError,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -588,6 +592,12 @@ async def update_setup_credential(
             credential_in=credential_in,
             owner_id=current_user.id,
             is_superuser=current_user.is_superuser,
+        )
+    except FileCredentialError as e:
+        raise HTTPException(status_code=422, detail=e.code)
+    except FileCredentialsTotalError as e:
+        raise HTTPException(
+            status_code=400, detail={"code": e.code, "message": e.message}
         )
     except ValueError as e:
         status_code = 404 if "not found" in str(e).lower() else 400

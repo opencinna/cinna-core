@@ -140,6 +140,7 @@ from app.services.cli.account_cli_service import (
     WorkspaceNotFoundError,
 )
 from app.services.cli.cli_service import CLIService
+from app.services.credentials.credentials_service import FileCredentialsTotalError
 from app.services.cli.context_package_service import ContextPackageService
 from app.services.cli.device_login_service import (
     DeviceLoginError,
@@ -2106,6 +2107,10 @@ async def account_share_credential_with_agent(
             request=request,
         )
         return Message(message="Credential attached to agent successfully")
+    except FileCredentialsTotalError as e:
+        raise HTTPException(
+            status_code=400, detail={"code": e.code, "message": e.message}
+        )
     except ValueError as e:
         _raise_credential_value_error(e)
 

@@ -4928,7 +4928,7 @@ export type CredentialsPublic = {
     count: number;
 };
 
-export type CredentialType = 'email_imap' | 'email_smtp' | 'odoo' | 'gmail_oauth' | 'gmail_oauth_readonly' | 'gdrive_oauth' | 'gdrive_oauth_readonly' | 'gcalendar_oauth' | 'gcalendar_oauth_readonly' | 'gmeet_oauth' | 'gmeet_oauth_readonly' | 'gtasks_oauth' | 'google_service_account' | 'api_token' | 'ssh_key' | 'agent_api' | 'mcp_provider';
+export type CredentialType = 'email_imap' | 'email_smtp' | 'odoo' | 'gmail_oauth' | 'gmail_oauth_readonly' | 'gdrive_oauth' | 'gdrive_oauth_readonly' | 'gcalendar_oauth' | 'gcalendar_oauth_readonly' | 'gmeet_oauth' | 'gmeet_oauth_readonly' | 'gtasks_oauth' | 'google_service_account' | 'api_token' | 'ssh_key' | 'agent_api' | 'mcp_provider' | 'file';
 
 export type CredentialUpdate = {
     name?: (string | null);
@@ -5325,6 +5325,9 @@ export type DesktopMaterializedCredential = {
         [key: string]: unknown;
     };
     service_account_file?: ({
+    [key: string]: unknown;
+} | null);
+    secret_file?: ({
     [key: string]: unknown;
 } | null);
     ssh_key?: null;

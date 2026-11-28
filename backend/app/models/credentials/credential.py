@@ -38,6 +38,11 @@ class CredentialType(str, Enum):
     # collected into a per-mode MCP-server manifest and injected directly into the
     # SDK runtime config (see collect_mcp_provider_manifest).
     MCP_PROVIDER = "mcp_provider"
+    # A secret file (a certificate, a keystore, a config file) uploaded whole.
+    # The content lives only in the encrypted blob; the env writes it to
+    # credentials/files/<id>/<filename> and credentials.json carries metadata
+    # and file_path, never the content (see FileCredentialData).
+    FILE = "file"
 
 
 def normalize_service_uri(value: Any) -> Any:
@@ -164,6 +169,23 @@ class SSHKeyCredentialData(SQLModel):
     key_type: str  # "rsa" | "ed25519" | "ecdsa" | "dss"
     passphrase: str | None = None
     host_aliases: list[str] | None = None
+
+
+class FileCredentialData(SQLModel):
+    """
+    Normalised shape of a ``file`` credential's encrypted blob (documentation only;
+    ``credential_data`` stays a ``dict`` in the API models).
+
+    ``filename`` is a basename (``^[A-Za-z0-9._-]{1,128}$``, not ``.``/``..``),
+    ``content_base64`` is the canonical base64 of 1 byte to 1 MiB of content.
+    ``size`` and ``sha256`` (hex) are computed by the server on every write that
+    carries content and describe the stored bytes; client-sent values are dropped.
+    """
+    filename: str
+    content_base64: str
+    mime_type: str | None = None
+    size: int | None = None
+    sha256: str | None = None
 
 
 class MCPProviderData(SQLModel):

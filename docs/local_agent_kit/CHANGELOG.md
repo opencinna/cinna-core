@@ -16,6 +16,48 @@ folder role moved, or a manifest field changed meaning; a tool whose major is
 older than the folder's must refuse to operate it and ask to be updated.
 **Minor** bumps are additive and safe to ignore. See "Compatibility" below.
 
+## 1.30.0 — the file credential type
+
+Additive. Every 1.x folder stays valid; no folder role changes. The platform gains
+a `file` credential type ("Secret file" in the web app): one uploaded file, such
+as a certificate or a keystore, of at most 1 MiB, and at most 10 MiB of them per
+agent. The host delivers it as a file; its content never appears in
+`credentials.json`.
+
+### Changed
+
+- **`cinna-agent.json`** / **`schema/cinna-agent.schema.json`** — `credentials[].type`
+  may be `file`, and a slot gains an optional `filename` (`^[A-Za-z0-9._-]{1,128}$`,
+  not `.` or `..`), used only to match an attached credential by the file's
+  original name. `kit.py validate` errors on a malformed `filename` and warns on
+  one in a slot whose type is not `file`. A skill may declare a `file` slot too.
+- **`templates/agent/scripts/cinna_credentials.py`** (`HELPER_VERSION` 1.29.1 →
+  1.30.0) — two new calls:
+  - `credential_file_path(name) -> str`: unlocked, the file the host wrote, from
+    the entry's `credential_data.file_path`, which must resolve under
+    `credentials/`; locked (`CINNA_CREDENTIALS_URL` set), the broker entry's inline
+    `secret_file` is written to `$CINNA_CREDENTIALS_SCRATCH/<pid>/<id>/<filename>`
+    (directories `0700`, file `0600`) and removed at exit with its directories,
+    under the 1.29.1 scratch rules.
+  - `credential_file_bytes(name) -> bytes`: the same file's bytes; locked, decoded
+    from the broker answer with no file written.
+  - `name` is resolved among `file` entries only: the declared slot (its
+    `service_uri`, else its name, else its `filename`), then a credential id, then
+    the file's original name. Two usable matches at one step raise
+    `CredentialError` naming their ids. The agent's own files in `credentials/`
+    are never read as a `file` credential.
+- **`guides/04-credentials.md`** — the `file` type, the two calls and their limits,
+  and a hard rule for locked agents: read files with `credential_file_path(...)`,
+  never by path.
+
+### Hosts
+
+An older helper has no `credential_file_path`, so a script calling it fails with
+`AttributeError` and nothing else changes; a host that delivers `file`
+credentials should ask for the helper to be updated (`HELPER_VERSION` 1.30.0 or
+newer). An older `kit.py` warns that `file` is an unrecognised type and ignores
+`filename`.
+
 ## 1.29.1 — a locked key file is never written after the lock
 
 Wording only for folders. Every 1.x folder stays valid; no manifest key, schema
