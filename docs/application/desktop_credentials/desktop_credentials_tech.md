@@ -60,7 +60,7 @@
 
 - `docs/local_agent_kit/templates/agent/scripts/cinna_credentials.py` (mirrored to
   `backend/app/env-templates/platform-knowledge-env/app/workspace/knowledge/local-kit/templates/agent/scripts/cinna_credentials.py`
-  by `sync_platform_knowledge.py`) — `HELPER_VERSION = "1.29.0"` (kit contract 1.29.0 adds the Credentials Lock broker reader, below; 1.23.0: an `api_token` slot from env/`.env` also gets `http_header_name` / `http_header_value`, derived as core's `_process_api_token_credential` does; `api_token_headers(slot)`). Reads, in order:
+  by `sync_platform_knowledge.py`) — `HELPER_VERSION = "1.29.1"` (kit contract 1.29.0 adds the Credentials Lock broker reader, below, and 1.29.1 stops it re-creating the scratch root; 1.23.0: an `api_token` slot from env/`.env` also gets `http_header_name` / `http_header_value`, derived as core's `_process_api_token_credential` does; `api_token_headers(slot)`). Reads, in order:
   `CINNA_CREDENTIALS_PATH` (if set), then `credentials/credentials.json` (array or `{"credentials":
   [...]}` envelope), then the legacy root object, then environment variables, then
   `credentials/.env`. `by_slot` / `require_slot` match on `service_uri` only, never on name or
@@ -84,7 +84,8 @@ unchanged: the cloud never sets these variables.
   error text): `200` -> `{"credentials": [...]}` used exactly like `credentials.json`, a side
   file arriving inline as `service_account_file`; `423` and a refused connection ->
   `CredentialLocked` (a `CredentialError` subclass); `401` (the agent does not hold its folder
-  now) and `403` (a refused Host or Origin) -> `CredentialError`; any other status, a
+  now), `403` (a refused Host or Origin) and `404` (lock off, unknown agent, or the lock
+  turned off during a held read) -> `CredentialError`; any other status, a
   cut-off or unreachable broker, or an answer without a `credentials` array ->
   `CredentialError`. Refusal bodies nest under `detail`.
 - **Cache:** a `200` answer only, per process, at most 5 s, keyed by (URL, bearer).
@@ -93,7 +94,8 @@ unchanged: the cloud never sets these variables.
 - **Scratch files:** `service_account_file_path(slot)` writes the inline key to
   `$CINNA_CREDENTIALS_SCRATCH/<pid>/<id>.json` (directory `0700`, file `0600`), removed at
   exit by the writing pid only (a forked child leaves its parent's); without the scratch
-  variable it raises. The entry id must be a safe file name.
+  variable it raises. Only `<pid>/` is created: the scratch root is Desktop's (removed at lock)
+  and never re-created, so a missing root raises `CredentialLocked` (contract 1.29.1). The entry id must be a safe file name.
 - **Errors reach callers:** `get_credential` and `has_credential` raise even with
   `required=False`; the helper's `main()` prints the error once and returns 1 instead of
   asking per slot.

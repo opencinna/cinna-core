@@ -59,7 +59,7 @@ from pathlib import Path
 from typing import Any
 
 AGENT_ROOT = Path(__file__).resolve().parents[1]
-HELPER_VERSION = "1.29.0"
+HELPER_VERSION = "1.29.1"
 CLOUD_CREDENTIALS = AGENT_ROOT / "credentials" / "credentials.json"
 LOCAL_ENV = AGENT_ROOT / "credentials" / ".env"
 MANIFEST = AGENT_ROOT / "cinna-agent.json"
@@ -294,9 +294,13 @@ def _remove_scratch_files() -> None:
 _SAFE_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
 
 
-def _write_scratch_file(entry_id: str, content: dict) -> Path:
+def _write_scratch_file(label: str | None, entry_id: str, content: dict) -> Path:
     """Write ``content`` to ``$CINNA_CREDENTIALS_SCRATCH/<pid>/<id>.json``
-    (directory ``0700``, file ``0600``), removed again at exit."""
+    (directory ``0700``, file ``0600``), removed again at exit.
+
+    The scratch directory itself is Desktop's: made at unlock, removed at lock.
+    When it is gone the agent is locked, so this raises :class:`CredentialLocked`
+    rather than make it again."""
     global _scratch_cleanup_registered
     root = os.environ.get(SCRATCH_ENV, "").strip()
     if not root:
@@ -306,8 +310,15 @@ def _write_scratch_file(entry_id: str, content: dict) -> Path:
         )
     if not _SAFE_ID.match(entry_id) or ".." in entry_id:
         raise CredentialError("the credential broker sent an entry id that is not a safe file name.")
+    relocked = _locked_message(label, "Cinna locked them again before the key file was written")
+    if not Path(root).is_dir():
+        raise CredentialLocked(relocked)
     directory = Path(root) / str(os.getpid())
-    directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+    try:
+        directory.mkdir(mode=0o700, exist_ok=True)
+    except FileNotFoundError:
+        # Removed between the check and the mkdir: locked meanwhile.
+        raise CredentialLocked(relocked) from None
     os.chmod(directory, 0o700)
     target = directory / f"{entry_id}.json"
     if not _scratch_cleanup_registered:
@@ -593,7 +604,7 @@ def service_account_file_path(name: str) -> str:
         content = entry.get("service_account_file")
         if not isinstance(content, dict):
             raise CredentialError(f"credential {name!r} has no service account key file.")
-        return str(_write_scratch_file(str(entry.get("id") or ""), content))
+        return str(_write_scratch_file(name, str(entry.get("id") or ""), content))
     data = entry.get("credential_data")
     relative = data.get("file_path") if isinstance(data, dict) else None
     if not isinstance(relative, str) or not relative:

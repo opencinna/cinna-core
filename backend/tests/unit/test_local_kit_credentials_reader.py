@@ -226,10 +226,10 @@ import threading
 from contextlib import contextmanager
 
 
-def test_helper_version_is_1_29_0_and_not_ahead_of_the_contract(reader) -> None:
+def test_helper_version_is_1_29_1_and_not_ahead_of_the_contract(reader) -> None:
     # HELPER_VERSION names the contract the helper last changed in; later
     # contracts that leave the helper alone do not move it.
-    assert reader.HELPER_VERSION == "1.29.0"
+    assert reader.HELPER_VERSION == "1.29.1"
     if KIT_SOURCE == "docs":
         contract = (SCRIPT.parents[3] / "CONTRACT_VERSION").read_text().strip()
         as_tuple = lambda v: tuple(int(p) for p in v.split("."))  # noqa: E731
@@ -843,6 +843,7 @@ def test_locked_service_account_file_is_written_0600_in_0700_dir_and_removed_at_
     entry = {"id": "gcp-1", "name": "GCP", "type": "gcp_service_account",
              "service_uri": "gcp", "service_account_file": key}
     scratch = tmp_path / "scratch"
+    scratch.mkdir()  # Desktop makes the scratch root at unlock
     registered: list = []
     monkeypatch.setattr(locked, "atexit", types.SimpleNamespace(register=registered.append))
     monkeypatch.setenv("CINNA_CREDENTIALS_SCRATCH", str(scratch))
@@ -870,6 +871,63 @@ def test_locked_service_account_file_path_without_scratch_raises_and_writes_noth
         with pytest.raises(locked.CredentialError, match="CINNA_CREDENTIALS_SCRATCH"):
             locked.service_account_file_path("gcp")
     assert not locked._scratch_files
+
+
+def test_missing_scratch_root_raises_credential_locked_and_creates_nothing(
+    locked, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    # Desktop removed the scratch root at lock while a 200 is still cached.
+    entry = {"id": "gcp-1", "name": "GCP", "type": "gcp_service_account",
+             "service_uri": "gcp", "service_account_file": {"type": "service_account"}}
+    scratch = tmp_path / "scratch"
+    monkeypatch.setenv("CINNA_CREDENTIALS_SCRATCH", str(scratch))
+    with _broker([entry]) as httpd:
+        monkeypatch.setenv("CINNA_CREDENTIALS_URL", _url(httpd))
+        with pytest.raises(locked.CredentialLocked, match="'gcp'"):
+            locked.service_account_file_path("gcp")
+    assert not scratch.exists()
+    assert not (scratch / str(os.getpid())).exists()
+    assert not locked._scratch_files
+
+
+def test_scratch_root_removed_during_mkdir_raises_credential_locked(
+    locked, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    entry = {"id": "gcp-1", "name": "GCP", "type": "gcp_service_account",
+             "service_uri": "gcp", "service_account_file": {"type": "service_account"}}
+    scratch = tmp_path / "scratch"
+    scratch.mkdir()
+    monkeypatch.setenv("CINNA_CREDENTIALS_SCRATCH", str(scratch))
+    real_mkdir = Path.mkdir
+
+    def _lock_then_mkdir(self, *args, **kwargs):
+        if self.parent == scratch:
+            scratch.rmdir()  # the lock lands between the check and the mkdir
+        return real_mkdir(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "mkdir", _lock_then_mkdir)
+    with _broker([entry]) as httpd:
+        monkeypatch.setenv("CINNA_CREDENTIALS_URL", _url(httpd))
+        with pytest.raises(locked.CredentialLocked, match="'gcp'"):
+            locked.service_account_file_path("gcp")
+    assert not scratch.exists()
+    assert not locked._scratch_files
+
+
+def test_404_is_a_plain_credential_error_and_not_cached(
+    locked, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Desktop answers 404 when the lock is off, for an unknown agent, or when
+    # the lock is turned off during a held read.
+    with _broker(status=404) as httpd:
+        monkeypatch.setenv("CINNA_CREDENTIALS_URL", _url(httpd))
+        with pytest.raises(locked.CredentialError, match="404") as exc:
+            locked.get_credential("ERP DB", "password")
+        assert type(exc.value) is locked.CredentialError
+        assert locked._broker_cache == {}
+        with pytest.raises(locked.CredentialError, match="404"):
+            locked.get_credential("ERP DB", "password")
+        assert len(httpd.hits) == 2
 
 
 def test_unsafe_entry_id_is_a_credential_error_and_nothing_is_written(
@@ -903,6 +961,7 @@ def test_cleanup_does_not_remove_scratch_files_registered_under_another_pid(
 
     monkeypatch.setattr(locked, "atexit", types.SimpleNamespace(register=lambda fn: None))
     monkeypatch.setattr(locked, "os", _OsProxy())
+    (tmp_path / "scratch").mkdir()
     monkeypatch.setenv("CINNA_CREDENTIALS_SCRATCH", str(tmp_path / "scratch"))
     with _broker([entry]) as httpd:
         monkeypatch.setenv("CINNA_CREDENTIALS_URL", _url(httpd))

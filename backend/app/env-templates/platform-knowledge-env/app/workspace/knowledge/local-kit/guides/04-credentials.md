@@ -203,7 +203,9 @@ the same call sites work unchanged. Two things differ for a script author:
   `service_account_file_path("gcp")`. Prefer passing the key as a dict
   (`get_credential("gcp")` or `require_credential("gcp")`, then your library's
   from-info call): the path form writes a `0600` file for the lifetime of the
-  process, and fails when the app offers no scratch folder.
+  process, and fails when the app offers no scratch folder. When the app has
+  locked again and removed that folder, the call raises `CredentialLocked`
+  rather than make it again.
 
 **Why the shim exists.** In the cloud the platform injects
 `credentials/credentials.json` and there is no `.env`. The shim prefers that file
