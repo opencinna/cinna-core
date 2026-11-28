@@ -206,12 +206,25 @@ pem = credential_file_bytes("client-cert")             # bytes, no file written
 ctx.load_cert_chain(credential_file_path("client-cert"))  # for a library that wants a path
 ```
 
-`name` is a slot name, a credential id, or the file's original name, in that
-order: the declared slot (its `service_uri`, else its name, else its optional
-`filename`) first, then an attached credential's id, then its file name. Only
-`file` credentials are candidates, and two matches at the same step raise
-`CredentialError` naming their ids rather than guess. A file that is not
-attached, not filled, or missing on disk raises `CredentialError` too. The
+`name` is tried against `file` credentials only, in this order, and the first
+step that matches anything decides:
+
+1. **A declared slot** (a `credentials[]` entry named `name`): the credential whose
+   `service_uri` equals the slot's `service_uri`; with no `service_uri`, the one
+   whose display name equals the slot name, then the one whose `service_uri`
+   equals the slot name.
+2. **No declared slot**: the credential whose display name equals `name`, then
+   the one whose `service_uri` equals `name`, then (the literal name `file`)
+   every `file` credential.
+3. The slot's optional `filename`, matched against the stored file's name.
+4. A credential id.
+5. The file's original name.
+
+A step that matches only unusable credentials (not filled, or not delivered)
+raises `CredentialError` with the reason and does not fall through to the next
+step. Two usable matches at one step raise `CredentialError` naming their ids
+rather than guess; ask for it by credential id. A file that is not attached,
+not filled, or missing on disk raises `CredentialError` too. The
 platform keeps each file to 1 MiB and an agent's files to 10 MiB together. Your
 own files in `credentials/` are never read this way: attach the file as a
 credential in Cinna instead. Prefer `credential_file_bytes` when the library takes

@@ -16,6 +16,23 @@ folder role moved, or a manifest field changed meaning; a tool whose major is
 older than the folder's must refuse to operate it and ask to be updated.
 **Minor** bumps are additive and safe to ignore. See "Compatibility" below.
 
+## 1.30.1 — the file lookup order, as the reader really does it
+
+Wording only. Every 1.x folder stays valid; no manifest key, schema, template or
+folder role changes, and `cinna_credentials.py` is untouched (`HELPER_VERSION`
+stays 1.30.0).
+
+- **`guides/04-credentials.md`** — states the order `credential_file_path` and
+  `credential_file_bytes` resolve `name` in. The 1.30.0 entry below says "slot,
+  then credential id, then original name", which leaves out steps. The order is:
+  with a declared slot, its `service_uri`, else the credential's display name
+  equal to the slot name, then its `service_uri` equal to the slot name; with no
+  declared slot, the display name, then `service_uri`, then the literal name
+  `file` (every `file` credential); then the slot's `filename`, then a credential
+  id, then the file's original name. The first step that matches any credential
+  decides: unusable matches raise their reason and do not fall through, and two
+  usable matches raise `CredentialError` naming their ids.
+
 ## 1.30.0 — the file credential type
 
 Additive. Every 1.x folder stays valid; no folder role changes. The platform gains
