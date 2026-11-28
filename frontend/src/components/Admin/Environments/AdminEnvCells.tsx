@@ -1,3 +1,4 @@
+import { AlertTriangle } from "lucide-react"
 import type { AdminAgentEnvironmentPublic } from "@/client"
 import {
   formatRelativeTimestamp,
@@ -11,7 +12,6 @@ import {
   TooltipTrigger,
 } from "@/components/ui/tooltip"
 import useCustomToast from "@/hooks/useCustomToast"
-import { AlertTriangle } from "lucide-react"
 import { revisionLabel } from "@/utils/bundleRevision"
 
 /**
@@ -284,6 +284,8 @@ interface VersionCellProps {
   expected: string | null | undefined
   /** When the manifest was read (`runtime_manifest_at`). */
   readAt: string | null | undefined
+  /** Where the versions came from (`runtime_manifest_source`); null with versions present means live. */
+  source?: string | null
   /** A trailing fact for the reason line (the Agent SDK beside Claude Code). */
   extra?: string | null
 }
@@ -298,6 +300,7 @@ export function VersionCell({
   live,
   expected,
   readAt,
+  source,
   extra,
 }: VersionCellProps) {
   // `||`, not `??`: an empty string from the wire is as unknown as a null.
@@ -307,8 +310,14 @@ export function VersionCell({
 
   const parts: string[] = []
   if (!liveValue) {
-    parts.push("Not read yet: built before versioning, or the last read failed")
+    parts.push(
+      "No version recorded yet — recorded on the next start or rebuild",
+    )
     if (expectedValue) parts.push(`expected ${expectedValue}`)
+  } else if (source === "image") {
+    parts.push(
+      `Expected ${expectedValue || "unknown"} · from the image, not started since rebuild`,
+    )
   } else {
     parts.push(`Expected ${expectedValue || "unknown"}`)
     if (readLabel) parts.push(`read ${readLabel}`)

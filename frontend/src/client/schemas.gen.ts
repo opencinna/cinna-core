@@ -5525,6 +5525,17 @@ export const AdminAgentEnvironmentPublicSchema = {
             ],
             title: 'Runtime Manifest At'
         },
+        runtime_manifest_source: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Runtime Manifest Source'
+        },
         versions_current: {
             type: 'boolean',
             title: 'Versions Current',

@@ -10,7 +10,11 @@ from sqlalchemy.orm.attributes import flag_modified
 from typing import NamedTuple, Optional
 from datetime import UTC, datetime, timedelta
 
-from app.models.environments.environment import AgentEnvironment
+from app.models.environments.environment import (
+    RUNTIME_MANIFEST_SOURCE_IMAGE,
+    RUNTIME_MANIFEST_SOURCE_LIVE,
+    AgentEnvironment,
+)
 from app.models.agents.agent import Agent
 from app.models import User
 from app.models.credentials.ai_credential import AICredential, AICredentialType
@@ -93,6 +97,13 @@ def _set_status(
     environment.status = status
     if message is not None:
         environment.status_message = message
+
+
+def _clip_version(value: object) -> str | None:
+    """A recorded version: a non-blank string trimmed to the 32-char column."""
+    if isinstance(value, str) and value.strip():
+        return value.strip()[:32]
+    return None
 
 
 def _touch_progress(environment: AgentEnvironment, message: str) -> None:
@@ -1078,6 +1089,11 @@ class EnvironmentLifecycleManager:
             db_session.commit()
 
             if image_changed:
+                # Record the new image's baked versions now, so a bring-up that
+                # fails below still shows what the env is on (live wins later).
+                await self._record_image_manifest(
+                    db_session, environment, image_tag, image_changed=True
+                )
                 # A new image needs the core (and generated configs) it was
                 # built for; the container is recreated, so set it up as new.
                 _touch_progress(environment, "Template image changed; replacing core files...")
@@ -1331,6 +1347,10 @@ class EnvironmentLifecycleManager:
             db_session.commit()
 
             if image_changed:
+                # Same as start: record the new image's baked versions first.
+                await self._record_image_manifest(
+                    db_session, environment, image_tag, image_changed=True
+                )
                 # Same as start: image and core move together. The container
                 # is recreated, so it needs the new-container setup below.
                 _touch_progress(environment, "Template image changed; replacing core files...")
@@ -1598,6 +1618,34 @@ class EnvironmentLifecycleManager:
                 )
                 logger.info(f"Regenerated OpenCode config files after rebuild for environment {environment.id}")
 
+    def _store_recorded_versions(
+        self,
+        db_session: Session,
+        environment: AgentEnvironment,
+        *,
+        image_version: object,
+        opencode: object,
+        claude_code: object,
+        claude_agent_sdk: object,
+        source: str,
+    ) -> None:
+        """Write one version record (trimmed to the column width) and commit."""
+        environment.image_version = _clip_version(image_version)
+        environment.opencode_version = _clip_version(opencode)
+        environment.claude_code_version = _clip_version(claude_code)
+        environment.claude_agent_sdk_version = _clip_version(claude_agent_sdk)
+        environment.runtime_manifest_at = datetime.now(UTC)
+        environment.runtime_manifest_source = source
+        db_session.add(environment)
+        db_session.commit()
+        logger.info(
+            f"Recorded runtime versions for environment {environment.id} "
+            f"(source={source}): image={environment.image_version} "
+            f"opencode={environment.opencode_version} "
+            f"claude_code={environment.claude_code_version} "
+            f"sdk={environment.claude_agent_sdk_version}"
+        )
+
     async def _record_runtime_manifest(
         self,
         db_session: Session,
@@ -1610,7 +1658,8 @@ class EnvironmentLifecycleManager:
         (an image built before versioning has none and stores NULL). A failed
         read — unreachable, an old core without the route — logs and leaves the
         stored values untouched; it never fails the bring-up and never invents
-        values. Returns True when values were recorded.
+        values. Records ``runtime_manifest_source="live"``. Returns True when
+        values were recorded.
         """
         try:
             data = await self.get_adapter(environment).get_runtime_manifest()
@@ -1623,27 +1672,66 @@ class EnvironmentLifecycleManager:
         manifest = data.get("manifest") if isinstance(data.get("manifest"), dict) else {}
         live = data.get("live") if isinstance(data.get("live"), dict) else {}
 
-        def _version(value: object) -> str | None:
-            if isinstance(value, str) and value.strip():
-                return value.strip()[:32]
-            return None
-
         def _engine(key: str) -> str | None:
-            return _version(live.get(key)) or _version(manifest.get(key))
+            return _clip_version(live.get(key)) or _clip_version(manifest.get(key))
 
-        environment.image_version = _version(manifest.get("image_version"))
-        environment.opencode_version = _engine("opencode")
-        environment.claude_code_version = _engine("claude_code_cli")
-        environment.claude_agent_sdk_version = _engine("claude_agent_sdk")
         environment.runtime_manifest = data
-        environment.runtime_manifest_at = datetime.now(UTC)
-        db_session.add(environment)
-        db_session.commit()
-        logger.info(
-            f"Recorded runtime versions for environment {environment.id}: "
-            f"image={environment.image_version} opencode={environment.opencode_version} "
-            f"claude_code={environment.claude_code_version} "
-            f"sdk={environment.claude_agent_sdk_version}"
+        self._store_recorded_versions(
+            db_session,
+            environment,
+            image_version=manifest.get("image_version"),
+            opencode=_engine("opencode"),
+            claude_code=_engine("claude_code_cli"),
+            claude_agent_sdk=_engine("claude_agent_sdk"),
+            source=RUNTIME_MANIFEST_SOURCE_LIVE,
+        )
+        return True
+
+    async def _record_image_manifest(
+        self,
+        db_session: Session,
+        environment: AgentEnvironment,
+        image_tag: str,
+        *,
+        image_changed: bool,
+    ) -> bool:
+        """Store the versions baked into ``image_tag`` (its LABELs), no container.
+
+        Used when an env moves to an image while no env-core runs to ask (a
+        stopped rebuild, or a start/activate that may still fail after the
+        image switch). Records ``runtime_manifest_source="image"``; the raw
+        ``runtime_manifest`` payload is left alone (it is the last live read).
+
+        Leaves the stored values alone when the read fails, when the image has
+        no version LABELs, or when ``image_changed`` is False and the stored
+        record came from a live read (a live read of the same image is never
+        downgraded; a record without a source predates the column and was
+        live). Returns True when values were recorded.
+        """
+        if (
+            not image_changed
+            and environment.runtime_manifest_at is not None
+            and environment.runtime_manifest_source != RUNTIME_MANIFEST_SOURCE_IMAGE
+        ):
+            return False
+
+        from app.services.environments.template_image_service import template_image_service
+        versions = await template_image_service.read_image_versions(image_tag)
+        if versions is None:
+            logger.info(
+                f"Image versions not recorded for environment {environment.id}: "
+                f"{image_tag} has no version labels or could not be inspected"
+            )
+            return False
+
+        self._store_recorded_versions(
+            db_session,
+            environment,
+            image_version=versions.image_version,
+            opencode=versions.opencode,
+            claude_code=versions.claude_code_cli,
+            claude_agent_sdk=versions.claude_agent_sdk,
+            source=RUNTIME_MANIFEST_SOURCE_IMAGE,
         )
         return True
 
@@ -1751,9 +1839,18 @@ class EnvironmentLifecycleManager:
             db_session.add(environment)
             db_session.commit()
 
+            # Read before _update_environment_config stamps the new tag.
+            image_changed = image_tag != environment.current_image_tag
             self._update_environment_config(db_session, instance_dir, environment, agent, image_tag=image_tag)
             db_session.add(environment)  # Save updated config with new auth token
             db_session.commit()
+
+            # Record the image's baked versions without a running env-core: a
+            # stopped env stays on this record; a running one is re-read live
+            # after the restart below.
+            await self._record_image_manifest(
+                db_session, environment, image_tag, image_changed=image_changed
+            )
 
             # Update status
             _touch_progress(environment, "Updating core files and recreating container...")

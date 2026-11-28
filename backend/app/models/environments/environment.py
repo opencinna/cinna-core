@@ -5,6 +5,10 @@ from sqlalchemy import JSON, Text, DateTime, String
 from sqlalchemy.dialects.postgresql import JSONB
 import sqlalchemy as sa
 
+# Values of AgentEnvironment.runtime_manifest_source.
+RUNTIME_MANIFEST_SOURCE_LIVE = "live"
+RUNTIME_MANIFEST_SOURCE_IMAGE = "image"
+
 
 class AgentEnvironment(SQLModel, table=True):
     __tablename__ = "agent_environment"
@@ -164,14 +168,22 @@ class AgentEnvironment(SQLModel, table=True):
     # ``EnvironmentLifecycleManager._record_runtime_manifest``: engine versions
     # come from the live binaries (``live``), falling back to the baked image
     # manifest; ``image_version`` is the manifest's (the Dockerfile's
-    # ``LABEL env.version``). NULL = unknown — built before versioning, or never
-    # read. A failed read leaves the stored values alone.
+    # ``LABEL env.version``). When the env moves to an image with no env-core
+    # running (a stopped rebuild; a start/activate after an image switch, before
+    # the live read) ``_record_image_manifest`` records the image's version
+    # LABELs instead. NULL = unknown — built before versioning, or never read.
+    # A failed read leaves the stored values alone.
     image_version: str | None = Field(default=None, sa_column=Column(String(32), nullable=True, index=True))
     opencode_version: str | None = Field(default=None, sa_column=Column(String(32), nullable=True, index=True))
     claude_code_version: str | None = Field(default=None, sa_column=Column(String(32), nullable=True, index=True))
     claude_agent_sdk_version: str | None = Field(default=None, sa_column=Column(String(32), nullable=True))
     runtime_manifest: dict | None = Field(default=None, sa_column=Column(JSONB, nullable=True))
     runtime_manifest_at: datetime | None = Field(default=None, sa_column=Column(DateTime(timezone=True), nullable=True))
+    # Where the stored versions came from: RUNTIME_MANIFEST_SOURCE_LIVE (env-core
+    # answered after a bring-up) or RUNTIME_MANIFEST_SOURCE_IMAGE (the image's
+    # version LABELs, read without a container — e.g. a stopped rebuild).
+    # NULL = never recorded, or recorded live before this column existed.
+    runtime_manifest_source: str | None = Field(default=None, sa_column=Column(String(16), nullable=True))
 
 
 # Pydantic Schemas
@@ -341,6 +353,8 @@ class AdminAgentEnvironmentPublic(AgentEnvironmentPublic):
     expected_claude_code_version: str | None = None
     claude_agent_sdk_version: str | None = None
     runtime_manifest_at: datetime | None = None
+    # "live" | "image" | None — see AgentEnvironment.runtime_manifest_source.
+    runtime_manifest_source: str | None = None
     versions_current: bool = False
 
     # ── Bundle install enrichment (from Agent + AgentBundle) ──────────

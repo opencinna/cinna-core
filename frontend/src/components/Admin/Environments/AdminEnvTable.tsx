@@ -1,16 +1,19 @@
-import { useEffect, useState } from "react"
 import {
-  useReactTable,
+  createColumnHelper,
+  flexRender,
   getCoreRowModel,
   getPaginationRowModel,
-  flexRender,
-  createColumnHelper,
   type OnChangeFn,
   type PaginationState,
   type RowSelectionState,
+  useReactTable,
 } from "@tanstack/react-table"
+import { useEffect, useState } from "react"
 import type { AdminAgentEnvironmentPublic } from "@/client"
 import { DataTablePagination } from "@/components/Common/DataTablePagination"
+import { Badge } from "@/components/ui/badge"
+import { Button } from "@/components/ui/button"
+import { Checkbox } from "@/components/ui/checkbox"
 import {
   Table,
   TableBody,
@@ -19,9 +22,6 @@ import {
   TableHeader,
   TableRow,
 } from "@/components/ui/table"
-import { Checkbox } from "@/components/ui/checkbox"
-import { Badge } from "@/components/ui/badge"
-import { Button } from "@/components/ui/button"
 import { AdminEnvBulkRebuildDialog } from "./AdminEnvBulkRebuildDialog"
 import {
   BundleCell,
@@ -115,6 +115,7 @@ const columns = [
         live={row.original.image_version}
         expected={row.original.expected_image_version}
         readAt={row.original.runtime_manifest_at}
+        source={row.original.runtime_manifest_source}
       />
     ),
   }),
@@ -125,6 +126,7 @@ const columns = [
         live={row.original.opencode_version}
         expected={row.original.expected_opencode_version}
         readAt={row.original.runtime_manifest_at}
+        source={row.original.runtime_manifest_source}
       />
     ),
   }),
@@ -137,6 +139,7 @@ const columns = [
           live={row.original.claude_code_version}
           expected={row.original.expected_claude_code_version}
           readAt={row.original.runtime_manifest_at}
+          source={row.original.runtime_manifest_source}
           extra={sdk ? `SDK ${sdk}` : null}
         />
       )
@@ -227,7 +230,8 @@ export function AdminEnvTable({
     // rebuild runs; the default reset on new data would throw the admin back
     // to page 1 each time. Filter changes reset the page in the route instead.
     autoResetPageIndex: false,
-    enableRowSelection: (row) => !TRANSITIONAL_STATUSES.has(row.original.status),
+    enableRowSelection: (row) =>
+      !TRANSITIONAL_STATUSES.has(row.original.status),
     getRowId: (row) => row.id,
   })
 
@@ -246,16 +250,12 @@ export function AdminEnvTable({
 
   // Selection spans pages: the selected row model reads every loaded row, so
   // "Select all stale" and rows ticked on other pages all reach the rebuild.
-  const selectedRows = table
-    .getSelectedRowModel()
-    .rows.map((r) => r.original)
+  const selectedRows = table.getSelectedRowModel().rows.map((r) => r.original)
 
   const handleRebuildConfirm = async () => {
     await onRebuildSelected(selectedRows.map((r) => r.id))
     setConfirmOpen(false)
   }
-
-
 
   return (
     <div className="space-y-2">
@@ -263,7 +263,8 @@ export function AdminEnvTable({
       {selectedRows.length > 0 && (
         <div className="flex items-center gap-3 rounded-md border bg-muted/50 px-4 py-2 text-sm">
           <span className="text-muted-foreground">
-            {selectedRows.length} env{selectedRows.length !== 1 ? "s" : ""} selected
+            {selectedRows.length} env{selectedRows.length !== 1 ? "s" : ""}{" "}
+            selected
           </span>
           <Button
             size="sm"
@@ -289,12 +290,15 @@ export function AdminEnvTable({
             {table.getHeaderGroups().map((hg) => (
               <TableRow key={hg.id}>
                 {hg.headers.map((header) => (
-                  <TableHead key={header.id} className="whitespace-nowrap text-xs">
+                  <TableHead
+                    key={header.id}
+                    className="whitespace-nowrap text-xs"
+                  >
                     {header.isPlaceholder
                       ? null
                       : flexRender(
                           header.column.columnDef.header,
-                          header.getContext()
+                          header.getContext(),
                         )}
                   </TableHead>
                 ))}
@@ -328,7 +332,7 @@ export function AdminEnvTable({
             ) : (
               table.getRowModel().rows.map((row) => {
                 const isTransitional = TRANSITIONAL_STATUSES.has(
-                  row.original.status
+                  row.original.status,
                 )
                 return (
                   <TableRow
@@ -340,7 +344,7 @@ export function AdminEnvTable({
                       <TableCell key={cell.id} className="py-2">
                         {flexRender(
                           cell.column.columnDef.cell,
-                          cell.getContext()
+                          cell.getContext(),
                         )}
                       </TableCell>
                     ))}

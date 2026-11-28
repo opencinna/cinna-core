@@ -11,7 +11,7 @@
 - `backend/app/core/config.py` — `ADMIN_BULK_REBUILD_CONCURRENCY`, `ADMIN_ENV_MAX_BULK_SIZE`, `ENV_TEMPLATES_DIR`
 - `backend/app/alembic/versions/d40c20201e5b_add_admin_env_fields.py` — migration adding `last_build_at` and `current_image_tag`
 - `backend/app/alembic/versions/9c30e2c74b26_add_env_runtime_versions.py` — migration adding the six runtime-version columns
-- `backend/app/services/environments/template_image_service.py` — `expected_versions()` (parses the Dockerfile LABEL/ARGs) and `compute_template_hash()`
+- `backend/app/services/environments/template_image_service.py` — `expected_versions()` (parses the Dockerfile LABEL/ARGs), `read_image_versions()` (reads a built image's version LABELs via Docker image inspect, no container) and `compute_template_hash()`
 - `backend/app/env-templates/image_versions.lock.json` — per-template list of `{version, hash}` entries; checked by `backend/tests/unit/test_template_image_versions.py`
 - `backend/app/env-templates/app_core_base/core/server/runtime_manifest.py` — env-core `GET /runtime/manifest` logic
 
@@ -38,7 +38,7 @@ Two nullable columns added by migration `d40c20201e5b`:
 | `last_build_at` | `TIMESTAMP WITH TIME ZONE` | NULL | Written by `EnvironmentLifecycleManager.rebuild_environment()` on successful completion. Used by the admin console to display when an environment was last rebuilt. |
 | `current_image_tag` | `VARCHAR(255)`, indexed | NULL | Written by `EnvironmentLifecycleManager._update_environment_config()` whenever a start or rebuild runs. Stores the full Docker image tag (e.g., `cinna-agent-python-env-advanced:a1b2c3d4e5f6`). Compared against the live expected tag to derive `is_stale`. NULL is treated as stale. |
 
-Six more nullable, system-managed columns added by migration `9c30e2c74b26`, written by `EnvironmentLifecycleManager._record_runtime_manifest()` after a successful bring-up in `start_environment`, `activate_suspended_environment` and `rebuild_environment`:
+Six more nullable, system-managed columns added by migration `9c30e2c74b26`, written by `EnvironmentLifecycleManager._record_runtime_manifest()` after a successful bring-up in `start_environment`, `activate_suspended_environment` and `rebuild_environment` (and, from the image instead of env-core, by `_record_image_manifest()`; see Recording sources below):
 
 | Column | Type | Meaning |
 |--------|------|---------|
@@ -48,8 +48,14 @@ Six more nullable, system-managed columns added by migration `9c30e2c74b26`, wri
 | `claude_agent_sdk_version` | `String(32)` | live SDK version, else the manifest's |
 | `runtime_manifest` | `JSONB` | the whole `/runtime/manifest` response |
 | `runtime_manifest_at` | `DateTime(tz)` | when it was read |
+| `runtime_manifest_source` | `String(16)` | `"live"` or `"image"` (migration `b0d419f45935`); NULL = never recorded, or recorded live before the column existed |
 
 A failed read (unreachable env-core, an old core without the route) logs and leaves the stored values untouched; it never fails the bring-up. There is no backfill: NULL means "unknown, built before versioning".
+
+**Recording sources.** Both paths write through `EnvironmentLifecycleManager._store_recorded_versions()` (trims to 32 chars, stamps `runtime_manifest_at` and `runtime_manifest_source`, commits):
+
+- **live** — `_record_runtime_manifest()` after a successful bring-up (above). Also stores the raw `runtime_manifest` payload.
+- **image** — `_record_image_manifest(db, env, image_tag, image_changed=...)` reads `TemplateImageService.read_image_versions(image_tag)`: the LABELs `env.version`, `cinna.opencode.version`, `cinna.claude_code.version`, `cinna.claude_agent_sdk.version`, through the Docker image inspect API (no container). Called by `rebuild_environment` right after `_update_environment_config` stamps the tag (so a stopped rebuild keeps this record; a running rebuild is re-read live afterwards), and by `start_environment` / `activate_suspended_environment` when the image changed, before the bring-up (so a bring-up that fails still shows the new image). It leaves `runtime_manifest` alone. It records nothing when the read fails or the image has no version LABELs, or when the image did not change and the stored record is live (`runtime_manifest_at` set and source not `"image"`): a live read of the same image is never downgraded.
 
 The index on `current_image_tag` supports future filtering queries. No `AgentEnvironmentCreate` or `AgentEnvironmentUpdate` schema changes — these columns are system-managed.
 
@@ -71,7 +77,7 @@ All schemas live in `backend/app/models/environments/environment.py` alongside t
 | `template_hash_current` | `str \| None` | 12-char hash extracted from `current_image_tag` (the part after the colon) |
 | `template_hash_expected` | `str \| None` | Computed via `TemplateImageService.compute_template_hash(env_name)` |
 | `is_stale` | `bool` | `current_image_tag != expected_image_tag`, or `True` when either is `None` |
-| `image_version`, `opencode_version`, `claude_code_version`, `claude_agent_sdk_version`, `runtime_manifest_at` | `str \| None` / `datetime \| None` | Recorded values from the `AgentEnvironment` columns |
+| `image_version`, `opencode_version`, `claude_code_version`, `claude_agent_sdk_version`, `runtime_manifest_at`, `runtime_manifest_source` | `str \| None` / `datetime \| None` | Recorded values from the `AgentEnvironment` columns (`runtime_manifest_source`: `"live"`, `"image"` or `None`) |
 | `expected_image_version`, `expected_opencode_version`, `expected_claude_code_version` | `str \| None` | From `TemplateImageService.expected_versions(env_name)` |
 | `versions_current` | `bool` | `True` only when the image, OpenCode and Claude Code versions are all non-null and equal their expected values |
 | `in_use` | `bool` | Derived (see service logic below) |

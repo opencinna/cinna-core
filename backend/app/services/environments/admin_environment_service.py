@@ -388,6 +388,7 @@ class AdminEnvironmentService:
                 expected_claude_code_version=expected_versions.claude_code_cli,
                 claude_agent_sdk_version=env.claude_agent_sdk_version,
                 runtime_manifest_at=env.runtime_manifest_at,
+                runtime_manifest_source=env.runtime_manifest_source,
                 versions_current=_versions_current(
                     env.image_version,
                     env.opencode_version,

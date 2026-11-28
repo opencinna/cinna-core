@@ -862,6 +862,7 @@ export type AdminAgentEnvironmentPublic = {
     expected_claude_code_version?: (string | null);
     claude_agent_sdk_version?: (string | null);
     runtime_manifest_at?: (string | null);
+    runtime_manifest_source?: (string | null);
     versions_current?: boolean;
     bundle_id?: (string | null);
     is_publisher_install?: boolean;

@@ -54,6 +54,14 @@ class TemplateVersions(NamedTuple):
 
 _NO_VERSIONS = TemplateVersions(None, None, None, None)
 
+# Image LABELs that carry the versions an image was built with (the template
+# Dockerfile sets them from the same values it writes into
+# ``/etc/cinna/image-manifest.json``).
+_LABEL_IMAGE_VERSION = "env.version"
+_LABEL_OPENCODE_VERSION = "cinna.opencode.version"
+_LABEL_CLAUDE_CODE_VERSION = "cinna.claude_code.version"
+_LABEL_CLAUDE_AGENT_SDK_VERSION = "cinna.claude_agent_sdk.version"
+
 
 def _first_match(pattern: re.Pattern[str], text: str) -> str | None:
     match = pattern.search(text)
@@ -162,6 +170,36 @@ class TemplateImageService:
             claude_code_cli=_first_match(_ARG_CLAUDE_CODE_RE, text),
             claude_agent_sdk=_first_match(_ARG_CLAUDE_AGENT_SDK_RE, text),
         )
+
+    async def read_image_versions(self, image_tag: str) -> TemplateVersions | None:
+        """
+        Read the versions baked into a built image from its LABELs.
+
+        Uses the Docker image inspect API only — no container is started.
+        Returns ``None`` when the image is missing, Docker is unreachable, or
+        the image carries none of the version LABELs (an image built before
+        versioning); callers then leave their stored values alone. A LABEL
+        that is absent or empty yields ``None`` for that field.
+        """
+        try:
+            client = await asyncio.to_thread(self._get_docker_client)
+            image = await asyncio.to_thread(client.images.get, image_tag)
+            labels = image.labels or {}
+        except Exception as exc:
+            logger.info(f"Could not read version labels of image {image_tag}: {exc}")
+            return None
+
+        def _label(name: str) -> str | None:
+            value = labels.get(name)
+            return value.strip() if isinstance(value, str) and value.strip() else None
+
+        versions = TemplateVersions(
+            image_version=_label(_LABEL_IMAGE_VERSION),
+            opencode=_label(_LABEL_OPENCODE_VERSION),
+            claude_code_cli=_label(_LABEL_CLAUDE_CODE_VERSION),
+            claude_agent_sdk=_label(_LABEL_CLAUDE_AGENT_SDK_VERSION),
+        )
+        return None if versions == _NO_VERSIONS else versions
 
     def get_image_tag(self, env_name: str) -> str:
         """

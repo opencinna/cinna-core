@@ -17,18 +17,27 @@ Three scenario-based tests covering the full surface:
                         version_facets and the template summary (core engine
                         upgrade §3.5). Unit tests for the recording itself live
                         in tests/unit/test_env_runtime_manifest_recording.py.
+  5. Recording source — a stopped env rebuilt onto a new image reports the
+                        image's LABEL versions with runtime_manifest_source
+                        "image"; a later start reports "live"; an image
+                        without labels leaves the versions NULL.
 """
 
 import uuid
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 
 from fastapi.testclient import TestClient
 
 from app.core.config import settings
 from tests.utils.agent import create_agent_via_api
 from tests.utils.background_tasks import drain_tasks
-from tests.utils.environment import list_environments
+from tests.utils.environment import (
+    activate_environment,
+    get_environment,
+    list_environments,
+    stop_environment,
+)
 from tests.utils.user import create_random_user, user_authentication_headers
 
 _BASE = f"{settings.API_V1_STR}/admin/agent-environments"
@@ -915,7 +924,7 @@ def test_admin_environments_response_contract(
         "image_version", "expected_image_version", "opencode_version",
         "expected_opencode_version", "claude_code_version",
         "expected_claude_code_version", "claude_agent_sdk_version",
-        "runtime_manifest_at", "versions_current",
+        "runtime_manifest_at", "runtime_manifest_source", "versions_current",
     ]
     for f in admin_fields:
         assert f in row, f"Missing admin field: {f}"
@@ -1104,6 +1113,85 @@ def test_admin_environments_runtime_versions(
         assert row["expected_opencode_version"] is None
         assert row["expected_claude_code_version"] is None
         assert row["versions_current"] is False
+
+
+def _rebuild_now(client, headers, env_id: str, image_tag: str, image_versions) -> None:
+    """Rebuild ``env_id`` onto ``image_tag`` whose LABELs read ``image_versions``.
+
+    Uses POST /environments/{id}/rebuild, which awaits the same lifecycle
+    rebuild the admin route queues in the background (whose own DB session
+    cannot see the test's rows).
+    """
+    from app.services.environments.template_image_service import template_image_service as tis
+
+    with (
+        patch.object(tis, "ensure_template_image", AsyncMock(return_value=image_tag)),
+        patch.object(tis, "read_image_versions", AsyncMock(return_value=image_versions)),
+    ):
+        r = client.post(f"{settings.API_V1_STR}/environments/{env_id}/rebuild", headers=headers)
+    assert r.status_code == 200, f"Rebuild failed: {r.text}"
+
+
+def _admin_row(client, headers, env_id: str) -> dict:
+    return next(r for r in _admin_list(client, headers, limit=500)["data"] if r["id"] == env_id)
+
+
+def test_admin_environments_runtime_manifest_source(
+    client: TestClient,
+    superuser_token_headers: dict[str, str],
+    patch_environment_adapter,
+) -> None:
+    """
+    Where the recorded versions came from:
+      1.  A started env records live ("live")
+      2.  Stopped, then rebuilt onto a new image: the image's LABELs are
+          recorded ("image") with no container start
+      3.  A later start records live again ("live")
+      4.  A stopped rebuild onto an image without version labels keeps NULL
+    """
+    from app.services.environments.template_image_service import TemplateVersions
+    from app.services.environments.template_image_service import template_image_service as tis
+
+    headers = superuser_token_headers
+    adapter = patch_environment_adapter._test_adapter
+
+    # ── 1. Start records live ─────────────────────────────────────────────
+    env_id = _agent_env_with(client, headers, adapter, _runtime_manifest())
+    agent_id = get_environment(client, headers, env_id)["agent_id"]
+    row = _admin_row(client, headers, env_id)
+    assert row["runtime_manifest_source"] == "live"
+    assert row["image_version"] is None and row["opencode_version"] is None
+
+    # ── 2. Stopped rebuild onto a new image records the image ─────────────
+    stop_environment(client, headers, env_id)
+    new_tag = "cinna-agent-test:0123456789ab"
+    _rebuild_now(client, headers, env_id, new_tag, TemplateVersions("2.0.0", "2.2.5", "2.1.318", "0.2.178"))
+    row = _admin_row(client, headers, env_id)
+    assert row["status"] == "stopped"
+    assert row["current_image_tag"] == new_tag
+    assert (row["image_version"], row["opencode_version"], row["claude_code_version"],
+            row["claude_agent_sdk_version"]) == ("2.0.0", "2.2.5", "2.1.318", "0.2.178")
+    assert row["runtime_manifest_source"] == "image"
+    assert row["runtime_manifest_at"] is not None
+
+    # ── 3. A later start records live ─────────────────────────────────────
+    adapter.runtime_manifest = _runtime_manifest("2.0.0", "2.2.6", "2.1.318", "0.2.178")
+    with patch.object(tis, "ensure_template_image", AsyncMock(return_value=new_tag)):
+        activate_environment(client, headers, agent_id, env_id)
+        drain_tasks()
+    row = _admin_row(client, headers, env_id)
+    assert row["status"] == "running"
+    assert row["opencode_version"] == "2.2.6"
+    assert row["runtime_manifest_source"] == "live"
+
+    # ── 4. An image without labels keeps the stored (NULL) values ─────────
+    bare_id = _agent_env_with(client, headers, adapter, _runtime_manifest())
+    stop_environment(client, headers, bare_id)
+    _rebuild_now(client, headers, bare_id, "cinna-agent-test:ba5eba5eba5e", None)
+    row = _admin_row(client, headers, bare_id)
+    assert row["current_image_tag"] == "cinna-agent-test:ba5eba5eba5e"
+    assert (row["image_version"], row["opencode_version"], row["claude_code_version"]) == (None, None, None)
+    assert row["runtime_manifest_source"] == "live"  # untouched
 
 
 def test_admin_environments_version_filter_validation(
