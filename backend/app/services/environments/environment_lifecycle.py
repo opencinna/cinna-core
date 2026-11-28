@@ -2816,10 +2816,13 @@ MODEL_CONVERSATION={model_conversation}
                 "google": "google",
             }.get(provider, provider)
 
+            # `name` is display-only for OpenCode. For the internal `custom`
+            # key it keeps the model as selected (e.g. "openai/gpt-5.6-luna"),
+            # which the adapter reports as the turn's `model`.
             provider_entry: dict = {
                 "models": {
                     model_id: {
-                        "name": model_id,
+                        "name": model if provider == "openai_compatible" else model_id,
                     },
                 },
             }

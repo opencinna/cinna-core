@@ -16,7 +16,7 @@ Run: docker compose exec backend python -m pytest tests/unit/test_turn_usage_met
 import pytest
 
 # sys.path to app_core_base is set by tests/unit/conftest.py
-from core.server.adapters.opencode_sdk_adapter import _turn_cost
+from core.server.adapters.opencode_sdk_adapter import _turn_cost, reported_model
 from core.server.adapters.usage_metadata import (
     ENGINE_CLAUDE_CODE,
     ENGINE_OPENCODE,
@@ -175,3 +175,59 @@ class TestOpenCodeTurnCost:
     ])
     def test_unknown_rather_than_free(self, baseline, current):
         assert _turn_cost(baseline, current) is None
+
+
+def _generated_config(tmp_path, sdk: str, **keys) -> dict:
+    """The conversation-mode opencode.json the backend writes for ``sdk``."""
+    import json
+    import uuid
+
+    from app.models import AgentEnvironment
+    from app.services.environments.environment_lifecycle import EnvironmentLifecycleManager
+
+    environment = AgentEnvironment(id=uuid.uuid4(), agent_sdk_building=sdk, agent_sdk_conversation=sdk)
+    EnvironmentLifecycleManager()._generate_opencode_config_files(tmp_path, environment, **keys)
+    path = tmp_path / "app" / "core" / ".opencode" / "conversation" / "opencode.json"
+    return json.loads(path.read_text())
+
+
+class TestOpenCodeReportedModel:
+    """E6 ``model`` names the model selected for the agent, never core's ``custom`` key."""
+
+    def test_openai_compatible_reports_the_selected_model(self, tmp_path):
+        config = _generated_config(
+            tmp_path, "opencode/openai_compatible",
+            openai_compatible_api_key="k", openai_compatible_base_url="https://gw.example/v1",
+            openai_compatible_model="openai/gpt-5.6-luna",
+        )
+
+        assert config["model"] == "custom/gpt-5.6-luna", "the engine still routes by core's key"
+        assert reported_model(config) == "openai/gpt-5.6-luna"
+
+    def test_openai_compatible_bare_model(self, tmp_path):
+        config = _generated_config(
+            tmp_path, "opencode/openai_compatible",
+            openai_compatible_api_key="k", openai_compatible_base_url="https://gw.example/v1",
+            openai_compatible_model="granite4:latest",
+        )
+
+        assert reported_model(config) == "granite4:latest"
+
+    def test_openai_reports_the_config_model(self, tmp_path):
+        config = _generated_config(tmp_path, "opencode/openai", openai_api_key="k")
+
+        assert reported_model(config) == config["model"]
+        assert config["model"].startswith("openai/")
+
+    def test_anthropic_reports_the_config_model(self, tmp_path):
+        config = _generated_config(tmp_path, "opencode/anthropic", anthropic_api_key="k")
+
+        assert reported_model(config) == config["model"]
+        assert config["model"].startswith("anthropic/")
+
+    def test_custom_config_without_a_name_falls_back_to_the_bare_id(self):
+        # A config written before the backend kept the selected id as `name`.
+        assert reported_model({"model": "custom/gpt-5.6-luna", "providers": {"custom": {}}}) == "gpt-5.6-luna"
+
+    def test_no_model(self):
+        assert reported_model({}) is None

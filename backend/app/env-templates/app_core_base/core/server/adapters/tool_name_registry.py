@@ -40,7 +40,17 @@ CLAUDE_CODE_TOOL_NAME_MAP: dict[str, str] = {
     "NotebookEdit": "notebookedit",
     "KillShell": "killshell",
     "TaskOutput": "taskoutput",
+    # CLI 2.1.x: TaskStop succeeds KillShell; ToolSearch loads deferred tools
+    # (MCP tools such as mcp__cinna__artifacts_publish) on demand.
+    "TaskStop": "taskstop",
+    "ToolSearch": "toolsearch",
 }
+
+# Other built-ins CLI 2.1.318 offers (its `init` tool list) that stay gated by
+# approval because they act outside the turn: CronCreate, CronDelete,
+# CronList, DesignSync, EnterWorktree, ExitWorktree, ListAgents, Monitor,
+# ReportFindings, ScheduleWakeup, SendMessage, Workflow. They normalise by
+# lowercasing.
 
 # ---------------------------------------------------------------------------
 # OpenCode MCP bridge tool name unification
@@ -148,6 +158,8 @@ PRE_APPROVED_TOOLS: frozenset[str] = frozenset([
     "task", "skill", "askuserquestion",
     "enterplanmode", "exitplanmode", "notebookedit",
     "killshell", "taskoutput",
+    # Claude Code CLI 2.1.x built-ins
+    "taskstop", "toolsearch",
     # OpenCode-only built-ins: Code Mode's `execute` (2.x)
     "execute",
     # DEPRECATED: OpenCode 1.x built-ins, kept while environments on a 1.x

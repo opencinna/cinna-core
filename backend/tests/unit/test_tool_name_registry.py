@@ -86,6 +86,17 @@ class TestNormalizeToolNameClaudeCode:
     def test_task_output_normalized(self):
         assert normalize_tool_name("TaskOutput", sdk="claude-code") == "taskoutput"
 
+    def test_cli_2_1_builtins_normalized(self):
+        assert normalize_tool_name("ToolSearch", sdk="claude-code") == "toolsearch"
+        assert normalize_tool_name("TaskStop", sdk="claude-code") == "taskstop"
+
+    @pytest.mark.parametrize("tool", [
+        "croncreate", "crondelete", "sendmessage", "workflow", "monitor",
+        "enterworktree", "schedulewakeup",
+    ])
+    def test_cli_2_1_side_effect_builtins_stay_gated(self, tool):
+        assert tool not in PRE_APPROVED_TOOLS
+
     def test_all_pascal_case_tools_covered(self):
         """Every entry in CLAUDE_CODE_TOOL_NAME_MAP normalizes correctly."""
         for pascal, lower in CLAUDE_CODE_TOOL_NAME_MAP.items():
@@ -194,7 +205,7 @@ class TestPreApprovedTools:
         "webfetch", "websearch", "todowrite",
         "task", "skill", "askuserquestion",
         "enterplanmode", "exitplanmode", "notebookedit",
-        "killshell", "taskoutput",
+        "killshell", "taskoutput", "taskstop", "toolsearch",
     ])
     def test_builtin_sdk_tool_is_pre_approved(self, tool):
         assert tool in PRE_APPROVED_TOOLS, f"'{tool}' should be in PRE_APPROVED_TOOLS"

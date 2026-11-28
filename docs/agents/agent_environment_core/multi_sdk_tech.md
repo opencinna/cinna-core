@@ -330,7 +330,7 @@ Stateful translator from ACP `session/update` payloads to `SDKEvent` objects. On
 | `usage.cache_read` / `cache_write` | `cache_read_input_tokens` / `cache_creation_input_tokens` | `cachedReadTokens` / `cachedWriteTokens`; 0 when the usage object exists without them |
 | `usage.reasoning` | null | `thoughtTokens` if reported, else null |
 | `cost_usd`, `cost_source` (`"reported"` or null) | `total_cost_usd` (per turn, a fresh `ClaudeSDKClient` per message) | growth of the running session total from `usage_update.cost.amount` (title request included); null on the first reading of a session loaded in a new process, when the total is 0, fell or is unchanged |
-| `model` | model with most output tokens in `model_usage`, else init model, else configured | the configured model as written to config (ACP names none) |
+| `model` | model with most output tokens in `model_usage`, else init model, else configured | the model selected for the agent: the config model for built-in providers (`openai/gpt-5.6-luna`); for `openai_compatible` the selected id the backend keeps as the `custom` model's `name`, never `custom/...` (ACP names none) |
 | `engine`, `engine_version`, `image_version` | `claude-code`, CLI version, manifest image version | `opencode`, manifest/`--version`, manifest image version |
 | `duration_ms` | `duration_ms` | adapter wall clock, prompt sent to answer |
 | `num_turns` | `num_turns` | null |

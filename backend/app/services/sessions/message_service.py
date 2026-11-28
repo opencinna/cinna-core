@@ -55,6 +55,8 @@ PRE_ALLOWED_TOOLS = frozenset([
     "task", "skill", "askuserquestion",
     "enterplanmode", "exitplanmode", "notebookedit",
     "killshell", "taskoutput",
+    # Claude Code CLI 2.1.x built-ins
+    "taskstop", "toolsearch",
     # OpenCode-only built-ins: Code Mode's `execute` (2.x)
     "execute",
     # DEPRECATED: OpenCode 1.x built-ins, kept while environments on a 1.x

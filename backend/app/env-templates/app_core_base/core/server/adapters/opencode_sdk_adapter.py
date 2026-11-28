@@ -353,6 +353,33 @@ def configured_model(config: dict) -> Optional[str]:
     return None
 
 
+# Core's provider key for an OpenAI-compatible credential (the backend's
+# _build_provider_config). Internal: never part of the model a user selected.
+CUSTOM_PROVIDER_ID = "custom"
+
+
+def reported_model(config: dict) -> Optional[str]:
+    """The model a turn's metadata names: the one selected for the agent.
+
+    Built-in providers report the config model (``openai/gpt-5.6-luna``).
+    The ``custom`` provider is core's internal key, so it reports the selected
+    id the backend keeps as the registered model's ``name``, falling back to
+    the bare model id.
+    """
+    model = configured_model(config)
+    if not model:
+        return None
+    provider_id, _, model_id = model.partition("/")
+    if provider_id != CUSTOM_PROVIDER_ID:
+        return model
+    providers = config.get("providers") if isinstance(config.get("providers"), dict) else {}
+    custom = providers.get(CUSTOM_PROVIDER_ID) if isinstance(providers.get(CUSTOM_PROVIDER_ID), dict) else {}
+    models = custom.get("models") if isinstance(custom.get("models"), dict) else {}
+    entry = models.get(model_id) if isinstance(models.get(model_id), dict) else {}
+    name = entry.get("name")
+    return name if isinstance(name, str) and name else (model_id or None)
+
+
 # ---------------------------------------------------------------------------
 # Question answers
 # ---------------------------------------------------------------------------
@@ -977,7 +1004,7 @@ class OpenCodeAdapter(BaseSDKAdapter):
         self._copy_plugin_commands(artifacts.get("command_files") or [])
 
         unsupported = artifacts.get("unsupported") or []
-        self._configured_model = configured_model(config)
+        self._configured_model = reported_model(config)
 
         runtime_config = self._runtime_dir / "opencode.json"
         try:
