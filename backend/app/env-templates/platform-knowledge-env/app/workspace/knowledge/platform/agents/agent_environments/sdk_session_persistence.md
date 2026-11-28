@@ -40,7 +40,7 @@ Because `claude_sessions/` persists, the Claude CLI can locate its session files
 
 The Claude Code SDK identifies sessions by an opaque string ID. The flow across multiple messages:
 
-1. **First message** — Backend sends `session_id=None` to the agent-env `/chat/stream` endpoint.
+1. **First message** — Backend sends `session_id=None`. `OpenCodeAdapter` sends ACP `session/new` and gets a `ses_` ID; the SDKEvents carry `metadata.session_protocol="acp"`.
 2. **SDK creates a new session** — `ClaudeCodeAdapter` passes no `--resume` flag. The CLI creates a new session and emits a session ID in the first response event.
 3. **Session ID captured** — `ClaudeCodeAdapter._extract_session_id()` captures the ID from the response stream. `SessionService.set_external_session_id()` persists it in `session.session_metadata["external_session_id"]` in the database.
 4. **Follow-up messages** — Backend reads `external_session_id` from `session_metadata` and passes it to the agent-env in the request payload.
@@ -50,14 +50,14 @@ If the session files are present (directory was persisted), resumption is transp
 
 ### OpenCode Session Resumption
 
-OpenCode stores all session state in a SQLite database at `/root/.local/share/opencode/opencode.db` inside the container. The database contains sessions, messages, message parts, and session diffs. The `opencode serve` process reads and writes this database during its lifecycle.
+OpenCode stores all session state in a SQLite database at `/root/.local/share/opencode/opencode.db` inside the container. The database contains sessions, messages, message parts, and session diffs. The `opencode acp` engine reads and writes this database during its lifecycle (`OPENCODE_DB`).
 
-1. **First message** — Backend sends `session_id=None`. `OpenCodeAdapter._create_session()` calls `POST /session` on the OpenCode serve instance, which creates a new session record in the SQLite DB and returns a `ses_` ID.
+1. **First message** — Backend sends `session_id=None`. `OpenCodeAdapter` sends ACP `session/new` to the `opencode acp` engine, which creates a new session record in the SQLite DB and returns a `ses_` ID.
 2. **Session ID captured** — Same as Claude Code: the ID is persisted in `session.session_metadata["external_session_id"]`.
-3. **Follow-up messages** — Backend passes the `ses_` ID. `OpenCodeAdapter` calls `POST /session/{id}/message` on the serve instance, which looks up the session in the SQLite DB.
-4. **After rebuild** — Because `opencode_sessions/` is mounted to `/root/.local/share/opencode`, the SQLite DB survives. When OpenCode serve starts in the new container, it opens the existing DB and can resume sessions by their `ses_` IDs.
+3. **Follow-up messages** — Backend passes the `ses_` ID and the stored `external_session_protocol` marker. A marked ID that this engine process has not opened is reopened with `session/load` (history replay dropped); a live one is just prompted again.
+4. **After rebuild** — Because `opencode_sessions/` is mounted to `/root/.local/share/opencode`, the SQLite DB survives, and the new container's engine can `session/load` marked sessions. A `session/load` failure, or an ID **without** the marker (created under OpenCode 1.x, whose ids 2.x rewrites in place), makes the adapter open a new engine session (`engine_session_reset`, reasons `load_failed` / `pre_acp_session`); the backend stores the new ID with the marker and adds one system notice row to the chat: the agent no longer remembers earlier messages. The marker is cleared whenever the stored ID is cleared or replaced without one (mode switch, corrupted-session clear). The backend re-reads the stored ID before every LLM batch of a run so one run cannot reset twice.
 
-Note: `GET /global/event` is a serve-wide SSE stream shared by every session on the mode's process. The adapter demultiplexes it by session ID so events from a different (e.g. orphaned) session are dropped before they reach the current stream. See [multi_sdk_tech.md](../agent_environment_core/multi_sdk_tech.md) for the full filtering logic.
+Note: the 1.x serve-wide SSE stream is gone; one `opencode acp` process per mode serves every session, and the adapter routes `session/update` notifications to a per-session queue. See [multi_sdk_tech.md](../agent_environment_core/multi_sdk_tech.md).
 
 ## Hooks Settings File
 

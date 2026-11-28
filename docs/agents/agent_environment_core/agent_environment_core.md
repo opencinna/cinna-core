@@ -32,7 +32,7 @@ Pluggable adapter system supporting multiple AI providers. Each adapter converts
 - **Adapter ID format**: `<adapter-type>/<provider>` (e.g., `claude-code/anthropic`, `opencode/openai`)
 - **Two SDK engines:**
   - **Claude Code** — Anthropic's CLI agent SDK, communicates via Python subprocess (`claude_agent_sdk`). Supports `anthropic` (and `minimax` at the code level, but `minimax` is temporarily disabled in the UI — not currently supported).
-  - **OpenCode** — Open-source multi-provider agent running as an HTTP server (`opencode serve`). Supports `anthropic`, `openai`, `openai_compatible`, `google`. Custom tools are bridged via local MCP servers.
+  - **OpenCode** — Open-source multi-provider agent (OpenCode 2.2.5) driven over ACP on stdio (`opencode acp`). Supports `anthropic`, `openai`, `openai_compatible`, `google`. Custom tools are bridged via local MCP servers.
 
 ### Session Modes
 
@@ -178,8 +178,8 @@ Backend ──HTTP POST──→ Environment Container (FastAPI)
                            ├──→ SDK Adapter ── sends to LLM, streams SDKEvents
                            │        │   ├── ClaudeCodeAdapter (subprocess, port-less)
                            │        │   │       └── ClaudeCodeEventTransformer (message → SDKEvent)
-                           │        │   └── OpenCodeAdapter (HTTP → opencode serve :4096)
-                           │        │           ├── OpenCodeEventTransformer (SSE → SDKEvent)
+                           │        │   └── OpenCodeAdapter (ACP stdio → opencode acp)
+                           │        │           ├── OpenCodeEventTransformer (ACP update → SDKEvent)
                            │        │           └── MCP bridge servers (custom tools)
                            │        │
                            └──→ Agent Env Service ── workspace file operations
@@ -307,8 +307,10 @@ Environments built before this feature answer 404, surfaced by the backend as `a
 │   │   │   ├── base.py            # SDKEvent, SDKConfig, BaseSDKAdapter, AdapterRegistry
 │   │   │   ├── claude_code_sdk_adapter.py   # ClaudeCodeAdapter (claude-code/* variants)
 │   │   │   ├── claude_code_event_transformer.py  # ClaudeCodeEventTransformer — Claude SDK message → SDKEvent
-│   │   │   ├── opencode_sdk_adapter.py      # OpenCodeAdapter (opencode/* variants, HTTP client)
-│   │   │   ├── opencode_event_transformer.py    # OpenCodeEventTransformer — stateful SSE event translator
+│   │   │   ├── opencode_sdk_adapter.py      # OpenCodeAdapter (opencode/* variants, ACP over stdio)
+│   │   │   ├── acp_client.py                # AcpClient — JSON-RPC over the engine's stdio
+│   │   │   ├── usage_metadata.py            # per-turn usage metadata (both adapters)
+│   │   │   ├── opencode_event_transformer.py    # OpenCodeEventTransformer — stateful ACP update translator
 │   │   │   ├── tool_name_registry.py  # Unified lowercase tool name convention: maps, PRE_APPROVED_TOOLS, normalize_tool_name()
 │   │   │   └── sqlite_session_service.py  # SQLite-based session persistence
 │   │   └── tools/                 # Custom agent tools

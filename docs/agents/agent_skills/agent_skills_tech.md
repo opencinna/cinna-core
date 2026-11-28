@@ -16,7 +16,7 @@ catalog) plus the Local Agent Kit contract bump.
 | env-core index builder | `.../core/server/agent_env_service.py::build_skills_index` | Merge workspace + plugin skills, apply caps once, flag `shadowed` / `projection_error` |
 | env-core endpoint | `.../core/server/routes.py::get_skills_index` (`GET /config/skills`) | Serve the index |
 | env-core wire models | `.../core/server/models.py` | `SkillIssuePublic`, `SkillEntry`, `SkillsIndexResponse`, `PluginArchiveCoords` |
-| Adapters | `.../core/server/adapters/{base,claude_code_sdk_adapter,opencode_sdk_adapter}.py` | `SUPPORTS_SKILLS`, `skills_changed` keyword, `Skill` pre-allow, `/instance/dispose`, `skills.paths`, `stop()` |
+| Adapters | `.../core/server/adapters/{base,claude_code_sdk_adapter,opencode_sdk_adapter}.py` | `SUPPORTS_SKILLS`, `skills_changed` keyword, `Skill` pre-allow, engine restart on change (`_restart_wanted`), `skills` root list, `stop()` |
 | Container installer | `.../core/server/agent_env_service.py::_ensure_catalog_plugin` | Download / verify / safe-extract a catalog archive, synthesise `plugin.json` |
 | Backend cache service | `backend/app/services/agents/agent_skills_service.py` | Pull, normalise and cache the index on `AgentEnvironment` |
 | Read routes | `backend/app/api/routes/agent_skills.py` | `GET/POST /agents/{id}/skills*`, `GET .../skills/{name}/content`, `GET .../skills/{name}/files` |
@@ -39,8 +39,9 @@ catalog) plus the Local Agent Kit contract bump.
    `identity` against `SDKManager._skills_state_by_mode[mode]`, then latched
    *before* the adapter runs.
 4. Claude Code ignores `skills_changed` (fresh CLI per message rescans).
-   OpenCode calls `POST /instance/dispose?directory=/app/workspace` — but only
-   when the flag is set **and** the server was not just started by this call.
+   OpenCode (2.x, ACP) restarts its `opencode acp` engine once no turn of the
+   mode is streaming (`_restart_wanted` / `_restart_if_wanted()`), since it keeps
+   its skill index per process; a freshly spawned engine needs no restart.
 
 ---
 
@@ -246,7 +247,7 @@ The plan specified a single `changed: bool`. The implementation carries
 - it moves when a skill's content changes (the hash) **and** when a previously
   failed skill finally lands (the names) — which the hash alone cannot see;
 - it holds still while a durable failure keeps retrying, so a broken skill cannot
-  make OpenCode dispose its instance on every single turn.
+  make OpenCode restart its engine on every single turn.
 
 `json.dumps` rather than a separator join keeps the encoding injective: a
 directory name containing the separator cannot masquerade as two names.
@@ -341,12 +342,11 @@ accepted and deliberately unused — a fresh CLI subprocess per message rescans
 
 | Piece | Detail |
 |-------|--------|
-| `_dispose_instance()` | `POST {base_url}/instance/dispose?directory=<workspace>`, 10 s timeout. A 404 sets `_dispose_unsupported` and logs **once per server**; skills then appear at the next server start, and `/rebuild-env` is the user-facing fix. Never breaks the message path |
-| Dispose gating | `if skills_changed and not server_just_started` — `_ensure_server_running()` now returns whether *this* call launched the server, and a fresh process has already read the current projection |
-| `stop()` | Terminates the per-mode `opencode serve` (`SIGTERM`, then `SIGKILL` after `OPENCODE_STOP_TIMEOUT = 10 s`), clears `_current_session_id`. Returns whether a live process was stopped |
-| `permission.skill = "allow"` | Emitted by `environment_lifecycle._generate_opencode_config_files`. Without it OpenCode asks, and headless the ask surfaces as the tools-approval flow instead of the skill running |
-| Plugin skills | `config["skills"]` is an **object** — `{"paths": [...], "urls": [...]}` with `additionalProperties: false` at both levels — **not** the array the plan specified. `OPENCODE_CONFIG` pins the file, so a wrong shape is not quietly ignored: it can stop the server from starting. Existing `paths` from the base template are merged, never replaced |
-| The agent's own skills | Deliberately **not** listed in `config["skills"]` — they reach OpenCode through the `/root/.claude/skills` projection, and listing them twice would double every skill in the index |
+| Skills change | A turn with `skills_changed` sets `_restart_wanted`; `_restart_if_wanted()` restarts the `opencode acp` engine once no turn of the mode is streaming (OpenCode keeps its skill index per process; the 1.x `POST /instance/dispose` is gone). A fresh process has already read the current projection |
+| `stop()` | SIGTERM to the engine's process group, SIGKILL after `OPENCODE_STOP_TIMEOUT = 10 s`, reaps what it left. Returns whether a live process was stopped |
+| `skill` allow rule | The `permissions` list written by `environment_lifecycle._generate_opencode_config_files` carries `{action: skill, resource: *, effect: allow}`. Without it OpenCode asks, and headless the ask is denied instead of the skill running |
+| Skill roots | `config["skills"]` is a **list** of directories in OpenCode 2 (not the 1.x `{paths, urls}` object). The backend writes `["/root/.claude/skills"]` (the agent's projected own skills; `OPENCODE_SKILLS_ROOT`, mirrored by the adapter, whose `_native_config` also converts a leftover 1.x object). With the compatibility plugin off (`plugins: ["-opencode.config.compatibility"]`) OpenCode 2 no longer scans `~/.claude/skills` by itself, so the root must be listed. Plugin skill dirs are appended at materialization |
+| The agent's own skills | Reach OpenCode through the `/root/.claude/skills` projection, listed once as the root above; plugin skill dirs are separate entries |
 | `_OPENCODE_UNSUPPORTED_DIRS` | `("agents", "hooks")` — `skills` left the list |
 
 ### `install_plugins` stops the OpenCode servers — but only sometimes
@@ -1443,33 +1443,8 @@ plan, rather than being frozen as test counts here.
   image, and the missing route is in the image.
 - **Operators need the new `/app/data/skills` compose mount** before Phase 3
   publishes anything (see [Storage layout](#storage-layout)).
-- **The OpenCode build is pinned to 1.19.3.** All three env Dockerfiles
-  (`general-env`, `platform-knowledge-env`, `python-env-advanced`) declare
-  `ARG OPENCODE_VERSION=1.19.3` and pass it to the installer
-  (`bash -s -- --version "${OPENCODE_VERSION}"`). The build fails if
-  `opencode --version` prints anything else. Keep the three defaults and this
-  line in step. Before the pin, each image got whatever was latest when its
-  layer was built; the local image had 1.14.24. That build sent function tools
-  to OpenAI's Responses API without `"strict"`, so OpenAI treated a
-  strict-compatible schema as strict and made every property required. Models
-  then filled optional arguments with placeholders, for example
-  `artifacts_publish`'s `artifact_id` and `entry`. 1.19.3 sends
-  `"strict": false` on every tool. That was confirmed by capturing an env's
-  requests against a stub. Stay on 1.x: 2.x calls MCP tools through a Code
-  Mode `execute` tool and needs an adapter port. Against 1.19.3 the adapter's
-  `POST /session`, `POST /session/:id/message`, `GET /global/event`,
-  `DELETE /session/:id` and `POST /instance/dispose` all answer as expected.
-  The newer event types (`sync`, `plugin.added`, `catalog.updated`, …) fall
-  through as unhandled. `POST /instance/dispose` is supported by the pinned
-  build. The `skills` object shape still follows OpenCode's published schema;
-  the adapter's degradation handling stays in place.
-- **Rolling out an OpenCode bump.** The template image tag hashes the
-  Dockerfile, so changing the `OPENCODE_VERSION` default yields a new tag, and
-  the next environment build or rebuild builds that image. Existing
-  environments keep the old image until they are rebuilt (`/rebuild-env`,
-  `cinna agent rebuild-env <agent>`, `POST /environments/{id}/rebuild`, or the
-  admin bulk rebuild). A restart reuses the old image. To check the version
-  inside an environment, run `cinna exec opencode --version`.
+- **Engine pins (all three env Dockerfiles).** The `cinna-pins` block of `general-env`, `platform-knowledge-env` and `python-env-advanced` declares `ARG OPENCODE_VERSION=2.2.5`, `ARG CLAUDE_CODE_VERSION=2.1.318` and `ARG CLAUDE_AGENT_SDK_VERSION=0.2.178` (the SDK's bundled CLI is exactly 2.1.318 and is symlinked as `claude`; there is no npm global CLI). The build fails if a live binary differs from its pin, and `/etc/cinna/image-manifest.json` records the live versions. Keep the three templates in step. **To bump a pin:** change the `ARG` in all three Dockerfiles (and `pyproject.toml`/`uv.lock` for the SDK), bump `LABEL env.version`, and append the new `{version, hash}` to `backend/app/env-templates/image_versions.lock.json`; `backend/tests/unit/test_template_image_versions.py` fails when a template changed without a version bump or lock entry. OpenCode 2 calls MCP tools directly as `cinna_<tool>` because the generated config turns Code Mode off.
+- **Rolling out an engine bump.** The template image tag hashes the Dockerfile, so a changed pin yields a new tag, and the next environment build or rebuild builds that image. Existing environments keep the old image until they are rebuilt (`/rebuild-env`, `cinna agent rebuild-env <agent>`, `POST /environments/{id}/rebuild`, or the admin bulk rebuild); a start or activate that finds a changed tag also replaces the env's core. A restart that sees the same tag reuses the image. Admin -> Agent Environments shows each environment's recorded versions against the expected ones. To check inside an environment, run `cinna exec opencode --version`.
 - **`${CLAUDE_SKILL_DIR}` is taught in `BUILDING_AGENT.md` but is a Claude Code
   variable.** Whether OpenCode exports an equivalent is **unconfirmed**. A skill
   authored with it may not resolve its own `scripts/` path under OpenCode; a

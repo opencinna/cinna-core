@@ -96,14 +96,14 @@ Both SDK engines produce the same widget, so the chat UI behaves identically reg
 | SDK | Native tool | Handled in |
 |-----|-------------|-----------|
 | Claude Code | `AskUserQuestion` — structured tool call returned by the LLM; the turn ends naturally after the tool is emitted | `ClaudeCodeEventTransformer` normalises `AskUserQuestion` → `askuserquestion` tool name |
-| OpenCode | `question` — built-in tool that **suspends the session** until `POST /question/{requestID}/reply` or `/reject` is called on the local `opencode serve` endpoint | `OpenCodeEventTransformer._handle_question_asked()` maps the `question.asked` event to a unified `TOOL_USE(tool_name="askuserquestion")` + `DONE`; `OpenCodeAdapter._reject_question()` then fire-and-forget calls `POST /question/{requestID}/reject` to release the suspended turn so the session can accept the follow-up answer message |
+| OpenCode | `question` — built-in tool; OpenCode 2 asks through an ACP `elicitation/create` request that stays open until answered | `OpenCodeEventTransformer.question_events()` maps the elicitation to a unified `TOOL_USE(tool_name="askuserquestion")` and the adapter ends the stream with `DONE`, keeping the request open for the next message. See [OpenCode Interactive Questions](../../agents/agent_environment_core/opencode_interactive_questions.md) |
 
 **Schema normalisation in the OpenCode transformer:**
 - `multiple: bool` → also exposed as `multiSelect: bool` (Claude-Code-compatible key) so the frontend modal renders without branching.
-- `opencode_question_request_id` is attached to the `TOOL_USE` metadata. Currently used only by the adapter for `/reject`, but reserved for a future "direct reply" path (Phase 2) that would call `POST /question/{requestID}/reply` with the user's selected labels instead of treating the answer as a fresh user turn.
+- `opencode_question_request_id` is attached to the `TOOL_USE` metadata; the adapter keeps that elicitation request open and answers it with the user's next message.
 
 **Current behaviour on user answer (both SDKs):**
 1. User submits answers via the widget.
 2. A new user message is created with `answers_to_message_id` pointing at the question message.
 3. The referenced message's `tool_questions_status` flips to `"answered"`.
-4. The new user message is streamed to the agent environment as a fresh turn — for OpenCode, the previously-rejected `question` tool result + the new user text give the LLM full context to continue.
+4. The new user message is streamed to the agent environment — for OpenCode the adapter maps it onto the open elicitation (selected labels and custom text) and the suspended turn resumes with the answer as the `question` tool result; for Claude Code it is a fresh turn.

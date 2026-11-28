@@ -34,14 +34,16 @@
 - `backend/app/env-templates/app_core_base/core/server/adapters/base.py`
 - `backend/app/env-templates/app_core_base/core/server/adapters/claude_code_sdk_adapter.py`
 - `backend/app/env-templates/app_core_base/core/server/adapters/claude_code_event_transformer.py` — `ClaudeCodeEventTransformer`
-- `backend/app/env-templates/app_core_base/core/server/adapters/opencode_sdk_adapter.py`
+- `backend/app/env-templates/app_core_base/core/server/adapters/opencode_sdk_adapter.py` — ACP driver (`opencode acp` over stdio)
+- `backend/app/env-templates/app_core_base/core/server/adapters/acp_client.py` — JSON-RPC client for ACP stdio
+- `backend/app/env-templates/app_core_base/core/server/adapters/usage_metadata.py` — per-turn usage metadata shared by both adapters
 - `backend/app/env-templates/app_core_base/core/server/adapters/opencode_event_transformer.py` — `OpenCodeEventTransformer`
 - `backend/app/env-templates/app_core_base/core/server/adapters/tool_name_registry.py` — unified lowercase tool name convention: maps, pre-approved set, `normalize_tool_name()`
 - `backend/app/env-templates/app_core_base/core/server/tools/mcp_bridge/knowledge_server.py`
 - `backend/app/env-templates/app_core_base/core/server/tools/mcp_bridge/cinna_server.py`
 - `backend/app/env-templates/app_core_base/core/server/tools/mcp_bridge/collaboration_server.py` <!-- nocheck -->
 
-**Dockerfiles (OpenCode PATH fix applied to all three):**
+**Dockerfiles (engine pins, `LABEL env.version` and the manifest block are identical in all three):**
 - `backend/app/env-templates/general-env/Dockerfile`
 - `backend/app/env-templates/platform-knowledge-env/Dockerfile`
 - `backend/app/env-templates/python-env-advanced/Dockerfile`
@@ -237,95 +239,65 @@ Stateful translator from raw Claude Agent SDK messages to `SDKEvent` objects. Mi
 
 ### OpenCodeAdapter (`adapters/opencode_sdk_adapter.py`)
 
-The most complex adapter. Runs `opencode serve` as a managed subprocess and communicates over HTTP + SSE.
+Drives OpenCode 2.2.5 over ACP (Agent Client Protocol, JSON-RPC 2.0, one message per line) on the stdio of a managed `opencode acp` subprocess. No ports, no HTTP, no SSE. The JSON-RPC client is `adapters/acp_client.py` (`AcpClient`; errors `AcpError`, `AcpProcessExited`).
 
-**Per-mode server isolation:**
+**Per-mode engine isolation:**
 
 | | Building | Conversation |
 |---|---|---|
-| Port | 4096 | 4097 |
 | Config source | `/app/core/.opencode/building/opencode.json` | `/app/core/.opencode/conversation/opencode.json` |
 | Runtime dir | `/tmp/.opencode_building/` | `/tmp/.opencode_conversation/` |
 | Adapter instance | Separate (cached per mode by SDKManager) | Separate |
 
-Each mode has its own `opencode serve` process. Model is baked into the config — no runtime config changes between sessions, no race conditions.
+Each mode has its own `opencode acp` process; the model is baked into the config. The engine is started with env `OPENCODE_CONFIG` (materialized runtime `opencode.json`), `OPENCODE_CONFIG_DIR`, `OPENCODE_DB` (`/root/.local/share/opencode/opencode.db`, the `opencode_sessions` volume), `OPENCODE_DISABLE_PROJECT_CONFIG=1`, `OPENCODE_DISABLE_AUTOUPDATE=1`, `CINNA_SESSION_CONTEXT_PATH`, `CINNA_OPENCODE_MODE`. The `/tmp/.opencode_{mode}` path and `AGENTS.md` filename are the module constants `OPENCODE_RUNTIME_DIR_TEMPLATE` / `OPENCODE_AGENTS_MD_FILENAME`, mirrored by `environment_lifecycle.py` (which runs on the host and cannot import them).
 
-**Server lifecycle:**
-- `_ensure_server_running()` — starts the process if not alive; uses `asyncio.Lock` to prevent concurrent starts; clears stale session ID on restart
-- `_start_opencode_server()` — creates the runtime dir, symlinks static config files from the read-only `/app/core/.opencode/{mode}/` into the writable `/tmp/.opencode_{mode}/`, launches `opencode serve --port {port} --hostname 127.0.0.1` with `cwd={runtime_dir}`. The subprocess env sets `OPENCODE_CONFIG` and `CINNA_SESSION_CONTEXT_PATH` (both absolute paths under the runtime dir) — required because each session binds to `/app/workspace` as its project root (see **Workspace project binding** below)
-- `_wait_for_server_health()` — polls `GET /health` then `GET /doc` every 1s up to `OPENCODE_STARTUP_TIMEOUT` (30s)
-- The `/tmp/.opencode_{mode}` path and the `AGENTS.md` filename are the module constants `OPENCODE_RUNTIME_DIR_TEMPLATE` / `OPENCODE_AGENTS_MD_FILENAME`; the host-side config generator (`environment_lifecycle.py`) **mirrors** them (host/container boundary prevents a shared import — keep the two definitions in sync)
+**Engine lifecycle:**
+- `_ensure_process()` starts the engine when it is not alive (under `_start_lock`); `_spawn()` runs `initialize` (protocol 1, client capability `elicitation.form`) and retries early exits up to `OPENCODE_SPAWN_RETRIES = 3`. Spawns are serialised across both modes by a module-level lock (`_get_spawn_lock()`), because concurrent first starts on a fresh database lost one start in two.
+- Version gate: `agentInfo.version` major below `OPENCODE_MIN_MAJOR = 2` stops the process and raises `OpenCodeVersionUnsupported` (`OPENCODE_UNSUPPORTED_MESSAGE`); the turn ends with an `ERROR` event, `error_type="OpenCodeVersionUnsupported"`.
+- `stop()` (SIGTERM to the process group, SIGKILL after `OPENCODE_STOP_TIMEOUT = 10 s`, then reap leftovers). `opencode acp` runs its own child (`opencode serve --stdio`) in a separate process group, so `AcpClient` makes the core process a child subreaper (Linux) and `reap_orphaned_engine_children()` reaps the zombies it leaves. `stop()` is also invoked by `routes.install_plugins` via `sdk_manager.stop_opencode_servers()`.
+- A skills change (`skills_changed` on the turn) sets `_restart_wanted`; `_restart_if_wanted()` restarts the engine once no turn of the mode is streaming (OpenCode keeps its skill index per process).
+- A process that exits mid-turn yields `ERROR` with `error_type="OpenCodeExited"`; `_watch_process` drops parked questions of a dead generation.
 
-**Message flow per `send_message_stream()` call:**
-1. Resolve per-mode port/dir via `_resolve_mode(mode)` (no-op if already resolved)
-2. Ensure server is running
-3. Create or resume session via `POST /session?directory=/app/workspace`; yield `SESSION_CREATED` or `SESSION_RESUMED`. The `directory` query param binds the session's project root to the agent workspace (see **Workspace project binding**)
-4. Register session with `active_session_manager` for interrupt support
-5. Write `session_context.json` to the runtime dir so MCP bridge servers can read `backend_session_id`
-6. Resolve and write system prompt as `AGENTS.md` to the runtime dir (loaded via the config's `instructions` entry, not cwd auto-discovery)
-7. Build plugin MCP config; yield `SYSTEM` event with `subtype="tools_init"` and full tool list
-8. Open SSE stream on `GET /global/event` first
-9. On first SSE event (any type — including foreign-session events, which still prove the socket is live), fire `POST /session/{id}/message` as a background `asyncio.Task` — this avoids missing events from fast models and prevents deadlock (POST blocks until LLM completes)
-10. For each SSE chunk: demultiplex by session ID (see **Global event stream demultiplexing** below), check for interrupt flag, check progress timeout, parse and translate via `OpenCodeEventTransformer`
-11. Yield translated `SDKEvent` objects; stop on `DONE`, `ERROR`, or `INTERRUPTED`
-12. In `finally`: cancel pending POST task if needed; unregister session from `active_session_manager`
+**Config (`_native_config`)**: the backend writes native 2.x (see [Agent Environment Core](agent_environment_core_tech.md)); `_native_config()` also upgrades a leftover 1.x config (drops `$schema`/`server`/`tools`; `permission` to an ordered `permissions` list with `bash→shell`, `write|patch→edit`, `task→subagent`; `provider` to `providers`, `npm→package`, `options→settings`; `skills` root `/root/.claude/skills` prepended; `plugins` gets `-opencode.config.compatibility`; `policies` gets the deny of provider `opencode`; `update: disable`). `_materialize_opencode_config()` merges the active plugins' MCP servers (with Code Mode off, so tools stay `<server>_<tool>`), plugin skill dirs and command files.
 
-**Global event stream demultiplexing:**
+**Message flow per `send_message_stream()` call (`_stream_turn`):**
+1. Resolve the per-mode dir via `_resolve_mode(mode)`; apply a pending skills restart; ensure the engine is running.
+2. Resolve the system prompt and write it as `AGENTS.md` to the runtime dir **before** `session/new` / `session/load` (OpenCode 2 reads the file when the session opens; the config's `instructions` entry points at it).
+3. If a question is parked for this session, this message answers it (see below); otherwise `_open_session(session_id, session_protocol)`: no id → `session/new` (`SESSION_CREATED`); id without the `acp` protocol marker → `session/new` and a `SYSTEM` event `subtype="engine_session_reset"` (`metadata.reason="pre_acp_session"`, `previous_session_id`, `session_protocol="acp"`); marked id not yet live in this process → `session/load` with the replay dropped (`_loading`), `SESSION_RESUMED`; a load error or timeout → new session with reason `load_failed`. Every event with a session id carries `metadata.session_protocol="acp"`; the backend stores it (see [Agent Sessions](../../application/agent_sessions/agent_sessions_tech.md)).
+4. Register the old and new session id with `active_session_manager` for interrupt support.
+5. Write `session_context.json` plus a per-session copy under `session_context/<id>.json` for the MCP bridges.
+6. Yield `SYSTEM` `tools_init` (and `plugin_capability_warning` when a plugin capability is unsupported).
+7. Start `session/prompt` (`_start_prompt`) and stream (`_stream_run`) from a per-session queue fed by `session/update` notifications and inbound requests.
+8. The final `session/prompt` answer decides the terminal event: `DONE` (with `stopReason`), `INTERRUPTED` (`stopReason: "cancelled"` after a user interrupt, or `reason="engine_cancelled"`), or `ERROR` (`OpenCodeError`).
 
-`GET /global/event` is a **serve-wide** SSE stream shared by every session of the mode's `opencode serve` process (one process per mode, shared by all backend sessions). Each event must be matched against the session currently being streamed. The `_event_session_id(event_data)` static helper extracts the session ID from the event payload:
+**Inbound requests:** `session/request_permission` is rejected once with the engine's `reject_once` option, surfaced as `SYSTEM` `subtype="permission_asked"` ("Permission requested and denied: ..."); when the prompt then ends `cancelled`, the adapter re-prompts with `OPENCODE_DENY_REPROMPT_TEXT` up to `OPENCODE_DENY_REPROMPT_LIMIT = 3` times and sums the usage across the prompts. `elicitation/create` becomes the `askuserquestion` events (see [OpenCode Interactive Questions](opencode_interactive_questions_tech.md)). Any other method (`fs/*`, `terminal/*`) gets `-32601` and OpenCode acts itself.
 
-- `properties.sessionID` — most message / session events
-- `properties.part.sessionID` — `message.part.updated` / `message.part.delta`
-- `properties.info.sessionID` — some `session.*` snapshots
+**Progress timeout (`OPENCODE_PROGRESS_TIMEOUT = 120s`):** no session update for 120 s cancels the prompt and yields `ERROR` with `error_type="ProgressTimeout"`.
 
-Events whose extracted ID differs from the current session's ID are **dropped before** the progress-timer reset and `translate()`. This prevents a concurrently running (or orphaned) session from bleeding its text or its `session.idle`→DONE into an unrelated stream. Server lifecycle events (`server.connected`, `server.heartbeat`, `project.updated`, etc.) carry no session ID and fall through unchanged — they are still valid triggers for the "first event → POST message" handshake.
+**Interrupt handling:** `interrupt_session()` sets the `active_session_manager` flag; the stream loop sees it, sends `session/cancel` (`_request_cancel`) and waits up to `OPENCODE_CANCEL_GRACE = 10 s` for the prompt to answer `cancelled`, then yields `INTERRUPTED`. If the backend stream is cancelled (`asyncio.CancelledError`), `_abandon_run` cancels the generation in the background so it does not run on as an orphan.
 
-**Orphan cancellation on stream teardown:**
+**Workspace binding:** `session/new` and `session/load` pass `cwd = workspace_dir` (`/app/workspace`) so file tools resolve relative paths there; the engine process itself runs with the runtime dir as cwd and project config disabled (`OPENCODE_DISABLE_PROJECT_CONFIG=1`), so nothing under the workspace or in personal skill folders is read.
 
-When the adapter's SSE loop exits via `asyncio.CancelledError` (e.g., the user deleted the backend session while a slow model was still responding), the adapter fires a best-effort background `DELETE /session/{id}` on the OpenCode server. This stops the in-flight generation so it does not continue running as an orphan and later bleed its events into a different session's serve-wide stream. The `DELETE` is dispatched via `_spawn_background` because `await` is not possible inside a cancelled context; a `RuntimeError` (no running loop) is swallowed with a debug log.
+**Session id for the cinna MCP bridge:** `cinna_session_plugin.js` is no longer used (it would not load under 2.x). OpenCode 2 sends the calling session id with every MCP `tools/call` as `_meta["ai.opencode/sessionID"]`; `cinna_server.py` reads it (`_meta_session_id`) and picks `session_context/<id>.json`.
 
-**Progress timeout (`OPENCODE_PROGRESS_TIMEOUT = 120s`):**
-- Tracks the last time any meaningful SSE event arrived (not heartbeats)
-- If only heartbeats come for 120s after the message was posted, the session is considered hung (e.g., `read` tool given a directory)
-- Calls `DELETE /session/{id}` to clean up the OpenCode process, then yields an `ERROR` event with `error_type="ProgressTimeout"`
-
-**Interrupt handling:**
-- `interrupt_session()` calls `active_session_manager.request_interrupt(session_id)` to set a flag
-- The SSE loop checks this flag between chunks; when set, calls `_delete_session()` and yields `INTERRUPTED`
-- Fallback: if session is not registered (already finishing), calls `DELETE /session/{id}` directly
-- `_delete_session()` also passes `?directory=/app/workspace` so opencode resolves the right project instance
-
-**Workspace project binding:**
-
-By default `opencode serve` treats its launch cwd (the runtime dir under `/tmp`) as the project root, so agent file tools (`write` / `edit` / `apply_patch` / `bash`) resolve **relative** paths into `/tmp/.opencode_{mode}/…` instead of `/app/workspace`. That makes agent-created files invisible to the workspace, the `/files` browser, sync, and message attachments (see [agent_message_attachments_tech.md](../agent_file_management/agent_message_attachments_tech.md)). Claude Code is unaffected because its adapter launches with `cwd=workspace_dir`.
-
-The OpenCode adapter fixes this **per session** via opencode's native `directory` query param (`POST /session?directory=/app/workspace`, also on `/session/{id}/message` and `DELETE /session/{id}`), which binds the session's project root to the workspace so file tools operate there. opencode v1.14 confirmed: relative writes land in the bound `directory`; `/global/event` SSE remains global (no `directory` needed). Three consequences this binding forces, each handled in the adapter launch env / config:
-
-- **Config discovery** — opencode loads project `opencode.json` by walking up from the project `directory` + global dirs, NOT from cwd. With `directory=/app/workspace` it would no longer find the per-mode config under `/tmp`. Fix: `OPENCODE_CONFIG` env pins the absolute config path.
-- **System prompt** — opencode no longer auto-discovers `AGENTS.md` from cwd. Fix: `opencode.json` carries an absolute `instructions` path to the runtime-dir `AGENTS.md` (verified to load only when the config itself is loaded via `OPENCODE_CONFIG`).
-- **MCP bridge cwd** — opencode spawns local MCP servers with `cwd` = the session project dir (`/app/workspace`), so they can't read `session_context.json` from cwd. Fix: `CINNA_SESSION_CONTEXT_PATH` env gives the absolute path; the bridge servers read it with a cwd-relative fallback.
+**Per-turn metadata:** `_turn_metadata()` builds the DONE/ERROR/INTERRUPTED metadata through `usage_metadata.build_turn_metadata` (see [Per-turn usage metadata](#per-turn-usage-metadata)).
 
 ### OpenCodeEventTransformer (`adapters/opencode_event_transformer.py`)
 
-Stateful translator from raw OpenCode SSE events to `SDKEvent` objects. Instantiated once per `OpenCodeAdapter` instance and shared across sessions.
+Stateful translator from ACP `session/update` payloads to `SDKEvent` objects. One instance per prompt run (the adapter's own instance holds the shared event logger); `translate(update, session_id)`, `flush(session_id)`, `question_events(...)`.
 
-**OpenCode SSE event types handled:**
+**ACP `sessionUpdate` kinds handled (shapes watched on OpenCode 2.2.5):**
 
-| OpenCode Event | SDKEvent Output |
-|---------------|----------------|
-| `session.idle` | Flush all text buffers → `DONE` |
-| `message.part.updated` (type=text, end) | Flush buffer → `ASSISTANT` |
-| `message.part.updated` (type=reasoning, end) | Flush buffer → `THINKING` |
-| `message.part.updated` (type=tool, running) | `TOOL_USE` (with truncated input) |
-| `message.part.updated` (type=tool, completed) | `TOOL_RESULT` (with truncated output) |
-| `message.part.updated` (type=tool, error) | `TOOL_RESULT` (with error flag in metadata) |
-| `message.part.delta` (type=text) | Buffer delta, flush on newline → `ASSISTANT` |
-| `message.part.delta` (type=reasoning) | Buffer delta, flush on newline → `THINKING` |
-| `permission.asked` | `SYSTEM` with `subtype="permission_asked"` and human-readable `content` |
-| `question.asked` | `TOOL_USE` (tool_name `askuserquestion`, Claude-Code-compatible input) followed by `DONE`; `opencode_question_request_id` is attached to metadata. The adapter relays the next user message for the session as the answer via `POST /question/{requestID}/reply?directory=/app/workspace` (parameter-free detection via `GET /question`); `reject` is teardown-only. (An earlier version rejected the question, aborting the turn and wedging the session — fixed.) See [OpenCode Interactive Questions](opencode_interactive_questions.md) |
-| `message.part.updated` (type=tool, tool=`question`) | Silently suppressed — handled by `question.asked` |
-| `message.updated`, `session.updated`, `session.status`, `session.diff`, `server.connected`, `server.heartbeat`, `project.updated`, `question.replied` | Silently skipped (no events emitted) — `question.replied` is the ack after `POST /question/{id}/reply`; the resumed turn streams via normal `message.part` events |
-| Any event with `error` in type or `error` in properties | `ERROR` |
+| `sessionUpdate` | SDKEvent Output |
+|---|---|
+| `agent_message_chunk` | buffered per `messageId`, flushed on newline / end → `ASSISTANT` |
+| `agent_thought_chunk` | same buffering → `THINKING` |
+| `tool_call` | remembered (name, kind, title); no event yet (`rawInput` is often empty) |
+| `tool_call_update` (`in_progress`, `completed`, `failed`) | one `TOOL_USE` per call at the first `in_progress` (or at the terminal update), then `TOOL_RESULT` (error flag in metadata on `failed`) |
+| `plan` | `TOOL_USE` `todowrite` |
+| `usage_update` | not translated; the adapter reads `cost.amount` |
+| `available_commands_update`, `user_message_chunk`, `current_mode_update`, `config_option_update`, `session_info_update` | ignored |
+| inbound `elicitation/create` | `question_events()`: `TOOL_USE` (`askuserquestion`, Claude-Code-compatible input) + `DONE`; `opencode_question_request_id` in metadata |
 
 **Text/reasoning buffering strategy:**
 - Deltas are accumulated per `partID` in `_text_buffers`
@@ -338,11 +310,8 @@ Stateful translator from raw OpenCode SSE events to `SDKEvent` objects. Instanti
 - `backend/app/services/sessions/message_service.py:_coalesce_assistant_events()` merges runs of **consecutive** `assistant` events (stopping at any other event type to preserve tool / webapp_action / attachment interleaving) and renumbers `event_seq` contiguously. It runs as the first step of the `stream_message_with_events` finalize block (before webapp_action splitting and attachment processing).
 - Adapter-agnostic and applied only to the **persisted** trace (web re-render + A2A replay); the live stream still carries per-line deltas (clients concatenate). Claude Code emits whole text blocks per turn, so coalescing is a no-op there. Tests: `backend/tests/unit/test_coalesce_assistant_events.py`.
 
-**SSE envelope unwrapping:**
-- OpenCode wraps SSE events in `{"payload": {...}}`; `_parse_sse_event()` unwraps this so callers always see the inner event dict with `type` and `properties` at the top level
-
 **State management:**
-- `reset()` — clears `_part_types` and `_text_buffers` between messages (called before each new SSE event sequence)
+- `reset()` — clears the per-run tool-call memory and text buffers
 
 **Raw event logging (`SessionEventLogger` from `sdk_utils.py`):**
 - Enabled when `DUMP_LLM_SESSION=true`
@@ -351,11 +320,28 @@ Stateful translator from raw OpenCode SSE events to `SDKEvent` objects. Instanti
 - Each line: `{"ts": "...", "dir": "recv"|"send", "event": {...}}`
 - Used for test development and offline debugging; cross-adapter format enables side-by-side comparison
 
+### Per-turn usage metadata
+
+`adapters/usage_metadata.py` (`build_turn_metadata`, `usage_from_claude`, `usage_from_acp`, `add_usage`) builds one metadata block for every `DONE`, `ERROR` and `INTERRUPTED` event of both adapters. Every key is present; `null` means unknown.
+
+| Key | Claude Code | OpenCode 2 (ACP) |
+|---|---|---|
+| `usage.input` / `output` | `usage.input_tokens` (uncached) / `output_tokens` | prompt answer `usage.inputTokens` / `outputTokens` |
+| `usage.cache_read` / `cache_write` | `cache_read_input_tokens` / `cache_creation_input_tokens` | `cachedReadTokens` / `cachedWriteTokens`; 0 when the usage object exists without them |
+| `usage.reasoning` | null | `thoughtTokens` if reported, else null |
+| `cost_usd`, `cost_source` (`"reported"` or null) | `total_cost_usd` (per turn, a fresh `ClaudeSDKClient` per message) | growth of the running session total from `usage_update.cost.amount` (title request included); null on the first reading of a session loaded in a new process, when the total is 0, fell or is unchanged |
+| `model` | model with most output tokens in `model_usage`, else init model, else configured | the configured model as written to config (ACP names none) |
+| `engine`, `engine_version`, `image_version` | `claude-code`, CLI version, manifest image version | `opencode`, manifest/`--version`, manifest image version |
+| `duration_ms` | `duration_ms` | adapter wall clock, prompt sent to answer |
+| `num_turns` | `num_turns` | null |
+
+OpenCode adds `stop_reason` (the ACP `stopReason`, or `question`). On a mid-stream cancel the prompt answer carries no usage, so every usage key is null; the same on the `DONE` that parks a question. Tokens cover every model request of the turn (the deny re-prompt sums its prompts). `total_cost_usd` and `claude_code_version` stay emitted for the existing `MessageBubble.tsx` reader. The backend keeps these keys on the turn's agent message; see [Agent Sessions](../../application/agent_sessions/agent_sessions_tech.md).
+
 ### MCP Bridge Servers (OpenCode only)
 
 Located in `tools/mcp_bridge/`. Each is a standalone Python MCP stdio server registered in `opencode.json`. OpenCode spawns them as child processes when needed.
 
-Bridge servers read `session_context.json` to get `backend_session_id` at call time. They prefer the absolute path in the `CINNA_SESSION_CONTEXT_PATH` env var (set by the adapter on the serve subprocess and inherited by the spawned bridges), falling back to the cwd-relative `session_context.json` for older environments. This indirection is required because, once sessions bind to `/app/workspace`, opencode spawns the bridges with `cwd = /app/workspace` rather than the runtime dir (see **Workspace project binding**). `cinna_server.py` reads context; `knowledge_server.py` is env-var-configured and does not.
+Bridge servers read `session_context.json` to get `backend_session_id` at call time. They prefer the absolute path in the `CINNA_SESSION_CONTEXT_PATH` env var (set by the adapter on the engine subprocess and inherited by the spawned bridges), falling back to the cwd-relative `session_context.json` for older environments. This indirection is required because, once sessions bind to `/app/workspace`, opencode spawns the bridges with `cwd = /app/workspace` rather than the runtime dir (see **Workspace project binding**). `cinna_server.py` reads context; `knowledge_server.py` is env-var-configured and does not.
 
 - `knowledge_server.py` — exposes `query_integration_knowledge` tool; calls backend knowledge API
 - `cinna_server.py` — the Cinna Task Protocol's `cinna` server: the eight `tasks_*` tools, specs read from `/app/core/protocols/tasks.schema.json` (see [Cinna Task Tools](cinna_tasks_tools.md))
@@ -370,25 +356,26 @@ MCP tool names visible to the agent follow `mcp__{server}__{tool}` under Claude 
 - `MODEL_BUILDING` — resolved building-mode model string (tier word for claude-code/anthropic; concrete ID otherwise). Computed by the host via `model_catalog.resolve_model`. Read by the claude-code adapter.
 - `MODEL_CONVERSATION` — resolved conversation-mode model string (same semantics as `MODEL_BUILDING`)
 - `DUMP_LLM_SESSION` — set to `true` to enable JSONL event logging for all adapters (Claude Code and OpenCode); log files are written to `{workspace}/logs/` with adapter-specific prefixes
-- `OPENCODE_SKIP_UPDATE` — always set to `1` in subprocess env to suppress update prompts
-- `OPENCODE_CONFIG` — (opencode subprocess env) absolute path to the per-mode `opencode.json` in the runtime dir; pins config loading since sessions bind to `/app/workspace` and opencode no longer discovers config from cwd
-- `CINNA_SESSION_CONTEXT_PATH` — (opencode subprocess env, inherited by spawned MCP bridges) absolute path to the runtime-dir `session_context.json`; lets the bridges resolve it regardless of their `cwd`
+- `OPENCODE_DISABLE_AUTOUPDATE` / `OPENCODE_DISABLE_PROJECT_CONFIG` — always `1` in the engine's env (no updates, nothing read from `/app/workspace`)
+- `OPENCODE_CONFIG`, `OPENCODE_CONFIG_DIR`, `OPENCODE_DB` — (engine env) the per-mode runtime `opencode.json`, its directory, and the session database
+- `CINNA_SESSION_CONTEXT_PATH` — (engine env, inherited by spawned MCP bridges) absolute path to the runtime-dir `session_context.json`; lets the bridges resolve it regardless of their `cwd`
 
 **Settings file locations inside container:**
 - `app/core/.claude/building_settings.json` — MiniMax building mode config
 - `app/core/.claude/conversation_settings.json` — MiniMax conversation mode config
-- `app/core/.opencode/building/opencode.json` — OpenCode building mode server config (port 4096)
-- `app/core/.opencode/conversation/opencode.json` — OpenCode conversation mode server config (port 4097)
+- `app/core/.opencode/building/opencode.json` — OpenCode building mode config
+- `app/core/.opencode/conversation/opencode.json` — OpenCode conversation mode config
 
 **OpenCode `opencode.json` fields (generated by `_generate_opencode_config_files`):**
-- `$schema` — `"https://opencode.ai/config.json"`
-- `model` — provider-qualified model string (e.g., `anthropic/claude-sonnet-4-5`, `openai/gpt-4o`); set from `model_override_*` if provided, else from per-provider mode defaults
-- `instructions` — list with the absolute runtime-dir `AGENTS.md` path (`/tmp/.opencode_{mode}/AGENTS.md`); delivers the system prompt now that sessions bind to `/app/workspace` and cwd-based `AGENTS.md` discovery no longer applies (see **Workspace project binding**)
-- `provider` — provider registration block; registers the selected model by ID so OpenCode accepts it even if it's not in OpenCode's built-in list; includes `options.apiKey` with the API key directly embedded (file permissions set to `0o600`)
-- `permission` — wildcard allow `"*": "allow"` plus `external_directory` rules pre-approving `/app/workspace/**`, `/app/**`, `/tmp/**`
-- `tools` — per-tool enable flags: `webfetch`, `websearch`, `bash`, `read`, `write`, `edit`, `glob`, `grep`, `list`, `patch`
-- `mcp` — MCP bridge server entries (knowledge, task, collaboration); each has `type: "local"`, `command: ["python3", "..."]`, `enabled: true`
-- `server` — `{"port": 4096, "hostname": "127.0.0.1"}` (building) or `{"port": 4097, ...}` (conversation)
+- `model` — provider-qualified model string (e.g., `anthropic/claude-sonnet-4-5`, `openai/gpt-4o`); from `model_override_*` if provided, else per-provider mode defaults
+- `instructions` — list with the absolute runtime-dir `AGENTS.md` path (`/tmp/.opencode_{mode}/AGENTS.md`); the only way the system prompt reaches the model
+- `providers` — provider registration block; registers the selected model by ID and embeds the API key under `settings.apiKey` (file permissions `0o600`; 2.x does no env substitution)
+- `permissions` — ordered list, last match wins: `*` allow first, then `skill` allow and `external_directory` allows for `/app/workspace/**`, `/app/**`, `/tmp/**`
+- `policies` — deny `provider.use` of provider `opencode` (the engine's own free hosted models)
+- `mcp.servers` — MCP bridge server entries (knowledge, task, collaboration, cinna); Code Mode off so tools stay `<server>_<tool>`
+- `skills` — `["/root/.claude/skills"]` (the agent's projected skills); plugin skill dirs are appended at runtime
+- `plugins` — `["-opencode.config.compatibility"]`; `update` — `"disable"`
+- no `$schema`, `provider`, `permission`, `tools` or `server` keys (OpenCode 1.x shape, gone)
 
 **Default models per engine/provider per mode:**
 
@@ -427,17 +414,13 @@ generation time and does not use these env vars.
 
 ## Tests
 
-- `backend/tests/unit/test_opencode_event_transformer.py` — unit tests for `OpenCodeEventTransformer` in isolation (no HTTP, no async, no Docker)
-  - Informational events (10) — verify silent skipping
-  - Session completion (2) — `session.idle` → DONE with buffer flush
-  - Error events (2) — error in event type name or properties
-  - Text streaming (5) — newline buffering, delta flush, reasoning as THINKING
-  - Tool events (4) — pending skipped, running TOOL_USE, completed TOOL_RESULT, error
-  - Permission events (3) — forwarded as SYSTEM with non-empty content
-  - Conversation replays (10) — full event sequences
-  - Real session replays (5) — from captured JSONL files
-- `backend/tests/unit/test_opencode_mcp_bridge.py` — MCP bridge server tests
-- `backend/tests/unit/test_phase5_advanced_providers.py` — provider config generation tests <!-- nocheck -->
+- `backend/tests/unit/test_opencode_acp_client.py` — `AcpClient` against `backend/tests/stubs/fake_opencode_acp.py` (framing, requests, process-group stop, reaping)
+- `backend/tests/unit/test_opencode_event_transformer.py` — ACP `session/update` translation in isolation (no Docker)
+- `backend/tests/unit/test_opencode_config_v2.py` — native 2.x config shape and `_native_config` upgrade
+- `backend/tests/unit/test_opencode_session_filter.py`, `test_opencode_question_answers.py`, `test_opencode_mcp_bridge.py` — adapter session handling, question answers, bridge session id from `_meta`
+- `backend/tests/unit/test_turn_usage_metadata.py`, `test_claude_code_event_transformer.py` — per-turn usage metadata
+- `backend/tests/unit/test_skills_engine_enablement.py` — skills root and restart-on-change
+- `backend/tests/unit/test_advanced_providers.py` — provider config generation tests
 
 Run without Docker:
 

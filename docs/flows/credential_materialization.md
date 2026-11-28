@@ -245,7 +245,7 @@ create / start / resume / rebuild:
 5. MiniMax gets `_generate_minimax_settings_files` (`app/core/.claude/{mode}_settings.json` with
    `ANTHROPIC_BASE_URL` + `ANTHROPIC_AUTH_TOKEN`); OpenCode gets `_generate_opencode_config_files`
    (`app/core/.opencode/{mode}/opencode.json` with the API key written directly into
-   `provider.<id>.options.apiKey`, since `opencode serve` reads the file at start).
+   `providers.<id>.settings.apiKey`, since `opencode acp` reads the file at start).
 
 ### 9. The container consumes it
 

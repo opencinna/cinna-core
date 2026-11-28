@@ -41,6 +41,10 @@ The event translation layer for each adapter is responsible for converting SDK-s
 | `claude-code/anthropic` | Anthropic Claude | `anthropic` | Implemented (default) |
 | `claude-code/minimax` | MiniMax M2 | `minimax` | Implemented (backend only — **temporarily disabled in UI, not currently supported**) |
 
+### Engine versions
+
+Both engines are pinned in each template's Dockerfile (`ARG` lines in the `cinna-pins` block): **OpenCode 2.2.5** (driven over ACP) and **Claude Code CLI 2.1.318** through `claude-agent-sdk==0.2.178`, whose bundled CLI is exactly 2.1.318 and is symlinked as `claude` (no separate npm global; Node 20 stays in the image for OpenCode and the MCP bridges). The image build fails if a live binary differs from its pin. Bumping a pin means changing the `ARG`, bumping `LABEL env.version` and appending the new `{version, hash}` to `image_versions.lock.json` — see [Admin Agent Environments](../../application/admin_agent_environments/admin_agent_environments.md#image-versions-and-the-rollout-order).
+
 ### OpenCode Engine
 
 | SDK ID | Display Name | Credential Type | Status |
@@ -95,7 +99,7 @@ A coarser engine matrix (`SDK_CREDENTIAL_COMPATIBILITY` — `claude-code` ↔ `[
 1. Container starts; `SDK_ADAPTER_BUILDING` and `SDK_ADAPTER_CONVERSATION` env vars are set
 2. SDK Manager reads the adapter ID for the current mode
 3. Adapter loads its per-mode config file from the expected path
-4. For OpenCode: `opencode serve` subprocess is launched on a dedicated port (building: 4096, conversation: 4097)
+4. For OpenCode: a per-mode `opencode acp` subprocess is spawned lazily on the first message and spoken to over stdio (ACP, JSON-RPC)
 5. All adapters translate their SDK's native events into `SDKEvent` objects for the backend
 
 ## Business Rules
@@ -111,8 +115,13 @@ A coarser engine matrix (`SDK_CREDENTIAL_COMPATIBILITY` — `claude-code` ↔ `[
 - **Model override:** `model_override_building` / `model_override_conversation` are optional; when set they override the adapter's default model. Resolution order: explicit override → mode default → SDK default.
 - **Rebuild regeneration:** After an environment rebuild (core replacement), config files are regenerated from stored credentials for all SDK types
 - **Encrypted storage:** All AI credentials are stored per the named `AICredential` model; no migration needed for new provider types
-- **OpenCode per-mode isolation:** Building and conversation modes each run their own `opencode serve` process on separate ports with separate config directories. No shared state between concurrent sessions.
-- **Cross-SDK UI parity for ask-user-question:** OpenCode's built-in `question` tool suspends the session until a client calls `/question/{id}/reply` or `/reject`. The OpenCode adapter unifies this behaviour with Claude Code's `AskUserQuestion` tool — the transformer emits the same `askuserquestion` TOOL_USE + DONE event pair. The adapter then relays the **next** user message for that session as the answer via `POST /question/{id}/reply` (parameter-free detection through `GET /question`); `reject` is reserved for interrupt/teardown. (An earlier version rejected the question, which aborted the turn and wedged the session so the next message hung and the UI stayed stuck "streaming" — fixed.) See [OpenCode Interactive Questions](opencode_interactive_questions.md). Claude Code's `AskUserQuestion` reaches the same "next message is the answer" outcome by a different mechanism: its CLI always requires interactive permission approval for this tool, which headless sessions can't satisfy, so the adapter denies the tool call outright with an explicit end-your-turn instruction via `ClaudeAgentOptions.can_use_tool` — see [Claude Code Interactive Tools](claude_code_interactive_tools.md).
+- **OpenCode per-mode isolation:** Building and conversation modes each run their own `opencode acp` process (stdio, no ports) with separate config and runtime directories. No shared state between concurrent sessions. The first spawn is serialised across modes (two engines starting together on a fresh database lost half their starts). On stop the engine's whole process group is killed and reaped.
+- **OpenCode 2 config (native):** the config written per mode uses OpenCode 2's own shape — an ordered `permissions` list (last match wins, catch-all allow first), `providers`, `policies` that deny the engine's own free hosted provider (`opencode`), Code Mode off so cinna MCP tools stay named `cinna_<tool>`, `plugins: ["-opencode.config.compatibility"]`, and a `skills` root of `/root/.claude/skills`. The process runs with `OPENCODE_DISABLE_PROJECT_CONFIG=1`, so nothing in the workspace (`AGENTS.md`, `opencode.json`, `.opencode/`) or in personal skill folders reaches the agent. A skills change restarts the engine once it is idle.
+- **Engine too old:** an environment still on an OpenCode 1.x image is refused with `OpenCodeVersionUnsupported` and the text "This environment runs an image from before OpenCode 2. Rebuild it from Admin → Agent Environments."
+- **Existing OpenCode sessions always restart fresh after the upgrade:** a session created under OpenCode 1.x is never resumed. The backend stores `session_metadata["external_session_protocol"] = "acp"` next to the engine session id for sessions created under OpenCode 2; a session without that marker gets a new engine session, and the chat shows one system notice row ("The agent's engine was upgraded and could not reopen this conversation. Earlier messages stay visible here, but the agent no longer remembers them.") each time it happens, also streamed live. Marked sessions resume through `session/load` (replay dropped); a load failure falls back the same way (reason `load_failed`; unmarked is `pre_acp_session`). The A2A stream has no informational status, so there the notice only appears in the A2A task history row. Claude Code sessions are unaffected.
+- **Attachments** still reach both engines as file paths in the message text (no ACP `resource_link`).
+- **Per-turn usage metadata:** every turn's terminal event from either engine carries one usage shape (tokens, cost, model, engine and image versions, duration), stored on the turn's agent message — see [Agent Sessions](../../application/agent_sessions/agent_sessions.md).
+- **Cross-SDK UI parity for ask-user-question:** OpenCode 2 asks through an ACP `elicitation/create` request that stays open until answered. The OpenCode adapter unifies this with Claude Code's `AskUserQuestion` tool — it emits the same `askuserquestion` TOOL_USE + DONE event pair, holds the request open, and answers it with the **next** user message for that session (decline/cancel only on interrupt or teardown). See [OpenCode Interactive Questions](opencode_interactive_questions.md). Claude Code's `AskUserQuestion` reaches the same "next message is the answer" outcome by a different mechanism: its CLI always requires interactive permission approval for this tool, which headless sessions can't satisfy, so the adapter denies the tool call outright with an explicit end-your-turn instruction via `ClaudeAgentOptions.can_use_tool` — see [Claude Code Interactive Tools](claude_code_interactive_tools.md).
 
 ## Architecture Overview
 
@@ -136,8 +145,8 @@ Backend: environment_lifecycle.py (generate .env + config files per SDK)
          │                            .claude/conversation_settings.json
          └── OpenCode               → .opencode/building/opencode.json
                                       .opencode/conversation/opencode.json
-                                      (model, provider registration, API key,
-                                       permissions, tools, MCP bridges)
+                                      (model, providers + API key, permissions,
+                                       policies, skills root, MCP bridges)
          │
          ▼
 Agent Environment Container
@@ -145,7 +154,7 @@ Agent Environment Container
          │
          ▼
 sdk_manager.py → AdapterRegistry → ClaudeCodeAdapter (subprocess python SDK)
-                                 → OpenCodeAdapter (HTTP → opencode serve :4096/:4097)
+                                 → OpenCodeAdapter (ACP over stdio → opencode acp)
          │
          ▼ Each adapter translates SDK-native events
          ▼
@@ -158,7 +167,7 @@ Unified SDKEvent stream → Backend WebSocket → Frontend
 - **AI Credentials:** User-level credential storage and encryption — see [AI Credentials](../../application/ai_credentials/ai_credentials.md)
 - **Agent Environment Core:** The `sdk_manager.py` and adapters live inside the environment core — see [Agent Environment Core](agent_environment_core.md)
 - **Environment Data Management:** Rebuild flow must regenerate settings files — see [Agent Environment Data Management](../agent_environment_data_management/agent_environment_data_management.md)
-- **Tools Approval:** OpenCode permission events (`permission.asked`) are forwarded to the frontend as SYSTEM events — see [Tools Approval Management](tools_approval_management.md)
+- **Tools Approval:** OpenCode ACP permission asks are denied once and forwarded to the frontend as SYSTEM events — see [Tools Approval Management](tools_approval_management.md)
 - **AskUserQuestion widget:** OpenCode's `question` tool is remapped to the unified `askuserquestion` TOOL_USE + DONE pair so the existing widget renders identically across SDKs — see [AskUserQuestion Tool Widget](../../application/chat_interface/tool_answer_questions_widget.md)
-- **OpenCode interactive questions:** the blocking `question` tool, the session-wedge bug, and the `/reply`-relay fix — see [OpenCode Interactive Questions](opencode_interactive_questions.md)
+- **OpenCode interactive questions:** the blocking `question` tool answered through ACP elicitation by the next message — see [OpenCode Interactive Questions](opencode_interactive_questions.md)
 - **Claude Code interactive tools:** `AskUserQuestion`/`ExitPlanMode`'s CLI-hardcoded ask-only permission and the `can_use_tool` fix — see [Claude Code Interactive Tools](claude_code_interactive_tools.md)

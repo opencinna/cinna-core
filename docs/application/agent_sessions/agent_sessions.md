@@ -29,7 +29,7 @@ A session is a persistent chat conversation between a user (or external system) 
 - **Integration Type** — How the session was initiated: `null` (manual), `"a2a"`, `"mcp"` (tracked via `mcp_connector_id`), `"acp"` (connector/token scope in session metadata), `"app_mcp"` / `"identity_mcp"`, `"schedule"`, `"webhook"`, `"external"`, or `"channel_<type>"` (e.g. `"channel_google_chat"`, `"channel_email"`) for every [Server Channel](../server_channels/server_channels.md)-originated session, including email — since Phase 4 of the channels & identity unification refactor, plain `"email"` is never stamped any more (it predates email becoming a channel transport)
 - **Source Task** — Input task that spawned this session, tracked via `source_task_id` backlink
 - **Todo Progress** — Real-time task completion progress captured from agent's TodoWrite tool calls
-- **External Session ID** — SDK-level session identifier stored in `session_metadata`, used to resume conversation context across messages
+- **External Session ID** — SDK-level session identifier stored in `session_metadata`, used to resume conversation context across messages. OpenCode 2 sessions also carry an `external_session_protocol` marker; an OpenCode session without it (created before the upgrade) is never resumed: the agent starts a fresh engine session and the chat shows a system notice that it no longer remembers earlier messages
 
 ## User Stories / Flows
 

@@ -15,6 +15,10 @@ Auto-generated from OpenAPI spec. Tag: `admin-environments`
 - `update_available`: boolean | null
 - `owner_id`: string | null
 - `search`: string | null
+- `image_version`: string | null
+- `opencode_version`: string | null
+- `claude_code_version`: string | null
+- `versions_current`: boolean | null
 - `skip`: integer, default: `0`
 - `limit`: integer, default: `100`
 

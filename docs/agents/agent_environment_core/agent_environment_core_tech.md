@@ -25,8 +25,10 @@
 | `base.py` | `SDKEvent`, `SDKEventType`, `SDKConfig`, `BaseSDKAdapter`, `AdapterRegistry` |
 | `claude_code_sdk_adapter.py` | `ClaudeCodeAdapter` - handles `claude-code/anthropic` and `claude-code/minimax` variants |
 | `claude_code_event_transformer.py` | `ClaudeCodeEventTransformer` - translates raw Claude SDK messages to `SDKEvent` objects |
-| `opencode_sdk_adapter.py` | `OpenCodeAdapter` - handles all `opencode/*` variants via HTTP client to `opencode serve` |
-| `opencode_event_transformer.py` | `OpenCodeEventTransformer` - stateful translator from raw OpenCode SSE events to `SDKEvent` objects; uses shared `SessionEventLogger` for JSONL logging |
+| `opencode_sdk_adapter.py` | `OpenCodeAdapter` - handles all `opencode/*` variants; drives `opencode acp` (OpenCode 2.2.5) over stdio |
+| `acp_client.py` | `AcpClient` - minimal JSON-RPC 2.0 client for the engine's ACP stdio (requests, notifications, inbound requests, process-group stop and reaping) |
+| `usage_metadata.py` | `build_turn_metadata` and the engine usage readers - the one per-turn usage shape of every DONE/ERROR/INTERRUPTED event |
+| `opencode_event_transformer.py` | `OpenCodeEventTransformer` - stateful translator from ACP `session/update` payloads to `SDKEvent` objects; uses shared `SessionEventLogger` for JSONL logging |
 | `tool_name_registry.py` | Unified lowercase tool name convention: `CLAUDE_CODE_TOOL_NAME_MAP`, `OPENCODE_MCP_TOOL_NAME_MAP`, `PRE_APPROVED_TOOLS`, `normalize_tool_name()`, `normalize_tool_input()` |
 | `sqlite_session_service.py` | SQLite-based session persistence for adapters |
 
@@ -163,11 +165,10 @@ No dedicated database tables - the environment core runs inside Docker container
 
 **OpenCode**: `backend/app/env-templates/app_core_base/core/server/adapters/opencode_sdk_adapter.py`
 
-- `OpenCodeAdapter.__init__()` - Starts `opencode serve` subprocess on port 4096, waits for health
-- `OpenCodeAdapter.send_message_stream()` - Creates/resumes session via HTTP, writes AGENTS.md from system prompt, streams SSE events, yields `SDKEvent` objects
-- `OpenCodeAdapter.interrupt_session()` - Deletes the running OpenCode session
-- `OpenCodeAdapter._start_opencode_server()` - Launches `opencode serve`, manages process lifecycle
-- `OpenCodeAdapter._ensure_server_running()` - Health check + restart if crashed
+- `OpenCodeAdapter.send_message_stream()` - Ensures the engine, writes AGENTS.md from the system prompt, opens the session (`session/new`, or `session/load` for an `acp`-marked id; a 1.x id is replaced and reported with `engine_session_reset`), runs `session/prompt` and yields `SDKEvent` objects
+- `OpenCodeAdapter.interrupt_session()` - Sends `session/cancel` and waits for the prompt to answer `cancelled`
+- `OpenCodeAdapter._spawn()` / `_ensure_process()` - Start `opencode acp` (serialised first spawn, version gate: engine < 2 raises `OpenCodeVersionUnsupported`), restart if it died
+- `OpenCodeAdapter.stop()` - SIGTERM to the process group, SIGKILL after 10 s, reap orphans
 - `OpenCodeAdapter._setup_mcp_servers()` - Configures custom tool MCP bridge servers in `opencode.json`
 
 Config files read at startup from `/app/core/.opencode/`:

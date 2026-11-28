@@ -249,7 +249,7 @@ Environment Sync:
 **Agent-Env: `opencode_sdk_adapter.py`** (container-side)
 - `_materialize_opencode_config(mode_config_dir)` — Calls `get_opencode_plugin_artifacts(mode)`, merges plugin MCP servers into `opencode.json` (namespaced `plugin_<mkt>_<plugin>_<server>` keys so they never clobber user-configured MCP servers), adds each plugin's `skills/` dir to `skills.paths` (object shape — OpenCode's schema is closed at both levels), copies plugin `commands/*.md` into the runtime command dir. The agent's own `skills/` is NOT listed here: it reaches both engines through the `/root/.claude/skills` projection.
 - `plugin_capability_warning` SYSTEM event — Emitted when any plugin has unsupported capabilities (agents/hooks). Non-blocking; tells the owner rather than silently dropping.
-- `stop()` — Terminates the per-mode `opencode serve`. Invoked by `routes.install_plugins` (via `sdk_manager.stop_opencode_servers()`) only when the manifest actually changed something, since the server reads its plugin-derived config once at start and a restart both costs ~30s and drops a stream in flight.
+- `stop()` — Terminates the per-mode `opencode acp` engine (process group). Invoked by `routes.install_plugins` (via `sdk_manager.stop_opencode_servers()`) only when the manifest actually changed something, since the engine reads its plugin-derived config once at start and a restart drops a stream in flight.
 
 **Agent-Env: `sdk_manager.py`** (container-side)
 - In `send_message_stream()`: calls `get_active_plugins_for_mode(mode)`, builds `[{"type": "local", "path": ...}]` array, passes to `ClaudeAgentOptions(plugins=...)`.

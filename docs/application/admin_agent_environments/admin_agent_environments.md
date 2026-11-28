@@ -1,7 +1,7 @@
 ---
 feature: admin_agent_environments
 domain: application
-one_liner: "Superuser console that lists every fleet environment's staleness, model health, and bundle update status, with targeted and bulk rebuild."
+one_liner: "Superuser console that lists every fleet environment's staleness, image and engine versions, model health, and bundle update status, with targeted and bulk rebuild."
 docs:
   tech: admin_agent_environments_tech.md
 ---
@@ -20,6 +20,12 @@ An environment is **stale** when its `current_image_tag` column differs from the
 Two additional cases are always treated as stale:
 - `current_image_tag` is `NULL` — the environment predates the migration (never been rebuilt since the admin fields were added) or was created before the tracking column existed.
 - The template directory for the environment's `env_name` no longer exists on the server — the row shows `expected_image_tag = null` and the rebuild action is disabled with a "template missing" indicator.
+
+### Image Version and Engine Versions
+
+Each template Dockerfile carries a readable image version (`LABEL env.version`, currently `2.0.0`) and pins the engines it ships: OpenCode 2.2.5, Claude Code CLI 2.1.318 and `claude-agent-sdk` 0.2.178. At build the image writes `/etc/cinna/image-manifest.json` from the live binaries, and the build fails if a binary differs from its pin. Whenever an environment starts, activates or is rebuilt, the backend reads what it actually runs from the env-core `/runtime/manifest` route and stores the image, OpenCode, Claude Code and SDK versions on the environment row. An environment is **versions current** only when its image, OpenCode and Claude Code versions are all known and equal the template's expected ones; otherwise it is **outdated**. A NULL version (an environment built before versioning, or one whose manifest read failed) shows as "unknown" and counts as outdated.
+
+Staleness stays the source of truth for "needs a rebuild" (the template hash). The versions are the readable view of the same fact: a template change must bump `env.version`, so a stale environment is normally also outdated. A start or activation that finds a newer template image also replaces the environment's core, so **image and core move together**; the stored versions are refreshed at that point. Until the next start, activate or rebuild, a stopped environment keeps the versions it last recorded, so the console can show an old environment as outdated even though its next start will bring it current by itself.
 
 ### Model Health Warning
 
@@ -44,6 +50,15 @@ The admin console surfaces this so that administrators can decide whether to reb
 
 A single bulk-rebuild request accepts at most `ADMIN_ENV_MAX_BULK_SIZE` environment IDs (default 200). The UI enforces this on submission; the backend enforces it again independently. Requests exceeding the cap are rejected with HTTP 400. For larger fleets, the admin runs the rebuild in multiple batches.
 
+### Rolling Out an Image or Engine Bump (runbook)
+
+After a deploy that changes a template (engine pin, Dockerfile), every environment is stale. Stopped and suspended environments upgrade by themselves on their next start or activation. For the rest:
+1. Open the Versions menu in the toolbar, choose "Outdated" and filter **In use = off** (idle environments), then "Select all stale" and "Rebuild Selected". The rebuilds are throttled by `ADMIN_BULK_REBUILD_CONCURRENCY` and capped per request (`ADMIN_ENV_MAX_BULK_SIZE`); repeat in batches for larger fleets.
+2. Watch the header "N outdated" counter and each template's "outdated" count in the Templates card drop to zero. "Show outdated" on a template row narrows the table to its outdated environments.
+3. Rebuild the in-use environments off-hours, the same way.
+
+OpenCode sessions that predate OpenCode 2 restart fresh after the upgrade; the chat tells the user so (see [Multi-SDK Support](../../agents/agent_environment_core/multi_sdk.md)). An environment still on a pre-2 image refuses OpenCode turns with a "rebuild it from Admin -> Agent Environments" error. Rollback is a revert of the template change followed by rebuilds.
+
 ## User Flows
 
 ### Flow 1 — Post-Deployment Audit
@@ -67,6 +82,12 @@ A single bulk-rebuild request accepts at most `ADMIN_ENV_MAX_BULK_SIZE` environm
 
 Not yet present in the current table UI — individual rebuilds are triggered via the `/admin/agent-environments/{env_id}/rebuild` endpoint, which the admin can reach programmatically. (A row kebab menu was planned in the implementation draft but is not part of the current UI implementation.)
 
+### Flow 3b — Versions and Templates
+
+1. The table shows Image, OpenCode and Claude Code columns, each against the expected value with a current/outdated state; "unknown" for NULL.
+2. The **Versions** menu in the toolbar filters by state (All / Current / Outdated) and by image, OpenCode and Claude Code version. Options come from the whole fleet, so a version never disappears under its own filter.
+3. The **Templates** card lists each template's expected image and engine versions and how many environments are outdated, most outdated first (first 5, "Show all" opens a sheet). "Show outdated" narrows the table to that template's outdated environments.
+
 ### Flow 4 — Diagnosing an Environment
 
 1. Admin uses the search box to find environments by agent name, instance name, or owner email.
@@ -84,6 +105,9 @@ Not yet present in the current table UI — individual rebuilds are triggered vi
 - A `SecurityEvent` row (`event_type = "admin.environment.rebuild"`) is written for every rebuild an admin triggers, recording `env_id`, `agent_id`, `initiator_user_id`, and whether it was a bulk operation.
 - The table's **Bundle** column and `update_available` filter apply the same rule as everywhere else in the bundle feature: `update_available` is computed, never stored, and is `False` for publisher installs and non-bundle agents regardless of revision state. There is no bulk "apply update" action on this page — an admin can only rebuild the Docker image here; the agent owner (or the automatic-update sweep) applies bundle content updates from the agent's own Config tab.
 
+- `versions_current` is computed per row, never stored. `outdated_count` in the list response counts outdated rows of the filtered, unpaginated set (the client cannot count it past the 500-row page); each template's `outdated_envs` counts over all its environments.
+- The version filters are exact matches; the literal `unknown` matches NULL.
+
 ## Integration Points
 
 | System | Integration |
@@ -93,6 +117,7 @@ Not yet present in the current table UI — individual rebuilds are triggered vi
 | [Realtime Events](../realtime_events/event_bus_system.md) | The admin page subscribes to `ENVIRONMENT_STATUS_CHANGED` to update table rows in real time as rebuilds progress. |
 | [Model Freshness](../../agents/agent_environments/model_freshness.md) | The `model_health_warning` column is computed by `evaluate_environment` per row during `list_environments`. Distinct from `is_stale`: different cause, different remediation. |
 | [Agent Bundles & Installs](../../agents/agent_bundles/agent_bundles.md) | The **Bundle** column and `update_available` filter surface each row's bundle provenance and revision drift, computed from a batched `AgentBundle`/`AgentBundleRevision` join in `list_environments`. A third staleness axis alongside image-tag staleness and model health — see "Bundle Update Availability" above. |
+| [Multi-SDK Support](../../agents/agent_environment_core/multi_sdk.md) | The engine versions and the image manifest the console shows are the pins documented there (OpenCode 2.2.5 over ACP, Claude Code CLI 2.1.318). Per-turn usage metadata records the same engine and image versions. |
 | Security Events | Each admin-triggered rebuild emits a `SecurityEvent` row for audit purposes. |
 | Sidebar | The "Agent Environments" entry in `AdminMenu.tsx` (between Users and Knowledge Sources) is only rendered for superusers. |
 
@@ -103,4 +128,5 @@ Not yet present in the current table UI — individual rebuilds are triggered vi
 - **Env already rebuilding**: Returned in `skipped` with `status_not_allowed`. No double-rebuild.
 - **Bulk > 200 items**: HTTP 400 with a descriptive error message. Selection is preserved so the admin can split it.
 - **NULL `current_image_tag`** (pre-migration environments): Always treated as stale. Next rebuild or start populates the column.
+- **Manifest read fails or image predates versioning**: the stored versions stay as they were (NULL for a never-recorded environment); the row shows "unknown" and counts as outdated.
 - **Docker daemon unreachable**: All rebuilds in the batch fail; each environment transitions to `error` status with a message in `status_message`. The bulk endpoint still returns `queued_environment_ids` as queued.

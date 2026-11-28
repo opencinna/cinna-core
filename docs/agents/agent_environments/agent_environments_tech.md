@@ -20,7 +20,7 @@
 - `server/adapters/claude_code_sdk_adapter.py` - `ClaudeCodeAdapter` for `claude-code/*` variants
 - `server/adapters/claude_code_event_transformer.py` - `ClaudeCodeEventTransformer` — Claude SDK message → SDKEvent
 - `server/adapters/opencode_sdk_adapter.py` - `OpenCodeAdapter` for `opencode/*` variants
-- `server/adapters/opencode_event_transformer.py` - `OpenCodeEventTransformer` — OpenCode SSE → SDKEvent
+- `server/adapters/opencode_event_transformer.py` - `OpenCodeEventTransformer` — OpenCode ACP update → SDKEvent
 - `scripts/get_session_context.py` - Stdlib-only helper for agent scripts to query session context
 - `prompts/BUILDING_AGENT.md` - Building mode system prompt
 - `prompts/AGENT_DESIGN_PATTERNS.md` - Agent design patterns, generated from `docs/local_agent_kit/guides/13-design-patterns.md` by `make sync-platform-knowledge` (read on demand)

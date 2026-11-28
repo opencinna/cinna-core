@@ -150,8 +150,9 @@ serves both engines).
 - **Claude Code** spawns a fresh CLI subprocess per message, so it rescans on
   its own. The `Skill` tool is pre-allowed.
 - **OpenCode** memoizes its skill list per workspace instance, so env-core calls
-  `POST /instance/dispose` when — and only when — the projection actually moved.
-  Generated `opencode.json` carries `permission.skill = "allow"`.
+  restarts its `opencode acp` engine when — and only when — the projection
+  actually moved. The generated config carries a `skill` allow rule in its
+  `permissions` list.
 - **Platform** skills (`cinna-tasks`) are projected into the same root beside
   the workspace's, with the same marker, on every refresh; the platform tree
   also feeds the state hash, so an image upgrade that changes the skill
@@ -862,7 +863,7 @@ regex.
 | Projection write fails (disk full, permissions) | Logged; the message proceeds. The failing skill is reported as `projection_error` — a valid skill the model cannot see would otherwise render as healthy. Only that skill is retried on later messages; the tree hash latches so a durable failure does not re-copy everything every turn |
 | Projected directory that is not ours | Left alone. Only directories carrying the `.cinna_projected` marker are ever pruned |
 | A skill folder is a symlink, or contains one | Refused / not followed, at both the parse and the copy step |
-| OpenCode build without `POST /instance/dispose` | 404, logged once per server. Skills become visible at the next server start; `/rebuild-env` is the user-facing fix |
+| Engine restart skipped (a turn of the mode is still streaming) | The restart waits until no turn of the mode streams; skills become visible then or at the next engine start |
 | Pre-feature container (old `/app/core`) | No `/config/skills` route → **404** → cache error **`adapter_unsupported`**; the card says "Rebuild the environment to enable skills." Neither refreshing nor restarting will ever fix it. Classified **before** the sleeping-status branch, so a pre-feature container that is also suspended still reports `adapter_unsupported` rather than `env_not_running` |
 | Running container that does not answer (timeout, transport failure, non-404 status) | Cache error **`adapter_error`**; the card says "The environment isn't answering. Restart it, then refresh the skills." A rebuild is minutes of downtime that cannot help — the route is already there |
 | An installed `kind="skill"` row that contributes no skill | Never `ok`. Index read and the skill absent → **error** / `not_materialized`; index unreadable → **warning** / `unverified`; index never read → silent. `kind="plugin"` rows are exempt, since a plugin may legitimately ship no skills |

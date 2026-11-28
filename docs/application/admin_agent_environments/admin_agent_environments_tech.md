@@ -10,12 +10,19 @@
 - `backend/app/models/environments/environment.py` — admin response schemas and the two new `AgentEnvironment` columns
 - `backend/app/core/config.py` — `ADMIN_BULK_REBUILD_CONCURRENCY`, `ADMIN_ENV_MAX_BULK_SIZE`, `ENV_TEMPLATES_DIR`
 - `backend/app/alembic/versions/d40c20201e5b_add_admin_env_fields.py` — migration adding `last_build_at` and `current_image_tag`
+- `backend/app/alembic/versions/9c30e2c74b26_add_env_runtime_versions.py` — migration adding the six runtime-version columns
+- `backend/app/services/environments/template_image_service.py` — `expected_versions()` (parses the Dockerfile LABEL/ARGs) and `compute_template_hash()`
+- `backend/app/env-templates/image_versions.lock.json` — per-template list of `{version, hash}` entries; checked by `backend/tests/unit/test_template_image_versions.py`
+- `backend/app/env-templates/app_core_base/core/server/runtime_manifest.py` — env-core `GET /runtime/manifest` logic
 
 ### Frontend
 
 - `frontend/src/routes/_layout/admin/agent-envs.tsx` — page route and query/mutation wiring
 - `frontend/src/components/Admin/Environments/AdminEnvTable.tsx` — TanStack Table with row selection and bulk action bar
 - `frontend/src/components/Admin/Environments/AdminEnvFiltersBar.tsx` — filter controls (template, status, stale/in-use toggles, search)
+- `frontend/src/components/Admin/Environments/AdminEnvVersionsMenu.tsx` — the Versions filter menu (state + image / OpenCode / Claude Code)
+- `frontend/src/components/Admin/Environments/AdminTemplatesCard.tsx`, `AdminTemplateRow.tsx`, `AllTemplatesSheet.tsx` — the Templates card (5 rows, "Show all" sheet)
+- `frontend/src/components/Admin/Environments/AdminEnvCells.tsx` — cell components incl. `VersionCell`
 - `frontend/src/components/Admin/Environments/AdminEnvStaleBanner.tsx` — orange alert with "Select all stale" shortcut
 - `frontend/src/components/Admin/Environments/AdminEnvBulkRebuildDialog.tsx` — confirm dialog grouped by template
 - `frontend/src/components/Sidebar/AdminMenu.tsx` — sidebar dropdown that includes the Agent Environments link
@@ -30,6 +37,19 @@ Two nullable columns added by migration `d40c20201e5b`:
 |--------|------|---------|---------|
 | `last_build_at` | `TIMESTAMP WITH TIME ZONE` | NULL | Written by `EnvironmentLifecycleManager.rebuild_environment()` on successful completion. Used by the admin console to display when an environment was last rebuilt. |
 | `current_image_tag` | `VARCHAR(255)`, indexed | NULL | Written by `EnvironmentLifecycleManager._update_environment_config()` whenever a start or rebuild runs. Stores the full Docker image tag (e.g., `cinna-agent-python-env-advanced:a1b2c3d4e5f6`). Compared against the live expected tag to derive `is_stale`. NULL is treated as stale. |
+
+Six more nullable, system-managed columns added by migration `9c30e2c74b26`, written by `EnvironmentLifecycleManager._record_runtime_manifest()` after a successful bring-up in `start_environment`, `activate_suspended_environment` and `rebuild_environment`:
+
+| Column | Type | Meaning |
+|--------|------|---------|
+| `image_version` | `String(32)`, indexed | `manifest.image_version` (NULL for an image built before versioning) |
+| `opencode_version` | `String(32)`, indexed | live OpenCode version, else the manifest's |
+| `claude_code_version` | `String(32)`, indexed | live Claude Code CLI version, else the manifest's |
+| `claude_agent_sdk_version` | `String(32)` | live SDK version, else the manifest's |
+| `runtime_manifest` | `JSONB` | the whole `/runtime/manifest` response |
+| `runtime_manifest_at` | `DateTime(tz)` | when it was read |
+
+A failed read (unreachable env-core, an old core without the route) logs and leaves the stored values untouched; it never fails the bring-up. There is no backfill: NULL means "unknown, built before versioning".
 
 The index on `current_image_tag` supports future filtering queries. No `AgentEnvironmentCreate` or `AgentEnvironmentUpdate` schema changes — these columns are system-managed.
 
@@ -51,6 +71,9 @@ All schemas live in `backend/app/models/environments/environment.py` alongside t
 | `template_hash_current` | `str \| None` | 12-char hash extracted from `current_image_tag` (the part after the colon) |
 | `template_hash_expected` | `str \| None` | Computed via `TemplateImageService.compute_template_hash(env_name)` |
 | `is_stale` | `bool` | `current_image_tag != expected_image_tag`, or `True` when either is `None` |
+| `image_version`, `opencode_version`, `claude_code_version`, `claude_agent_sdk_version`, `runtime_manifest_at` | `str \| None` / `datetime \| None` | Recorded values from the `AgentEnvironment` columns |
+| `expected_image_version`, `expected_opencode_version`, `expected_claude_code_version` | `str \| None` | From `TemplateImageService.expected_versions(env_name)` |
+| `versions_current` | `bool` | `True` only when the image, OpenCode and Claude Code versions are all non-null and equal their expected values |
 | `in_use` | `bool` | Derived (see service logic below) |
 | `active_sessions_count` | `int` | Count of sessions with `last_message_at >= now() - 10min` |
 | `last_build_at` | `datetime \| None` | From `AgentEnvironment.last_build_at` |
@@ -71,6 +94,8 @@ All schemas live in `backend/app/models/environments/environment.py` alongside t
 | `count` | `int` | Total count after post-query filters (pre-pagination) |
 | `stale_count` | `int` | Stale environments in the filtered set |
 | `in_use_count` | `int` | In-use environments in the filtered set |
+| `outdated_count` | `int` | Rows with `versions_current=False` in the filtered, unpaginated set |
+| `version_facets` | `AdminVersionFacetsPublic` | `image_versions`, `opencode_versions`, `claude_code_versions`: distinct values over the whole fleet before filtering, `"unknown"` for NULL, newest first by semver, `"unknown"` last |
 | `templates` | `list[AdminTemplateInfoPublic]` | Per-template summary (always unfiltered) |
 
 **`AdminTemplateInfoPublic`**:
@@ -82,6 +107,8 @@ All schemas live in `backend/app/models/environments/environment.py` alongside t
 | `expected_hash` | `str \| None` | 12-char content hash |
 | `total_envs` | `int` | Total environments using this template |
 | `stale_envs` | `int` | Stale environments using this template |
+| `image_version`, `opencode_version`, `claude_code_version`, `claude_agent_sdk_version` | `str \| None` | Expected versions parsed from the template Dockerfile |
+| `outdated_envs` | `int` | Environments of this template with `versions_current=False` |
 
 **`AdminBulkRebuildRequest`**:
 
@@ -122,6 +149,8 @@ List all environments with admin enrichment.
 | `is_stale` | `bool \| None` | Filter by computed staleness (post-enrichment) |
 | `in_use` | `bool \| None` | Filter by computed in-use flag (post-enrichment) |
 | `update_available` | `bool \| None` | Filter by computed bundle `update_available` flag (post-enrichment) |
+| `image_version`, `opencode_version`, `claude_code_version` | `str \| None` | Exact match on the recorded version; the literal `unknown` matches NULL (post-enrichment) |
+| `versions_current` | `bool \| None` | Filter by the computed flag (post-enrichment) |
 | `owner_id` | `uuid.UUID \| None` | Filter by agent owner user ID |
 | `search` | `str \| None` | ILIKE match against agent name, instance name, owner email/username |
 | `skip` | `int` | Pagination offset (default 0) |
@@ -164,13 +193,13 @@ Thin wrapper around the existing rebuild path. Uses `EnvironmentService.get_envi
 5. Collects every `AgentBundleRevision` id referenced across the page — both `agent.installed_revision_id` and `bundle.latest_revision_id` — into one `set`, then resolves them all in a **single batched `IN` query** cached in `revisions_by_id: dict[uuid.UUID, AgentBundleRevision]`. Deliberately not `session.get()` per row: this list is fleet-wide and per-row lookups are exactly the N+1 that already bit the model-health rollup.
 6. For each row: derives `is_stale` (tag comparison or NULL check), derives `in_use` via `_derive_in_use`, computes `model_health_warning` via `evaluate_environment`, computes `update_available` from the batched revision dict (`bundle is not None and latest_revision_id is not None and installed_revision_id != latest_revision_id and not agent.is_publisher_install`), builds `AdminAgentEnvironmentPublic` with the bundle fields (`bundle_id`, `is_publisher_install`, `update_mode`, `installed_revision_number`/`version`, `latest_revision_number`/`version`, `update_available`).
 7. Applies `is_stale`, `in_use`, and `update_available` post-query filters.
-8. Computes aggregate counts (`stale_count`, `in_use_count`) from the full filtered set before paginating.
+8. Computes aggregate counts (`stale_count`, `in_use_count`, `outdated_count`) from the full filtered set before paginating; attaches `version_facets` from `version_facets(session)` (three DISTINCT queries on the indexed columns). The version filters and `versions_current` apply post-enrichment with the other computed filters.
 9. Paginates with `skip`/`limit`.
 10. Calls `list_templates` and attaches the result as `templates`.
 
 ### `list_templates`
 
-Iterates directories under `settings.ENV_TEMPLATES_DIR`. Skips `app_core_base` and any directory without a `Dockerfile`. For each valid template directory: computes expected tag/hash, counts total and stale environments from the DB.
+Iterates directories under `settings.ENV_TEMPLATES_DIR`. Skips `app_core_base` and any directory without a `Dockerfile`. For each valid template directory: computes expected tag/hash and expected versions, counts total, stale and outdated environments from the DB.
 
 ### `bulk_rebuild`
 
@@ -289,6 +318,8 @@ On mount, the route subscribes to `EventTypes.ENVIRONMENT_STATUS_CHANGED` via `e
 - Selection spans pages: the header checkbox selects the current page, but the selected row model covers every loaded row.
 - Bulk action bar (shown when `selectedRows.length > 0`): "N envs selected", "Rebuild Selected" button, "Clear" button.
 - Delegates confirm dialog to `AdminEnvBulkRebuildDialog`.
+
+**`AdminEnvVersionsMenu`**: one dropdown for the version facets (state All/Current/Outdated plus radio groups for image, OpenCode, Claude Code), fed by `version_facets`. **`AdminTemplatesCard`**: Card titled "Templates" over `PreviewList` (5 rows, sorted most outdated first, "Show all" opens `AllTemplatesSheet`); each `AdminTemplateRow` shows expected versions, an "N outdated" badge and a "Show outdated" action that sets the template and outdated filters. The page header adds an "N outdated" counter from `outdated_count`. The table gains Image, OpenCode and Claude Code columns (`VersionCell`).
 
 **`AdminEnvFiltersBar`**: Template `<Select>` (populated from `data.templates`), Status `<Select>`, "Only stale" toggle `<Button>`, "Only in use" toggle `<Button>`, "Bundle update available" toggle `<Button>` (amber when active, matching the Bundle column's badge color and deliberately distinct from the stale toggle's orange — wired to the `update_available` query param via the same `true ↔ null` two-state toggle pattern as the stale/in-use buttons), debounced text search (350ms). Filter state is owned by the route component (`_layout/admin/agent-envs.tsx`).
 

@@ -73,7 +73,7 @@ before this fix.
   OpenCode's `/reply` relay): `claude_code_sdk_adapter.py`'s `generate()` spawns a fresh
   `ClaudeSDKClient` per chat message and calls `client.disconnect()` in its `finally` block
   once that message's turn reaches a `ResultMessage`. There is no long-running per-session
-  server process to suspend against (unlike OpenCode's `opencode serve`), so waiting inside
+  server process to suspend against (unlike OpenCode's `opencode acp` engine), so waiting inside
   `can_use_tool` for an arbitrary-length human response would mean holding an HTTP
   streaming connection, a worker, and a subprocess open indefinitely — fragile against
   timeouts/browser disconnects/worker restarts and not needed, since the "next message is the
