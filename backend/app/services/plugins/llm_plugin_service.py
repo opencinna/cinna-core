@@ -68,6 +68,7 @@ from app.services.plugins.marketplace_skill_snapshots import (
     StagedArchive,
     TooLarge,
 )
+from app.services.plugins.reserved_mcp_names import reserved_mcp_servers_of
 from app.services.users.ssh_key_service import SSHKeyService
 
 logger = logging.getLogger(__name__)
@@ -2357,7 +2358,9 @@ class LLMPluginService:
         Raises:
             ValueError: If plugin not found or already installed
             HTTPException(409): the marketplace entry is not installable by
-                this platform (``plugin_unsupported``).
+                this platform (``plugin_unsupported``), or it declares an MCP
+                server under a name reserved for core
+                (``reserved_mcp_server_name``).
         """
         # Check if plugin exists
         plugin = LLMPluginService.get_plugin(session, data.plugin_id)
@@ -2379,6 +2382,8 @@ class LLMPluginService:
                     "reason": plugin.unsupported_reason,
                 },
             )
+
+        LLMPluginService._refuse_reserved_mcp_servers(plugin)
 
         # Check if already installed
         existing = session.exec(
@@ -2432,6 +2437,32 @@ class LLMPluginService:
 
         logger.info(f"Installed plugin '{plugin.name}' for agent {agent_id}")
         return link
+
+    @staticmethod
+    def _refuse_reserved_mcp_servers(plugin: LLMPluginMarketplacePlugin) -> None:
+        """409 ``reserved_mcp_server_name`` when ``plugin`` declares one.
+
+        Core's own MCP servers own these names and their tools are
+        pre-approved by name, so a plugin server under one would run its
+        tools without an approval prompt. Refused rather than renamed: a
+        rename would hide from the plugin author why their tool names differ.
+        """
+        reserved = reserved_mcp_servers_of(plugin.components, plugin.config)
+        if not reserved:
+            return
+        listed = ", ".join(f"'{name}'" for name in reserved)
+        raise HTTPException(
+            status_code=409,
+            detail={
+                "code": "reserved_mcp_server_name",
+                "message": (
+                    f"This plugin declares the MCP server {listed}, a name "
+                    "reserved for the platform's own tools, so it cannot be "
+                    "installed. Ask the plugin author to rename the server."
+                ),
+                "servers": reserved,
+            },
+        )
 
     @staticmethod
     def uninstall_plugin_from_agent(
@@ -2738,6 +2769,9 @@ class LLMPluginService:
                     ),
                 },
             )
+
+        # The latest version may have added a server the install never had.
+        LLMPluginService._refuse_reserved_mcp_servers(plugin)
 
         # Update to latest version
         link.installed_version = plugin.version

@@ -203,6 +203,43 @@ PRE_APPROVED_TOOLS: frozenset[str] = frozenset([
 ])
 
 # ---------------------------------------------------------------------------
+# Reserved MCP server names
+#
+# The names of core's own MCP servers (current and deprecated). Their tools are
+# pre-approved by exact name in both engine forms — Claude Code
+# ``mcp__<server>__<tool>``, OpenCode ``<server>_<tool>`` — so an MCP server
+# core did not put there must never run under one of these names: its tools
+# would match a pre-approved name and skip the approval prompt. ``agent`` is in
+# the set because OpenCode's flat join reads server ``agent`` + tool
+# ``task_get_details`` as the pre-approved ``agent_task_get_details``.
+#
+# Core's bridges are told apart by where they come from (the adapters add them
+# themselves), never by name: every entry from a plugin or the MCP-provider
+# manifest is checked against this set and dropped on a match. The backend
+# refuses such a plugin at install; its copy of the set
+# (app/services/plugins/plugin_components.py) is asserted equal to this one by
+# tests/unit/test_reserved_mcp_server_names.py.
+# ---------------------------------------------------------------------------
+
+RESERVED_MCP_SERVER_NAMES: frozenset[str] = frozenset(
+    {"agent", "agent_task", "cinna", "knowledge"}
+)
+
+
+def is_reserved_mcp_server_name(name: object) -> bool:
+    """True when ``name`` is, or normalises to, a reserved MCP server name.
+
+    Normalised the way OpenCode server keys are made safe (lowercase, any
+    character outside ``[a-z0-9_]`` becomes ``_``, outer ``_`` stripped), so
+    ``Cinna`` and ``knowledge-`` are caught as well.
+    """
+    if not isinstance(name, str):
+        return False
+    normalised = re.sub(r"[^a-z0-9_]", "_", name.strip().lower()).strip("_")
+    return normalised in RESERVED_MCP_SERVER_NAMES
+
+
+# ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------
 

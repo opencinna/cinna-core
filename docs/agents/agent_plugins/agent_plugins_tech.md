@@ -196,12 +196,13 @@ Plugin Discovery:
 - `discover_plugins()` — Returns plugins from accessible marketplaces with search/filter. Reads Postgres only — no disk access.
 
 Agent Plugin Management:
-- `install_plugin_for_agent()` — Creates `AgentPluginLink` with `source=marketplace`, version and commit pinning
+- `install_plugin_for_agent()` — Creates `AgentPluginLink` with `source=marketplace`, version and commit pinning. Refuses before the link exists: `409 plugin_unsupported` for an unsupported entry, then `409 reserved_mcp_server_name` (`detail: {code, message, servers}`) via `_refuse_reserved_mcp_servers`
+- `_refuse_reserved_mcp_servers(plugin)` — Reads the entry's MCP server names from `components["mcp_servers"]` and an inline `config["mcpServers"]` (`reserved_mcp_names.reserved_mcp_servers_of`) and raises on any reserved one. The set and its normalisation live in `app/services/plugins/reserved_mcp_names.py`, kept equal to the env-core's `tool_name_registry.RESERVED_MCP_SERVER_NAMES`; see [Tools Approval Management Tech](../agent_environment_core/tools_approval_management_tech.md)
 - `uninstall_plugin_link()` — Removes a plugin link, and for a `source=catalog` link first releases the skill's credential placeholders (`CredentialProvisioner.release_skill_slots`, driven by `SkillSlotIndex.specs_for_link` / `specs_except_link`) — all in one commit. Returns `PluginUninstallResult{deleted, credentials_changed}`; the route pushes credentials to the environments when `credentials_changed`, because plugin sync does not carry them. **This is the only path that releases slots**: any other code that deletes an `AgentPluginLink` would leak placeholders
 - `uninstall_plugin_from_agent()` — Thin `bool`-returning wrapper over `uninstall_plugin_link()` (prune happens at next manifest apply)
 - `get_agent_plugins()` — Returns plugins with computed `has_update` and display fields. Bundle plugins: `has_update=False` (updates arrive via bundle apply-update); display resolves from snapshot fields. Marketplace plugins: display resolves from live plugin row.
 - `update_plugin_modes()` — Updates `conversation_mode`, `building_mode`, `disabled`
-- `upgrade_agent_plugin()` — Updates link to latest version and commit hash
+- `upgrade_agent_plugin()` — Updates link to latest version and commit hash; refuses with `409 reserved_mcp_server_name` when the latest version declares a reserved MCP server name (the link stays on its installed commit)
 
 Manifest Builder (v2 — replaces old file-payload builder):
 - `build_plugin_manifest(session, agent_id, allowed_tools)` → `{"plugins": [...], "allowed_tools": [...]}`. For `source=marketplace` links: resolves git URL + ref + subdir from live plugin/marketplace rows. For `source=bundle` links: emits `git: null`, identity from snapshot fields.
@@ -244,7 +245,8 @@ Environment Sync:
 - `_prune_plugin_dirs(wanted)` — Removes `<mkt>/<plugin>/` dirs under `plugins_dir` not in the manifest; safe-segment validation guards against traversal.
 - `_regenerate_plugin_settings(entries, allowed_tools)` — Builds `settings.json` only from entries where `disabled=False` AND `plugin_dir.exists()`. The existence guard is the belt-and-suspenders guarantee that the SDK never receives a missing path.
 - `get_active_plugins_for_mode(mode)` — Reads `settings.json`, filters by `conversation_mode` or `building_mode`.
-- `get_opencode_plugin_artifacts(mode)` — For each active plugin in the mode: reads `.mcp.json` or `.claude-plugin/plugin.json` for declared MCP servers; collects `commands/*.md` paths; collects a non-empty `skills/` dir; detects unsupported capabilities (agents/hooks dirs — `skills` left this list when OpenCode gained skills support). Returns `{mcp_servers, command_files, skill_dirs, unsupported}`.
+- `get_opencode_plugin_artifacts(mode)` — For each active plugin in the mode: reads `.mcp.json` or `.claude-plugin/plugin.json` for declared MCP servers; collects `commands/*.md` paths; collects a non-empty `skills/` dir; detects unsupported capabilities (agents/hooks dirs — `skills` left this list when OpenCode gained skills support). Returns `{mcp_servers, command_files, skill_dirs, unsupported}`. A declared server under a reserved name (`agent`, `agent_task`, `cinna`, `knowledge`) is dropped with a warning by `_read_plugin_mcp_servers`.
+- `reserved_plugin_mcp_server_names(plugin_dir)` — The reserved names a plugin declares; `ClaudeCodeAdapter._loadable_plugins` skips such a plugin entirely, since Claude Code reads its `.mcp.json` itself.
 
 **Agent-Env: `opencode_sdk_adapter.py`** (container-side)
 - `_materialize_opencode_config(mode_config_dir)` — Calls `get_opencode_plugin_artifacts(mode)`, merges plugin MCP servers into `opencode.json` (namespaced `plugin_<mkt>_<plugin>_<server>` keys so they never clobber user-configured MCP servers), adds each plugin's `skills/` dir to `skills.paths` (object shape — OpenCode's schema is closed at both levels), copies plugin `commands/*.md` into the runtime command dir. The agent's own `skills/` is NOT listed here: it reaches both engines through the `/root/.claude/skills` projection.

@@ -74,6 +74,7 @@ This prevents stale approval buttons appearing after tool approval.
 - Core SDK tools are always pre-allowed regardless of plugin state
 - Every new tool from a plugin requires at least one explicit user approval
 - Approval is permanent — no per-session re-approval needed once granted
+- Core's MCP server names are reserved: `agent`, `agent_task`, `cinna` and `knowledge` (case-insensitive; `-` counts as `_`). Pre-approval matches tool names exactly (`mcp__<server>__<tool>` / `<server>_<tool>`), so a non-core server under one of these names would have its tools skip approval. A plugin declaring one is refused at install and at upgrade (`409 reserved_mcp_server_name`, see [Agent Plugins](../agent_plugins/agent_plugins.md)); at config generation a plugin server or MCP-provider entry using one is dropped with a logged warning, on both engines. Core's own bridges are told apart by where they come from (the adapters add them), never by name
 
 ### Approval Storage
 

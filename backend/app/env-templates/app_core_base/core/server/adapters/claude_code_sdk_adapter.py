@@ -386,11 +386,8 @@ class ClaudeCodeAdapter(BaseSDKAdapter):
                 # Load plugins for current mode
                 try:
                     active_plugins = self.agent_env_service.get_active_plugins_for_mode(mode)
-                    if active_plugins:
-                        plugins = [
-                            {"type": "local", "path": plugin["path"]}
-                            for plugin in active_plugins
-                        ]
+                    plugins = self._loadable_plugins(active_plugins)
+                    if plugins:
                         options.plugins = plugins
                         logger.info(f"Loaded {len(plugins)} plugins for {mode} mode")
                 except Exception as e:
@@ -673,6 +670,33 @@ class ClaudeCodeAdapter(BaseSDKAdapter):
     async def interrupt_session(self, session_id: str) -> bool:
         """Interrupt an active session."""
         return await active_session_manager.request_interrupt(session_id)
+
+    def _loadable_plugins(self, active_plugins: list[dict]) -> list[dict]:
+        """The ``options.plugins`` entries for ``active_plugins``.
+
+        A plugin that declares an MCP server under a name reserved for core's
+        own servers (``tool_name_registry.RESERVED_MCP_SERVER_NAMES``) is not
+        loaded: Claude Code reads the plugin's ``.mcp.json`` itself, so the
+        one server cannot be dropped the way OpenCode's config builder drops
+        it. The backend refuses such a plugin at install; this is the
+        defense in depth for one that reached the environment another way.
+        """
+        plugins: list[dict] = []
+        for plugin in active_plugins or []:
+            path = plugin.get("path")
+            if not path:
+                continue
+            reserved = self.agent_env_service.reserved_plugin_mcp_server_names(Path(path))
+            if reserved:
+                logger.warning(
+                    "Plugin %s not loaded: it declares MCP server(s) %s, "
+                    "reserved for core's own servers",
+                    plugin.get("plugin_name") or Path(path).name,
+                    ", ".join(reserved),
+                )
+                continue
+            plugins.append({"type": "local", "path": path})
+        return plugins
 
     def _extract_session_id(self, message_obj) -> Optional[str]:
         """Extract session_id from SDK message object."""

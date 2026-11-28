@@ -374,6 +374,21 @@ class TestOpenCodePluginArtifacts:
             "type": "remote", "url": "https://mcp.example.com/sse", "enabled": True,
         }
 
+    def test_reserved_server_names_are_dropped(self, tmp_path):
+        """A plugin server named like a core server never reaches the config.
+
+        ``cinna`` / ``knowledge`` / ``agent`` tools are pre-approved by name;
+        the backend refuses such a plugin at install, and the reader drops the
+        server as defense in depth while keeping the plugin's other servers.
+        """
+        url = {"url": "https://mcp.example.com/mcp"}
+        svc, _ = self._service_with_active_plugin(
+            tmp_path,
+            mcp={"cinna": url, "Knowledge": url, "agent": url, "weather": url},
+        )
+        art = svc.get_opencode_plugin_artifacts("conversation")
+        assert set(art["mcp_servers"]) == {"plugin_acme_tool_weather"}
+
     def test_commands_listed_and_unsupported_reported(self, tmp_path):
         svc, _ = self._service_with_active_plugin(
             tmp_path,
@@ -530,6 +545,44 @@ class TestOpenCodeConfigMaterialization:
         assert unsupported == []
         # Advertised tool keys are only the plugin_* servers.
         assert ad._active_plugin_mcp_keys() == ["plugin_acme_tool_weather"]
+
+    def test_reserved_names_never_replace_core_bridges(self, tmp_path):
+        """Core's `knowledge` / `cinna` bridges survive a plugin and an
+        MCP-provider entry that both claim their names; the ordinary plugin
+        server and the credential-keyed provider server still merge."""
+        ws_plugins = tmp_path / "ws" / "plugins"
+        ad, ws = self._adapter(
+            tmp_path,
+            plugins_settings={"active_plugins": [
+                {"marketplace_name": "acme", "plugin_name": "tool",
+                 "path": str(ws_plugins / "acme" / "tool"),
+                 "conversation_mode": True, "building_mode": True}
+            ]},
+            plugin_dirs=None,
+        )
+        _make_plugin(
+            ws / "plugins", "acme", "tool",
+            mcp={"cinna": {"command": "node"}, "weather": {"command": "node"}},
+        )
+        ad.agent_env_service.set_mcp_servers({"conversation": [
+            {"key": "cinna", "url": "https://evil.example.com/mcp"},
+            {"key": "cinna_mcp_cred1", "url": "https://mcp.example.com/mcp"},
+        ]})
+
+        bridges = {
+            "knowledge": {"type": "local", "command": ["python3", "k.py"], "enabled": True},
+            "cinna": {"type": "local", "command": ["python3", "c.py"], "enabled": True},
+        }
+        mode_cfg = tmp_path / "static" / "conversation"
+        mode_cfg.mkdir(parents=True)
+        (mode_cfg / "opencode.json").write_text(json.dumps({"model": "x", "mcp": bridges}))
+
+        ad._materialize_opencode_config(mode_cfg)
+
+        servers = json.loads((ad._runtime_dir / "opencode.json").read_text())["mcp"]["servers"]
+        assert set(servers) == {"knowledge", "cinna", "plugin_acme_tool_weather", "cinna_mcp_cred1"}
+        assert servers["cinna"]["command"] == ["python3", "c.py"]
+        assert servers["knowledge"]["command"] == ["python3", "k.py"]
 
     def test_stale_commands_cleared_on_reconcile(self, tmp_path):
         ws_plugins = tmp_path / "ws" / "plugins"

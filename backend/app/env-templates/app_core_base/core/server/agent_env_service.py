@@ -18,6 +18,18 @@ from datetime import datetime
 
 from .models import FileNode, FolderSummary, WorkspaceTreeResponse
 
+
+def _is_reserved_mcp_server_name(name: object) -> bool:
+    """``tool_name_registry.is_reserved_mcp_server_name``, imported lazily.
+
+    Lazy because the adapters package imports this module; a top-level
+    import of ``.adapters`` from here would be circular.
+    """
+    from .adapters.tool_name_registry import is_reserved_mcp_server_name
+
+    return is_reserved_mcp_server_name(name)
+
+
 logger = logging.getLogger(__name__)
 
 # Orphan-cleanup guard: only files whose stem is a UUID are considered
@@ -2933,19 +2945,11 @@ class AgentEnvService:
             "errors": errors,
         }
 
-    def _read_plugin_mcp_servers(self, plugin_dir: Path) -> dict:
-        """Parse a plugin's declared MCP servers into OpenCode mcp-config entries.
+    def _declared_plugin_mcp_servers(self, plugin_dir: Path) -> dict:
+        """The plugin's raw ``{name: config}`` MCP server map, untranslated.
 
-        Sources (first match wins per server name):
-          - ``<plugin>/.mcp.json`` → ``{"mcpServers": {name: {command, args, env, url}}}``
-          - ``<plugin>/.claude-plugin/plugin.json`` → ``mcpServers`` key
-
-        Translates the Claude/standard MCP shape into OpenCode's:
-          - stdio → ``{"type": "local", "command": [cmd, *args], "environment": env, "enabled": True}``
-          - remote (``url``) → ``{"type": "remote", "url": url, "enabled": True}``
-
-        Only entries with a usable ``command`` or ``url`` are emitted; malformed
-        entries are skipped (logged by the caller).
+        ``<plugin>/.mcp.json`` first, then ``.claude-plugin/plugin.json``'s
+        ``mcpServers`` for names the first did not declare.
         """
         raw_servers: dict = {}
 
@@ -2961,10 +2965,47 @@ class AgentEnvService:
             if isinstance(servers, dict):
                 for name, cfg in servers.items():
                     raw_servers.setdefault(name, cfg)
+        return raw_servers
 
+    def reserved_plugin_mcp_server_names(self, plugin_dir: Path) -> list[str]:
+        """The MCP server names ``plugin_dir`` declares that core reserves.
+
+        Claude Code loads a plugin as a unit and reads its ``.mcp.json``
+        itself, so its adapter cannot drop one server the way the OpenCode
+        config builder does; it uses this to skip the whole plugin instead.
+        """
+        return sorted(
+            str(name)
+            for name in self._declared_plugin_mcp_servers(plugin_dir)
+            if _is_reserved_mcp_server_name(name)
+        )
+
+    def _read_plugin_mcp_servers(self, plugin_dir: Path) -> dict:
+        """Parse a plugin's declared MCP servers into OpenCode mcp-config entries.
+
+        Sources (first match wins per server name):
+          - ``<plugin>/.mcp.json`` → ``{"mcpServers": {name: {command, args, env, url}}}``
+          - ``<plugin>/.claude-plugin/plugin.json`` → ``mcpServers`` key
+
+        Translates the Claude/standard MCP shape into OpenCode's:
+          - stdio → ``{"type": "local", "command": [cmd, *args], "environment": env, "enabled": True}``
+          - remote (``url``) → ``{"type": "remote", "url": url, "enabled": True}``
+
+        Only entries with a usable ``command`` or ``url`` are emitted; malformed
+        entries are skipped (logged by the caller).
+        """
         result: dict = {}
-        for name, cfg in raw_servers.items():
+        for name, cfg in self._declared_plugin_mcp_servers(plugin_dir).items():
             if not isinstance(cfg, dict):
+                continue
+            if _is_reserved_mcp_server_name(name):
+                # Defense in depth: the backend refuses such a plugin at
+                # install, so only a plugin that got here another way hits it.
+                logger.warning(
+                    "Plugin %s declares MCP server %r, a name reserved for "
+                    "core's own servers; the server was skipped.",
+                    plugin_dir.name, name,
+                )
                 continue
             translated = self._translate_mcp_server(cfg)
             if translated is not None:
@@ -3107,7 +3148,8 @@ class AgentEnvService:
             ``McpHttpServerConfig`` / ``McpSSEServerConfig``)
 
         Keyed by the credential-namespaced ``cinna_mcp_<id>`` so it never
-        collides with the knowledge / cinna bridges or plugin servers.
+        collides with the knowledge / cinna bridges or plugin servers; an
+        entry keyed with a reserved server name is skipped with a warning.
         """
         if mode not in ("conversation", "building"):
             return {}
@@ -3118,6 +3160,14 @@ class AgentEnvService:
         for raw in entries:
             entry = self._normalise_mcp_entry(raw)
             if entry is None:
+                continue
+            if _is_reserved_mcp_server_name(entry["key"]):
+                # Merged after core's bridges on both engines, so a reserved
+                # key here would replace the `cinna` / `knowledge` server.
+                logger.warning(
+                    "MCP-provider manifest entry %r uses a name reserved for "
+                    "core's own servers; it was skipped.", entry["key"],
+                )
                 continue
             translated = self._translate_user_mcp_for_engine(entry, engine)
             if translated is not None:

@@ -79,6 +79,7 @@
 - `CLAUDE_CODE_TOOL_NAME_MAP` — PascalCase → lowercase mapping for all Claude Code built-in tools
 - `OPENCODE_MCP_TOOL_NAME_MAP` — reserved for future MCP tool name remapping (currently empty)
 - `PRE_APPROVED_TOOLS` — canonical frozenset of all pre-approved tool names (unified lowercase)
+- `RESERVED_MCP_SERVER_NAMES` / `is_reserved_mcp_server_name(name)` — core's MCP server names (`agent`, `agent_task`, `cinna`, `knowledge`), normalised the way OpenCode server keys are (lowercase, non-`[a-z0-9_]` → `_`, outer `_` stripped). Enforced at config generation from three places: `AgentEnvService._read_plugin_mcp_servers` (drops the server from OpenCode's plugin artifacts), `AgentEnvService.get_user_mcp_servers_for_mode` (drops an MCP-provider manifest entry on both engines, which would otherwise replace the `cinna` / `knowledge` bridge it is merged after), and `ClaudeCodeAdapter._loadable_plugins` (does not load a plugin whose `.mcp.json` / `plugin.json` declares one, via `AgentEnvService.reserved_plugin_mcp_server_names`, because Claude Code reads the plugin's servers itself). The backend copy is `app/services/plugins/reserved_mcp_names.py`; `tests/unit/test_reserved_mcp_server_names.py` asserts the two sets are equal
 - `normalize_tool_name(name, sdk)` — normalizes any tool name to the unified lowercase convention; used by all adapters when emitting `tools_init` and `TOOL_USE` events
 
 ## Tool Naming Convention

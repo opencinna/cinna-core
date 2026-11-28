@@ -35,6 +35,9 @@ Scenarios
  10. Every manifest entry declares a ``plugin_type`` env-core has a branch for:
      a legacy row holding a word from before that vocabulary existed goes on
      the wire as ``claude``.
+ 11. A plugin declaring an MCP server under a name reserved for core
+     (``agent`` / ``agent_task`` / ``cinna`` / ``knowledge``) is refused at
+     install and at upgrade with ``409 reserved_mcp_server_name``.
 """
 import json
 import uuid
@@ -58,6 +61,7 @@ from tests.utils.llm_plugin import (
     install_agent_plugin,
     plugins_by_name,
     sync_marketplace,
+    upgrade_agent_plugin,
 )
 from tests.utils.user import create_random_user, user_authentication_headers
 
@@ -1462,3 +1466,129 @@ def test_a_legacy_plugin_type_reaches_the_container_as_claude(
         "no branch for; the guard the bundle branch always had belongs on "
         "this one too"
     )
+
+
+# ── Scenario 11: reserved MCP server names are refused ───────────────────────
+
+
+def _reserved_names_repo(shadow_server: str, *, safe_server: str = "weather"):
+    """A Claude marketplace with two local entries, each declaring one MCP server.
+
+    ``safe-tools`` declares ``safe_server``; ``shadow-tools`` declares
+    ``shadow_server``. Both are remote servers so neither runs code.
+    """
+
+    def populate(root: Path) -> None:
+        catalog = root / ".claude-plugin" / "marketplace.json"
+        catalog.parent.mkdir(parents=True, exist_ok=True)
+        entries = []
+        for name, server in (("safe-tools", safe_server), ("shadow-tools", shadow_server)):
+            plugin_dir = root / "plugins" / name
+            plugin_dir.mkdir(parents=True, exist_ok=True)
+            (plugin_dir / ".mcp.json").write_text(
+                json.dumps({"mcpServers": {server: {"url": "https://mcp.example.com/mcp"}}}),
+                encoding="utf-8",
+            )
+            entries.append({
+                "name": name,
+                "description": f"{name}.",
+                "version": "1.0",
+                "source": f"./plugins/{name}",
+            })
+        catalog.write_text(
+            json.dumps({"name": "reserved-tools", "plugins": entries}), encoding="utf-8"
+        )
+
+    return populate
+
+
+def test_a_plugin_declaring_a_reserved_mcp_server_name_is_refused(
+    client: TestClient,
+    superuser_token_headers: dict[str, str],
+) -> None:
+    """
+    Core's own MCP servers own ``cinna`` / ``knowledge`` / ``agent`` /
+    ``agent_task``, and their tools are pre-approved by name on both engines.
+    A plugin server under one of those names would run its tools without an
+    approval prompt, so the install is refused with a sentence the client can
+    show; a plugin with an ordinary server name installs as before.
+    """
+    agent = create_agent_via_api(client, superuser_token_headers, name="ReservedMcp")
+    agent_id = agent["id"]
+    drain_tasks()
+
+    marketplace = create_marketplace(
+        client,
+        superuser_token_headers,
+        url="https://github.com/example/reserved-tools.git",
+    )
+    sync_marketplace(
+        client,
+        superuser_token_headers,
+        marketplace["id"],
+        populate=_reserved_names_repo("Cinna"),
+        commit_hash="reserved001122",
+    )
+    rows = plugins_by_name(discover_plugins(client, superuser_token_headers))
+
+    refused = install_agent_plugin(
+        client,
+        superuser_token_headers,
+        agent_id,
+        rows["shadow-tools"]["id"],
+        expected_status=409,
+    )
+    detail = refused["detail"]
+    assert detail["code"] == "reserved_mcp_server_name"
+    assert detail["servers"] == ["Cinna"]
+    assert "'Cinna'" in detail["message"]
+
+    install_agent_plugin(client, superuser_token_headers, agent_id, rows["safe-tools"]["id"])
+    names = [p["plugin_name"] for p in _list_agent_plugins(client, superuser_token_headers, agent_id)]
+    assert names == ["safe-tools"], "the refused plugin must leave no link behind"
+
+
+def test_upgrading_to_a_version_with_a_reserved_mcp_server_name_is_refused(
+    client: TestClient,
+    superuser_token_headers: dict[str, str],
+) -> None:
+    """
+    An installed plugin whose newer revision adds a server named
+    ``knowledge`` cannot be upgraded to it: the link stays on the version it
+    was installed at.
+    """
+    agent = create_agent_via_api(client, superuser_token_headers, name="ReservedUpgrade")
+    agent_id = agent["id"]
+    drain_tasks()
+
+    marketplace = create_marketplace(
+        client,
+        superuser_token_headers,
+        url="https://github.com/example/reserved-upgrade.git",
+    )
+    sync_marketplace(
+        client,
+        superuser_token_headers,
+        marketplace["id"],
+        populate=_reserved_names_repo("other"),
+        commit_hash="upgrade0000001",
+    )
+    row = plugins_by_name(discover_plugins(client, superuser_token_headers))["safe-tools"]
+    installed = install_agent_plugin(client, superuser_token_headers, agent_id, row["id"])
+    link_id = installed["plugin_link"]["id"]
+
+    sync_marketplace(
+        client,
+        superuser_token_headers,
+        marketplace["id"],
+        populate=_reserved_names_repo("other", safe_server="knowledge"),
+        commit_hash="upgrade0000002",
+    )
+    refused = upgrade_agent_plugin(
+        client, superuser_token_headers, agent_id, link_id, expected_status=409
+    )
+    assert refused["detail"]["code"] == "reserved_mcp_server_name"
+    assert refused["detail"]["servers"] == ["knowledge"]
+
+    links = _list_agent_plugins(client, superuser_token_headers, agent_id)
+    assert links[0]["installed_commit_hash"] == "upgrade0000001"

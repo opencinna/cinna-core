@@ -968,7 +968,9 @@ class OpenCodeAdapter(BaseSDKAdapter):
             logger.warning("Could not build plugin artifacts: %s", e)
             artifacts = {"mcp_servers": {}, "command_files": [], "skill_dirs": [], "unsupported": []}
 
-        # 1) Plugin MCP servers (keys namespaced plugin_<mkt>_<plugin>_<server>)
+        # 1) Plugin MCP servers (keys namespaced plugin_<mkt>_<plugin>_<server>;
+        #    a server under a reserved name — tool_name_registry.
+        #    RESERVED_MCP_SERVER_NAMES — was already dropped by the reader)
         plugin_mcp = artifacts.get("mcp_servers") or {}
         for name, entry in plugin_mcp.items():
             if isinstance(entry, dict):
