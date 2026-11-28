@@ -5290,6 +5290,7 @@ export type DesktopCredentialListItem = {
     agent_api?: (DesktopAgentApiKeyFacts | null);
     oauth_status?: ('pending_authorization' | 'ready' | 'reauth_required' | null);
     granted_user_email?: (string | null);
+    file_facts?: (DesktopFileFacts | null);
 };
 
 export type relation = 'owned' | 'shared';
@@ -5317,6 +5318,15 @@ export type DesktopCredentialRefusal = {
 };
 
 export type reason3 = 'not_found' | 'no_access' | 'not_local_category' | 'local_use_not_allowed' | 'unsupported_type' | 'pending_authorization' | 'reauthorization_required' | 'token_unavailable' | 'key_revoked' | 'key_expired' | 'key_paused';
+
+/**
+ * Non-secret facts of a ``file`` credential's stored content (never the content).
+ */
+export type DesktopFileFacts = {
+    filename: string;
+    size: number;
+    sha256: string;
+};
 
 export type DesktopMaterializedCredential = {
     id: string;

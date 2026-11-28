@@ -50,6 +50,7 @@ from app.models.credentials.desktop_credential import (
     DesktopCredentialMaterializeResponse,
     DesktopCredentialRefusal,
     DesktopCredentialRefusalReason,
+    DesktopFileFacts,
     DesktopMaterializedCredential,
 )
 from app.models.desktop_auth.desktop_oauth_client import DesktopOAuthClient
@@ -406,9 +407,24 @@ class DesktopCredentialService:
                         if is_oauth and meta["local_use_allowed"]
                         else None
                     ),
+                    file_facts=(
+                        DesktopCredentialService._file_facts(c, data)
+                        if meta["local_use_allowed"]
+                        else None
+                    ),
                 )
             )
         return etag, DesktopCredentialList(items=items)
+
+    @staticmethod
+    def _file_facts(credential: Credential, data: dict) -> DesktopFileFacts | None:
+        """Stored {filename, size, sha256} of a ``file`` credential with content."""
+        if credential.type.value != "file" or not data.get("content_base64"):
+            return None
+        filename, size, sha256 = data.get("filename"), data.get("size"), data.get("sha256")
+        if not filename or not isinstance(size, int) or not sha256:
+            return None
+        return DesktopFileFacts(filename=filename, size=size, sha256=sha256)
 
     @staticmethod
     def _list_metadata(

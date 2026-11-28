@@ -22824,6 +22824,16 @@ export const DesktopCredentialListItemSchema = {
                 }
             ],
             title: 'Granted User Email'
+        },
+        file_facts: {
+            anyOf: [
+                {
+                    '$ref': '#/components/schemas/DesktopFileFacts'
+                },
+                {
+                    type: 'null'
+                }
+            ]
         }
     },
     type: 'object',
@@ -22927,6 +22937,27 @@ export const DesktopCredentialRefusalSchema = {
     type: 'object',
     required: ['id', 'reason'],
     title: 'DesktopCredentialRefusal'
+} as const;
+
+export const DesktopFileFactsSchema = {
+    properties: {
+        filename: {
+            type: 'string',
+            title: 'Filename'
+        },
+        size: {
+            type: 'integer',
+            title: 'Size'
+        },
+        sha256: {
+            type: 'string',
+            title: 'Sha256'
+        }
+    },
+    type: 'object',
+    required: ['filename', 'size', 'sha256'],
+    title: 'DesktopFileFacts',
+    description: "Non-secret facts of a ``file`` credential's stored content (never the content)."
 } as const;
 
 export const DesktopMaterializedCredentialSchema = {

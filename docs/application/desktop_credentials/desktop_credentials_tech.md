@@ -154,7 +154,7 @@ unchanged: the cloud never sets these variables.
   `CurrentUser` auth. Optional `?include=agent_api_keys` (comma-separated `include`, unknown values
   ignored; `_includes_agent_api_keys`) opts in to the caller's own issued `agent_api` keys. Reads `If-None-Match`; on a match returns `304` with the same `ETag` /
   `Cache-Control: private, no-cache` headers and no body. Otherwise decrypts only the visible rows
-  and returns `DesktopCredentialList`.
+  and returns `DesktopCredentialList`. A `file` credential with content and `local_use_allowed` also carries `file_facts: DesktopFileFacts {filename, size, sha256}` (the server-computed values from the stored blob via `_file_facts`; never the content); null for other types, an empty draft, and without local-use consent.
 - `POST /api/v1/external/credentials/materialize` (`external_credentials.py:materialize_credentials`)
   — `CurrentUser` + `CurrentClientClaims` (must resolve to `kind == "desktop"` with a `client_id`,
   else `403`). Calls `ensure_not_cli_exchanged_session` before touching the service. Body:

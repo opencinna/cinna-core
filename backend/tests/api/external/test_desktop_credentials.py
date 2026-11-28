@@ -1238,3 +1238,48 @@ def test_file_credential_is_listed_and_materialised_with_secret_file(client: Tes
     delivered = _items(result)[draft["id"]]
     assert delivered["secret_file"] is None
     assert delivered["entry"]["credential_data"] == {}
+
+
+def test_file_credential_list_item_carries_file_facts_only_when_deliverable(
+    client: TestClient,
+) -> None:
+    """
+    1. A filled file credential lists {filename, size, sha256} matching the bytes
+    2. An empty draft and a non-file credential list file_facts null
+    3. A recipient without local-use consent sees null; with consent, the facts
+    4. The list never carries the content
+    """
+    from tests.utils.file_credential import create_file_credential, post_file_credential, sha256_hex
+
+    _, oh = create_random_user_with_headers(client)
+    recipient, rh = create_random_user_with_headers(client)
+    od, _ = desktop_session(client, oh)
+    rd, _ = desktop_session(client, rh)
+    content = b"-----BEGIN CERT-----\nfacts-secret-body\n-----END CERT-----\n"
+    filled = create_file_credential(client, oh, content=content, filename="cert.pem")
+    draft = post_file_credential(client, oh, {}).json()
+    token = create_credential_via_api(client, oh, "api_token", _api_token_data("facts-tok-123"))
+
+    # ── Phase 1-2: owner list ────────────────────────────────────────
+    r = list_desktop_credentials(client, od)
+    items = {i["id"]: i for i in r.json()["items"]}
+    assert items[filled["id"]]["file_facts"] == {
+        "filename": "cert.pem",
+        "size": len(content),
+        "sha256": sha256_hex(content),
+    }
+    assert items[draft["id"]]["file_facts"] is None
+    assert items[token["id"]]["file_facts"] is None
+    assert "content_base64" not in r.text
+    assert "facts-secret-body" not in r.text
+
+    # ── Phase 3: shared recipient ────────────────────────────────────
+    update_credential(client, oh, filled["id"], allow_sharing=True)
+    share_credential_via_api(client, oh, filled["id"], recipient["email"])
+    shared = _listed(client, rd)[filled["id"]]
+    assert shared["local_use_allowed"] is False
+    assert shared["file_facts"] is None
+    update_credential(client, oh, filled["id"], allow_local_use=True)
+    shared = _listed(client, rd)[filled["id"]]
+    assert shared["file_facts"]["sha256"] == sha256_hex(content)
+    assert "content_base64" not in json.dumps(_listed(client, rd))

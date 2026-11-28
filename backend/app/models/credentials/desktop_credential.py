@@ -56,6 +56,15 @@ class DesktopAgentApiKeyFacts(SQLModel):
     expires_at: str | None = None
 
 
+class DesktopFileFacts(SQLModel):
+    """Non-secret facts of a ``file`` credential's stored content (never the content)."""
+
+    filename: str
+    # Decoded byte length and hex SHA-256, as computed by Core when stored.
+    size: int
+    sha256: str
+
+
 class DesktopCredentialListItem(SQLModel):
     """Metadata of one credential the caller could attach locally. No secrets."""
 
@@ -86,6 +95,9 @@ class DesktopCredentialListItem(SQLModel):
     # The Google account the credential was authorized for. Null for non-OAuth
     # types, before authorization, and when ``local_use_allowed`` is false.
     granted_user_email: str | None = None
+    # ``file`` credentials only: the stored file's {filename, size, sha256}. Null
+    # for other types, an empty draft, and when ``local_use_allowed`` is false.
+    file_facts: DesktopFileFacts | None = None
 
 
 class DesktopCredentialList(SQLModel):
