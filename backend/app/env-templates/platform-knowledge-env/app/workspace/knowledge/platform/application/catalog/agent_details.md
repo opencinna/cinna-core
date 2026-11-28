@@ -111,6 +111,12 @@ Two rules, by decision:
   since that page is the installed revision's.
 - A publisher's HTML page renders in a sandboxed frame (no scripts, no same-origin); markdown renders
   through a dedicated sanitising renderer that blocks raw HTML, non-http(s) links and images.
+- The publisher's page follows the app's Light/Dark setting (System resolves to the OS value), not the
+  browser's: a page that styles dark mode (`prefers-color-scheme`, `color-scheme` or `light-dark()`) renders
+  in the app's theme and renders again when the user switches theme (scroll position may reset). A page with
+  no dark support stays light on a white canvas in a dark app, so its own dark text stays readable. The
+  stored page and its `etag` do not depend on the theme; the web, desktop and mobile clients each rewrite the
+  page before showing it.
 
 ## Publishing
 
@@ -129,6 +135,8 @@ through the git source only logs them.
 - [CLI Commands](../../agents/cli_commands/cli_commands.md): the Commands section.
 
 ## Changelog
+
+- The publisher's HTML page follows the app's theme instead of the browser's colour-scheme preference.
 
 - Own-agent Details are fresh: the owner's Details dialog and the Bundle tab Refresh read the running environment (`POST /agents/{id}/details/refresh`); the cache is also pulled at environment start and after a rebuild, and every end of a turn (including a stopped one) pulls regardless of the 30 s window. Catalog Details stay the published version.
 - First version: reserved file, generated summary, catalog, agent and publish-notice surfaces, discovery flag.
