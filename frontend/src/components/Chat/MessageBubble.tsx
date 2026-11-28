@@ -287,7 +287,9 @@ export function MessageBubble({ message, onSendAnswer, onSendMessage, conversati
 
   // Extract metadata for display
   const model = message.message_metadata?.model as string | undefined
-  const totalCost = message.message_metadata?.total_cost_usd as number | undefined
+  const totalCost = (message.message_metadata?.cost_usd ?? message.message_metadata?.total_cost_usd) as
+    | number
+    | undefined
   const durationMs = message.message_metadata?.duration_ms as number | undefined
   const numTurns = message.message_metadata?.num_turns as number | undefined
   const streamingEvents = (message.message_metadata?.streaming_events || []) as any[]

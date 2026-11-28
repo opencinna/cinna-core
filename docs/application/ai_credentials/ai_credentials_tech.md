@@ -372,13 +372,14 @@ config_model = model if "/" in model else f"{provider}/{model}"
 ```
 
 For `openai_compatible` providers the prefix is always `custom/` rather than the credential's
-provider string (since OpenCode registers them under a named custom provider):
+provider string (since OpenCode registers them under a named custom provider). The model is the
+endpoint's own id, kept whole: it is the `providers.custom.models` key, and the top-level model is
+`custom/` plus that full id. OpenCode splits on the first `/`, so an OpenRouter model
+`openai/gpt-5.6-luna` becomes `custom/openai/gpt-5.6-luna` and reaches the endpoint as
+`openai/gpt-5.6-luna` (checked against OpenCode 2.2.5):
 
 ```python
-if "/" in model:
-    config_model = f"custom/{model.split('/', 1)[1]}"
-else:
-    config_model = f"custom/{model}"
+config_model = f"custom/{model}"
 ```
 
 **Why this matters:** without this re-qualification, a bare override such as `gpt-5.4-mini` was

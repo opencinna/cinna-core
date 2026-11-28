@@ -201,7 +201,8 @@ class TestOpenCodeReportedModel:
             openai_compatible_model="openai/gpt-5.6-luna",
         )
 
-        assert config["model"] == "custom/gpt-5.6-luna", "the engine still routes by core's key"
+        assert config["model"] == "custom/openai/gpt-5.6-luna", "core's key plus the full endpoint id"
+        assert "openai/gpt-5.6-luna" in config["providers"]["custom"]["models"]
         assert reported_model(config) == "openai/gpt-5.6-luna"
 
     def test_openai_compatible_bare_model(self, tmp_path):

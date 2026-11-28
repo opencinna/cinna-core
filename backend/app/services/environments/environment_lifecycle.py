@@ -2799,8 +2799,14 @@ MODEL_CONVERSATION={model_conversation}
             immediately when opencode serve starts — no env-var indirection.
             Config files live inside the read-only core volume (0o600 perms).
             """
-            # Extract the model ID (part after the slash)
-            if "/" in model:
+            # The provider-local model id. For built-in providers that is the
+            # part after the provider prefix ("openai/gpt-5.4" → "gpt-5.4").
+            # An openai_compatible model is the endpoint's own id, kept whole:
+            # a slash in it belongs to the endpoint (OpenRouter's
+            # "openai/gpt-5.6-luna"), not to OpenCode's provider prefix.
+            if provider == "openai_compatible":
+                model_id = model
+            elif "/" in model:
                 model_id = model.split("/", 1)[1]
             else:
                 model_id = model
@@ -2817,13 +2823,12 @@ MODEL_CONVERSATION={model_conversation}
             }.get(provider, provider)
 
             # `name` is display-only for OpenCode. For the internal `custom`
-            # key it keeps the model as selected (e.g. "openai/gpt-5.6-luna"),
-            # which the adapter reports as the turn's `model`.
+            # key it is the model as selected (e.g. "openai/gpt-5.6-luna",
+            # the same as the key), which the adapter reports as the turn's
+            # `model`.
             provider_entry: dict = {
                 "models": {
-                    model_id: {
-                        "name": model if provider == "openai_compatible" else model_id,
-                    },
+                    model_id: {"name": model_id},
                 },
             }
 
@@ -2910,15 +2915,12 @@ MODEL_CONVERSATION={model_conversation}
             }.get(provider)
             provider_config = _build_provider_config(provider, model, api_key)
 
-            # For custom providers, the top-level model must be prefixed with
-            # the provider key so OpenCode routes it to the right adapter.
-            # E.g. "granite4:latest" → "custom/granite4:latest"
+            # For custom providers, the top-level model is the provider key
+            # plus the full endpoint id. OpenCode splits on the first "/", so
+            # "custom/openai/gpt-5.6-luna" sends "openai/gpt-5.6-luna" to the
+            # endpoint. E.g. "granite4:latest" → "custom/granite4:latest".
             if provider == "openai_compatible":
-                if "/" in model:
-                    # Already has a prefix — replace with the custom provider key
-                    config_model = f"custom/{model.split('/', 1)[1]}"
-                else:
-                    config_model = f"custom/{model}"
+                config_model = f"custom/{model}"
             else:
                 # OpenCode's top-level `model` field must be "provider/model".
                 # Catalog defaults are already provider-qualified, but a user

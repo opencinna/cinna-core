@@ -498,6 +498,73 @@ class TestTurnMetadata:
         assert _terminal(second).metadata["cost_usd"] == pytest.approx(0.5)
 
 
+class TestExceptionPathUsage:
+    """An exception event carries the usage gathered so far; the baseline moves."""
+
+    def test_exception_after_a_deny_reprompt_carries_the_usage_and_moves_the_baseline(
+        self, engine, tmp_path, monkeypatch,
+    ):
+        engine.set({"prompt": {"mode": "deny", "deny_times": 1, "cost_step": 0.02}})
+        adapter = _adapter(tmp_path)
+        real_start = osa.OpenCodeAdapter._start_prompt
+        calls = {"n": 0}
+
+        def _failing_start(self, run, text):
+            calls["n"] += 1
+            if calls["n"] == 2:
+                raise RuntimeError("boom on the re-prompt")
+            return real_start(self, run, text)
+
+        async def _two():
+            monkeypatch.setattr(osa.OpenCodeAdapter, "_start_prompt", _failing_start)
+            first = await _turn(adapter)
+            monkeypatch.setattr(osa.OpenCodeAdapter, "_start_prompt", real_start)
+            sid = first[0].session_id
+            engine.set({"prompt": {"cost_step": 0.03}})
+            second = await _turn(adapter, session_id=sid, session_protocol="acp")
+            return first, second
+
+        first, second = _run(_two, adapter)
+
+        error = _terminal(first)
+        assert error.type == SDKEventType.ERROR
+        # The first prompt (cancelled by the deny) reported its usage before the failure.
+        assert error.metadata["usage"]["input"] == 10
+        assert error.metadata["usage"]["output"] == 5
+        assert error.metadata["engine"] == "opencode"
+        # The next turn's cost is its own, not including the failed turn's.
+        done = _terminal(second)
+        assert done.type == SDKEventType.DONE
+        assert done.metadata["cost_usd"] == pytest.approx(0.03)
+        assert done.metadata["usage"]["input"] == 10
+
+    def test_a_terminal_event_clears_the_run_usage(self, engine, tmp_path):
+        adapter = _adapter(tmp_path)
+        run = osa._PromptRun(
+            session_id="s", client=None, generation=0, cost_baseline=0.5, transformer=None,
+        )
+        run.usage = {"input": 1}
+        adapter._cost_latest["s"] = 0.75
+
+        meta = adapter._error_metadata(run, time.monotonic())
+
+        assert meta["cost_usd"] == pytest.approx(0.25)
+        assert run.usage is None
+        assert run.cost_baseline == 0.75
+        # A second consumption reports neither usage nor cost again.
+        again = adapter._error_metadata(run, time.monotonic())
+        assert again["cost_usd"] is None
+        assert set(again["usage"].values()) == {None}
+
+    def test_error_metadata_without_a_run_has_no_usage(self, engine, tmp_path):
+        adapter = _adapter(tmp_path)
+
+        meta = adapter._error_metadata(None, time.monotonic())
+
+        assert set(meta["usage"].values()) == {None}
+        assert meta["engine"] == "opencode"
+
+
 class TestDenyReprompt:
     def test_a_denied_ask_reprompts_and_the_turn_finishes(self, engine, tmp_path):
         engine.set({"prompt": {"mode": "deny", "deny_times": 1}})

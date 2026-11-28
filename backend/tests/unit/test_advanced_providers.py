@@ -78,6 +78,46 @@ class TestOpenCodeAdapterSupportedProviders:
 # 2. Cross-SDK: Claude Code (building) + OpenCode (conversation)
 # ---------------------------------------------------------------------------
 
+class TestOpenAICompatibleModelId:
+    """An openai_compatible model id is the endpoint's own and is kept whole."""
+
+    def _config(self, tmp_path, model, provider="openai_compatible"):
+        from app.services.environments.environment_lifecycle import EnvironmentLifecycleManager
+
+        env = _make_environment(
+            sdk_building=f"opencode/{provider}",
+            sdk_conversation=f"opencode/{provider}",
+            model_override_conversation=model,
+        )
+        kwargs = (
+            {"openai_compatible_api_key": "sk-x", "openai_compatible_base_url": "http://endpoint/v1"}
+            if provider == "openai_compatible" else {"openai_api_key": "sk-x"}
+        )
+        EnvironmentLifecycleManager()._generate_opencode_config_files(tmp_path, env, **kwargs)
+        path = tmp_path / "app" / "core" / ".opencode" / "conversation" / "opencode.json"
+        return json.loads(path.read_text())
+
+    def test_slash_in_the_endpoint_model_id_is_kept(self, tmp_path):
+        config = self._config(tmp_path, "openai/gpt-5.6-luna")
+
+        assert config["model"] == "custom/openai/gpt-5.6-luna"
+        models = config["providers"]["custom"]["models"]
+        assert list(models) == ["openai/gpt-5.6-luna"]
+        assert models["openai/gpt-5.6-luna"]["name"] == "openai/gpt-5.6-luna"
+
+    def test_model_without_a_slash_is_unchanged(self, tmp_path):
+        config = self._config(tmp_path, "granite4:latest")
+
+        assert config["model"] == "custom/granite4:latest"
+        assert list(config["providers"]["custom"]["models"]) == ["granite4:latest"]
+
+    def test_builtin_provider_still_drops_its_prefix(self, tmp_path):
+        config = self._config(tmp_path, "openai/gpt-4o-mini", provider="openai")
+
+        assert config["model"] == "openai/gpt-4o-mini"
+        assert list(config["providers"]["openai"]["models"]) == ["gpt-4o-mini"]
+
+
 class TestCrossSDKConfigGeneration:
     """
     Config generation for cross-SDK setup:

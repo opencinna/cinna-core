@@ -63,6 +63,24 @@ _TEXT_KINDS = {
     "agent_thought_chunk": SDKEventType.THINKING,
 }
 
+# ACP ``kind`` → unified tool name, for a ``tool_call_update`` whose
+# ``tool_call`` (and so its ``name``) was never seen. Only kinds OpenCode gives
+# to built-ins alone, mapped to a pre-allowed built-in of that kind (``edit``
+# also covers write/patch, ``read`` also list). ``search`` is left out: OpenCode may give it to MCP tools (Context7), and naming those ``grep`` would pre-approve them. The
+# ``title`` is never used: on an update it is a human label (a file path, a
+# command), not a tool name.
+_KIND_TOOL_NAMES = {
+    "read": "read",
+    "edit": "edit",
+    "execute": "bash",
+    "fetch": "webfetch",
+}
+
+# Name and metadata flag of a call whose tool cannot be told. The backend
+# does not flag a call carrying the flag in ``tools_needing_approval``.
+UNKNOWN_TOOL_NAME = "tool"
+TOOL_NAME_UNKNOWN_META_KEY = "tool_name_unknown"
+
 _IGNORED_KINDS = {
     "available_commands_update",
     "user_message_chunk",
@@ -256,9 +274,10 @@ class OpenCodeEventTransformer:
         if isinstance(raw_input, dict) and raw_input:
             call["input"] = raw_input
         if not call["name"]:
-            # A tool_call_update for a call whose tool_call we never saw: the
-            # title is the tool name for MCP tools and most built-ins.
-            call["name"] = call["title"] or call["kind"] or "tool"
+            # A tool_call_update for a call whose tool_call we never saw: name
+            # it from its kind when that names a built-in; otherwise it stays
+            # unknown (see _tool_events).
+            call["name"] = _KIND_TOOL_NAMES.get(call["kind"], "")
         return call
 
     def _handle_tool_call(self, update: dict, session_id: str) -> list[SDKEvent]:
@@ -283,7 +302,12 @@ class OpenCodeEventTransformer:
         if call["name"] == "question":
             # Asked through elicitation/create; its tool block comes from there.
             return []
-        tool_name = normalize_tool_name(call["name"], sdk="opencode")
+        name_unknown = not call["name"]
+        tool_name = (
+            UNKNOWN_TOOL_NAME if name_unknown
+            else normalize_tool_name(call["name"], sdk="opencode")
+        )
+        unknown_meta = {TOOL_NAME_UNKNOWN_META_KEY: True} if name_unknown else {}
         events: list[SDKEvent] = []
         if call_id not in self._emitted_use and status in ("in_progress", "completed", "failed"):
             self._emitted_use.add(call_id)
@@ -300,7 +324,7 @@ class OpenCodeEventTransformer:
                 session_id=session_id,
                 tool_name=tool_name,
                 content=f"Using tool: {tool_name}\nInput: {input_str}",
-                metadata={"tool_call_id": call_id, "tool_input": tool_input},
+                metadata={"tool_call_id": call_id, "tool_input": tool_input, **unknown_meta},
             ))
         if status in ("completed", "failed") and call_id not in self._emitted_result:
             self._emitted_result.add(call_id)

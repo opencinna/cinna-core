@@ -217,14 +217,53 @@ class TestToolLifecycle:
 
         assert "cwd" not in json.dumps(events[0].metadata["tool_input"])
 
-    def test_update_for_an_unseen_call_uses_its_title(self, transformer):
+    def test_update_for_an_unseen_call_is_named_from_its_kind_not_its_title(self, transformer):
         events = _run(transformer, [
             {"sessionUpdate": "tool_call_update", "toolCallId": "c", "status": "completed",
-             "title": "webfetch", "content": [{"type": "content", "content": {"type": "text", "text": "ok"}}]},
+             "title": "https://example.com", "kind": "fetch",
+             "content": [{"type": "content", "content": {"type": "text", "text": "ok"}}]},
         ])
 
         assert [e.type for e in events] == [SDKEventType.TOOL_USE, SDKEventType.TOOL_RESULT]
         assert events[0].tool_name == "webfetch"
+        assert "tool_name_unknown" not in events[0].metadata
+
+    def test_unseen_call_with_a_path_title_is_named_from_kind(self, transformer):
+        events = _run(transformer, [
+            {"sessionUpdate": "tool_call_update", "toolCallId": "c", "status": "completed",
+             "title": "/app/workspace/notes.md", "kind": "edit",
+             "content": [{"type": "content", "content": {"type": "text", "text": "ok"}}]},
+        ])
+
+        assert events[0].tool_name == "edit"
+        assert "tool_name_unknown" not in events[0].metadata
+        assert events[1].metadata["tool_name"] == "edit"
+
+    @pytest.mark.parametrize("kind,expected", [
+        ("read", "read"), ("edit", "edit"),
+        ("execute", "bash"), ("fetch", "webfetch"),
+    ])
+    def test_unseen_call_kinds_map_to_builtin_names(self, transformer, kind, expected):
+        events = _run(transformer, [
+            {"sessionUpdate": "tool_call_update", "toolCallId": "c", "status": "in_progress",
+             "title": "some human label", "kind": kind},
+        ])
+
+        assert events[0].tool_name == expected
+
+    @pytest.mark.parametrize("kind", ["other", "think", "delete", "move", "switch_mode", "search", None])
+    def test_unseen_call_of_another_kind_is_an_unknown_tool(self, transformer, kind):
+        update = {"sessionUpdate": "tool_call_update", "toolCallId": "c", "status": "completed",
+                  "title": "mcp_server_do_thing"}
+        if kind is not None:
+            update["kind"] = kind
+        events = _run(transformer, [update])
+
+        use = events[0]
+        assert use.type == SDKEventType.TOOL_USE
+        assert use.tool_name == "tool"
+        assert use.metadata["tool_name_unknown"] is True
+        assert "mcp_server_do_thing" not in use.tool_name
 
     def test_long_output_is_truncated(self, transformer):
         events = _run(transformer, [

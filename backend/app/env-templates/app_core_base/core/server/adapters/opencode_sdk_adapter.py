@@ -1115,6 +1115,27 @@ class OpenCodeAdapter(BaseSDKAdapter):
             num_turns=None,
         )
 
+    def _consume_run_metadata(self, run: "_PromptRun", started_at: float) -> dict:
+        """Terminal metadata of a run's turn; takes the usage and cost it reports.
+
+        The run's gathered usage and its cost growth since the baseline go on
+        this turn's terminal event only: the baseline moves to the current
+        reading and ``run.usage`` is cleared, so a run that outlives the turn
+        (a parked question, an abandoned prompt) reports none of it again.
+        """
+        current = self._cost_latest.get(run.session_id)
+        cost = _turn_cost(run.cost_baseline, current)
+        if current is not None:
+            run.cost_baseline = current
+        usage, run.usage = run.usage, None
+        return self._turn_metadata(started_at, usage, cost)
+
+    def _error_metadata(self, run: Optional["_PromptRun"], started_at: float) -> dict:
+        """Terminal metadata for an exception path: the run's usage when there is one."""
+        if run is None:
+            return self._turn_metadata(started_at)
+        return self._consume_run_metadata(run, started_at)
+
     # ------------------------------------------------------------------
     # Main send/stream
     # ------------------------------------------------------------------
@@ -1283,7 +1304,7 @@ class OpenCodeAdapter(BaseSDKAdapter):
                 type=SDKEventType.INTERRUPTED,
                 session_id=current_id,
                 content="Message interrupted by user",
-                metadata={"reason": "cancelled"},
+                metadata={**self._error_metadata(run, started_at), "reason": "cancelled"},
             )
 
         except AcpProcessExited as exc:
@@ -1294,6 +1315,7 @@ class OpenCodeAdapter(BaseSDKAdapter):
                 error_type="OpenCodeExited",
                 session_id=current_id,
                 stderr_lines=exc.stderr_tail[-10:],
+                metadata=self._error_metadata(run, started_at),
             )
 
         except OpenCodeVersionUnsupported as exc:
@@ -1302,6 +1324,7 @@ class OpenCodeAdapter(BaseSDKAdapter):
                 content=str(exc),
                 error_type="OpenCodeVersionUnsupported",
                 session_id=current_id,
+                metadata=self._error_metadata(run, started_at),
             )
 
         except asyncio.TimeoutError:
@@ -1311,6 +1334,7 @@ class OpenCodeAdapter(BaseSDKAdapter):
                 content="OpenCode did not answer in time",
                 error_type="TimeoutError",
                 session_id=current_id,
+                metadata=self._error_metadata(run, started_at),
             )
 
         except Exception as exc:  # noqa: BLE001 — every failure becomes an ERROR event
@@ -1320,6 +1344,7 @@ class OpenCodeAdapter(BaseSDKAdapter):
                 content=f"OpenCode error: {exc}",
                 error_type=type(exc).__name__,
                 session_id=current_id,
+                metadata=self._error_metadata(run, started_at),
             )
 
         finally:
@@ -1417,11 +1442,7 @@ class OpenCodeAdapter(BaseSDKAdapter):
         last_progress = time.monotonic()
 
         def terminal_metadata(**extra: Any) -> dict:
-            current = self._cost_latest.get(sid)
-            cost = _turn_cost(run.cost_baseline, current)
-            if current is not None:
-                run.cost_baseline = current
-            return {**self._turn_metadata(started_at, run.usage, cost), **extra}
+            return {**self._consume_run_metadata(run, started_at), **extra}
 
         while True:
             if not run.cancel_requested and await self._interrupt_requested(registered):

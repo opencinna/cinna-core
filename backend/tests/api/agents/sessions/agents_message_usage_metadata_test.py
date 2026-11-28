@@ -167,3 +167,108 @@ def test_error_before_any_answer_keeps_usage_on_the_system_row(
     ]
     assert len(system_errors) == 1
     _assert_e6(system_errors[0]["message_metadata"], error_meta)
+
+
+def _user_rows(client, headers, session_id) -> list[dict]:
+    return [m for m in list_messages(client, headers, session_id) if m["role"] == "user"]
+
+
+def test_turn_canceled_before_any_output_puts_usage_on_the_user_row(
+    client: TestClient,
+    superuser_token_headers: dict[str, str],
+) -> None:
+    """
+    INTERRUPTED with no output before it:
+      1. No agent row and no error row exist
+      2. The canceled user row carries the E6 keys and the canceled marker
+    """
+    headers = superuser_token_headers
+    session_id = _session(client, headers)
+    meta = _e6(cost_usd=None, cost_source=None)
+
+    _turn(client, headers, session_id, [
+        {"type": "session_created", "session_id": SID, "metadata": {}},
+        {"type": "interrupted", "content": "Message interrupted by user", "session_id": SID,
+         "metadata": {**meta, "reason": "cancelled"}},
+    ])
+
+    assert get_messages_by_role(client, headers, session_id, "agent") == []
+    user_rows = _user_rows(client, headers, session_id)
+    assert len(user_rows) == 1
+    user_meta = user_rows[0]["message_metadata"]
+    assert "turn_canceled_at" in user_meta
+    _assert_e6(user_meta, meta)
+
+
+def test_turn_canceled_before_output_without_metadata_adds_no_usage_keys(
+    client: TestClient,
+    superuser_token_headers: dict[str, str],
+) -> None:
+    """An interrupted event with no metadata only marks the row canceled."""
+    headers = superuser_token_headers
+    session_id = _session(client, headers)
+
+    _turn(client, headers, session_id, [
+        {"type": "session_created", "session_id": SID, "metadata": {}},
+        {"type": "interrupted", "content": "Message interrupted by user", "session_id": SID},
+    ])
+
+    user_rows = _user_rows(client, headers, session_id)
+    assert len(user_rows) == 1
+    assert "turn_canceled_at" in user_rows[0]["message_metadata"]
+    assert not E6_KEYS & set(user_rows[0]["message_metadata"])
+
+
+def test_error_before_output_then_interrupt_keeps_usage_on_one_row(
+    client: TestClient,
+    superuser_token_headers: dict[str, str],
+) -> None:
+    """
+    Exactly one row per turn carries the keys: when the system error row took
+    them, the user row (marked canceled) does not repeat them.
+    """
+    headers = superuser_token_headers
+    session_id = _session(client, headers)
+    meta = _e6()
+
+    _turn(client, headers, session_id, [
+        {"type": "error", "content": "OpenCode engine exited unexpectedly", "error_type": "OpenCodeExited",
+         "metadata": meta},
+        {"type": "interrupted", "content": "Message interrupted by user", "metadata": meta},
+    ])
+
+    rows = list_messages(client, headers, session_id)
+    carriers = [m for m in rows if E6_KEYS <= set(m.get("message_metadata") or {})]
+    assert len(carriers) == 1
+    assert carriers[0]["role"] == "system"
+    for m in rows:
+        if m["role"] == "user":
+            assert not E6_KEYS & set(m["message_metadata"] or {})
+
+
+def test_tool_of_unknown_name_is_not_flagged_for_approval(
+    client: TestClient,
+    superuser_token_headers: dict[str, str],
+) -> None:
+    """
+    A tool event carrying ``tool_name_unknown`` is never put in
+    ``tools_needing_approval``; a named tool outside the allowed set still is.
+    """
+    headers = superuser_token_headers
+    session_id = _session(client, headers)
+
+    _turn(client, headers, session_id, [
+        {"type": "session_created", "session_id": SID, "metadata": {}},
+        {"type": "tool", "tool_name": "tool", "content": "Using tool: tool",
+         "metadata": {"tool_call_id": "c1", "tool_input": {}, "tool_name_unknown": True}},
+        {"type": "tool", "tool_name": "mystery_named_tool", "content": "Using tool: mystery_named_tool",
+         "metadata": {"tool_call_id": "c2", "tool_input": {}}},
+        {"type": "assistant", "content": "Done.", "session_id": SID, "metadata": {}},
+        {"type": "done", "content": "", "session_id": SID, "metadata": _e6()},
+    ])
+
+    agent_rows = get_messages_by_role(client, headers, session_id, "agent")
+    assert len(agent_rows) == 1
+    needing = agent_rows[0]["message_metadata"].get("tools_needing_approval") or []
+    assert "tool" not in needing
+    assert "mystery_named_tool" in needing

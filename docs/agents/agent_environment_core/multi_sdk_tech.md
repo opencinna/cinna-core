@@ -293,7 +293,7 @@ Stateful translator from ACP `session/update` payloads to `SDKEvent` objects. On
 | `agent_message_chunk` | buffered per `messageId`, flushed on newline / end → `ASSISTANT` |
 | `agent_thought_chunk` | same buffering → `THINKING` |
 | `tool_call` | remembered (name, kind, title); no event yet (`rawInput` is often empty) |
-| `tool_call_update` (`in_progress`, `completed`, `failed`) | one `TOOL_USE` per call at the first `in_progress` (or at the terminal update), then `TOOL_RESULT` (error flag in metadata on `failed`) |
+| `tool_call_update` (`in_progress`, `completed`, `failed`) | one `TOOL_USE` per call at the first `in_progress` (or at the terminal update), then `TOOL_RESULT` (error flag in metadata on `failed`). An update whose `tool_call` was never seen is named from its ACP `kind` (`read`, `edit`, `execute` → `bash`, `fetch` → `webfetch`), never from its `title`; `search` is deliberately unmapped because OpenCode may give it to MCP tools, which must not be named `grep` (a human label such as a file path); with no such kind it is `tool` with `tool_name_unknown: true` in metadata, which the backend never flags in `tools_needing_approval` |
 | `plan` | `TOOL_USE` `todowrite` |
 | `usage_update` | not translated; the adapter reads `cost.amount` |
 | `available_commands_update`, `user_message_chunk`, `current_mode_update`, `config_option_update`, `session_info_update` | ignored |
@@ -330,12 +330,12 @@ Stateful translator from ACP `session/update` payloads to `SDKEvent` objects. On
 | `usage.cache_read` / `cache_write` | `cache_read_input_tokens` / `cache_creation_input_tokens` | `cachedReadTokens` / `cachedWriteTokens`; 0 when the usage object exists without them |
 | `usage.reasoning` | null | `thoughtTokens` if reported, else null |
 | `cost_usd`, `cost_source` (`"reported"` or null) | `total_cost_usd` (per turn, a fresh `ClaudeSDKClient` per message) | growth of the running session total from `usage_update.cost.amount` (title request included); null on the first reading of a session loaded in a new process, when the total is 0, fell or is unchanged |
-| `model` | model with most output tokens in `model_usage`, else init model, else configured | the model selected for the agent: the config model for built-in providers (`openai/gpt-5.6-luna`); for `openai_compatible` the selected id the backend keeps as the `custom` model's `name`, never `custom/...` (ACP names none) |
+| `model` | model with most output tokens in `model_usage`, else init model, else configured | the model selected for the agent: the config model for built-in providers (`openai/gpt-5.6-luna`); for `openai_compatible` the selected id the backend keeps as the `custom` model's key and `name` (the endpoint's full id, e.g. OpenRouter's `openai/gpt-5.6-luna`; the config model is `custom/openai/gpt-5.6-luna`), never `custom/...` (ACP names none) |
 | `engine`, `engine_version`, `image_version` | `claude-code`, CLI version, manifest image version | `opencode`, manifest/`--version`, manifest image version |
 | `duration_ms` | `duration_ms` | adapter wall clock, prompt sent to answer |
 | `num_turns` | `num_turns` | null |
 
-OpenCode adds `stop_reason` (the ACP `stopReason`, or `question`). On a mid-stream cancel the prompt answer carries no usage, so every usage key is null; the same on the `DONE` that parks a question. Tokens cover every model request of the turn (the deny re-prompt sums its prompts). `total_cost_usd` and `claude_code_version` stay emitted for the existing `MessageBubble.tsx` reader. The backend keeps these keys on the turn's agent message; see [Agent Sessions](../../application/agent_sessions/agent_sessions_tech.md).
+OpenCode adds `stop_reason` (the ACP `stopReason`, or `question`). On a mid-stream cancel the prompt answer carries no usage, so every usage key is null; the same on the `DONE` that parks a question. Tokens cover every model request of the turn (the deny re-prompt sums its prompts). An OpenCode turn that ends in an exception (engine exit, timeout, stream cancelled, any other error) still reports the usage gathered so far and its cost growth; reporting moves the cost baseline to the current reading and clears the run's usage, so no turn's cost or tokens land on a later turn. `total_cost_usd` and `claude_code_version` stay emitted (`MessageBubble.tsx` reads `cost_usd`, falling back to `total_cost_usd`). At most one row per turn carries these keys (agent row, else error row, else the canceled user row); usage-telemetry must find usage rows by the presence of the `engine` key, not by role. Uncovered: a done with no streaming events, and a backend exception before any agent row. See [Agent Sessions](../../application/agent_sessions/agent_sessions_tech.md).
 
 ### MCP Bridge Servers (OpenCode only)
 

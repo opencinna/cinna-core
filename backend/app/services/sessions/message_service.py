@@ -528,6 +528,10 @@ _ROW_OPENING_EVENT_TYPES = frozenset(
 # Lets A2A ``tasks/get`` report that turn as canceled rather than completed.
 TURN_CANCELED_META_KEY = "turn_canceled_at"
 
+# Set by env-core's OpenCode transformer on a tool event whose tool it could
+# not name; such a call is never flagged in ``tools_needing_approval``.
+TOOL_NAME_UNKNOWN_META_KEY = "tool_name_unknown"
+
 
 def merge_live_events(db_events: list[dict], live_events: list[dict]) -> list[dict]:
     """Append the live events newer than the stored ones.
@@ -1299,12 +1303,20 @@ class MessageService:
         session.commit()
 
     @staticmethod
-    def mark_turn_canceled_before_output(session: Session, session_id: UUID) -> None:
+    def mark_turn_canceled_before_output(
+        session: Session,
+        session_id: UUID,
+        usage_metadata: dict | None = None,
+    ) -> None:
         """Stamp ``TURN_CANCELED_META_KEY`` on the turn's newest delivered user row.
 
         For a turn interrupted before any agent output: it leaves no agent row
         to carry the ``user_interrupted`` status. Rows of turns queued behind
         it are still ``pending``, so the newest ``sent`` row is this turn's.
+
+        ``usage_metadata`` (the turn's forwarded usage/model keys) is merged
+        onto the same row: with no agent row and no error row, it is the one
+        row of the turn that carries them.
         """
         from sqlalchemy.orm.attributes import flag_modified
 
@@ -1322,6 +1334,10 @@ class MessageService:
             return
         row.message_metadata = {
             **(row.message_metadata or {}),
+            **{
+                k: v for k, v in (usage_metadata or {}).items()
+                if k in _FORWARDED_METADATA_KEYS
+            },
             TURN_CANCELED_META_KEY: datetime.now(UTC).isoformat(),
         }
         flag_modified(row, "message_metadata")
@@ -2571,9 +2587,14 @@ class MessageService:
         # lowercase, but agent_allowed_tools in DB may contain legacy PascalCase)
         tool_name_lower = tool_name.lower()
 
-        # Check if tool needs approval (not in pre-allowed or agent's allowed_tools)
+        # Check if tool needs approval (not in pre-allowed or agent's allowed_tools).
+        # A call env-core could not name (``tool_name_unknown``: an OpenCode
+        # update whose tool_call was never seen) is never flagged: its
+        # placeholder name is not a tool anyone could allow.
         agent_allowed_lower = {t.lower() for t in agent_allowed_tools}
+        name_unknown = bool((event.get("metadata") or {}).get(TOOL_NAME_UNKNOWN_META_KEY))
         needs_approval = (
+            not name_unknown and
             tool_name_lower not in PRE_ALLOWED_TOOLS and
             tool_name_lower not in agent_allowed_lower
         )
@@ -3378,6 +3399,9 @@ class MessageService:
             "external_session_id": external_session_id,
             "mode": session_mode,
         }
+        # Set once a system error row took the turn's usage keys, so the
+        # canceled-turn marker in ``finally`` does not write them a second time.
+        usage_on_error_row = False
 
         # Webapp action tracking: accumulate assistant text to scan for action tags mid-stream.
         # We track how many characters of the buffer have already been scanned so we only
@@ -3468,7 +3492,7 @@ class MessageService:
                                     )
                         await asyncio.to_thread(_clear_corrupted_session)
 
-                    # Save error as a system message in the chat. Exactly one
+                    # Save error as a system message in the chat. At most one
                     # row per turn carries the usage keys: the agent row when
                     # one exists (``finally`` seals it with them), otherwise
                     # this error row.
@@ -3490,6 +3514,8 @@ class MessageService:
                                 status="error",
                             )
                     await asyncio.to_thread(_save_error_message)
+                    if agent_message_id is None:
+                        usage_on_error_row = True
 
                     await _emit_activity_event(
                         EventType.STREAM_ERROR, session_id, environment_id,
@@ -3951,10 +3977,18 @@ class MessageService:
                 or active_streaming_manager.is_interrupt_requested_nowait(session_id)
             ):
                 # Stopped before any output: no agent row carries the
-                # interrupt, so mark the turn's user row instead.
+                # interrupt (or the turn's usage keys), so mark the turn's
+                # user row instead.
+                canceled_usage = {} if usage_on_error_row else {
+                    k: v for k, v in response_metadata.items()
+                    if k in _FORWARDED_METADATA_KEYS
+                }
+
                 def _mark_canceled() -> None:
                     with get_fresh_db_session() as db:
-                        MessageService.mark_turn_canceled_before_output(db, session_id)
+                        MessageService.mark_turn_canceled_before_output(
+                            db, session_id, usage_metadata=canceled_usage
+                        )
 
                 try:
                     await asyncio.to_thread(_mark_canceled)
