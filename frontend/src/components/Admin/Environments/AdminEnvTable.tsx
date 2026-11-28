@@ -22,265 +22,20 @@ import {
 import { Checkbox } from "@/components/ui/checkbox"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
-import {
-  Tooltip,
-  TooltipContent,
-  TooltipTrigger,
-} from "@/components/ui/tooltip"
-import { Copy, Check, AlertTriangle } from "lucide-react"
-import { revisionLabel } from "@/utils/bundleRevision"
 import { AdminEnvBulkRebuildDialog } from "./AdminEnvBulkRebuildDialog"
+import {
+  BundleCell,
+  DateCell,
+  ImageTagCell,
+  InUseBadge,
+  ModelHealthCell,
+  StaleBadge,
+  StatusBadge,
+  TRANSITIONAL_STATUSES,
+  VersionCell,
+} from "./AdminEnvCells"
 
-// ---------------------------------------------------------------------------
-// Status badge helpers
-// ---------------------------------------------------------------------------
-
-export const TRANSITIONAL_STATUSES = new Set([
-  "creating",
-  "building",
-  "initializing",
-  "starting",
-  "rebuilding",
-  "activating",
-])
-
-function StatusBadge({ status }: { status: string }) {
-  const colors: Record<string, string> = {
-    running:
-      "bg-emerald-100 text-emerald-800 dark:bg-emerald-900 dark:text-emerald-200",
-    stopped:
-      "bg-neutral-100 text-neutral-700 dark:bg-neutral-800 dark:text-neutral-300",
-    suspended:
-      "bg-slate-100 text-slate-700 dark:bg-slate-800 dark:text-slate-300",
-    error: "bg-red-100 text-red-800 dark:bg-red-900 dark:text-red-200",
-    deprecated:
-      "bg-muted text-muted-foreground",
-  }
-  const amber =
-    "bg-amber-100 text-amber-800 dark:bg-amber-900 dark:text-amber-200"
-  const cls = TRANSITIONAL_STATUSES.has(status)
-    ? amber
-    : (colors[status] ?? amber)
-
-  return (
-    <span
-      className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-xs font-medium ${cls}`}
-    >
-      {TRANSITIONAL_STATUSES.has(status) && (
-        <span className="relative flex h-2 w-2">
-          <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-amber-400 opacity-75" />
-          <span className="relative inline-flex rounded-full h-2 w-2 bg-amber-500" />
-        </span>
-      )}
-      {status}
-    </span>
-  )
-}
-
-function StaleBadge({
-  isStale,
-  currentTag,
-  expectedTag,
-}: {
-  isStale: boolean
-  currentTag: string | null
-  expectedTag: string | null
-}) {
-  if (!isStale) return null
-  const shortCurrent = currentTag?.split(":").pop()?.slice(0, 12) ?? "none"
-  const shortExpected = expectedTag?.split(":").pop()?.slice(0, 12) ?? "unknown"
-  return (
-    <Tooltip>
-      <TooltipTrigger asChild>
-        <span className="inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-xs font-medium bg-orange-100 text-orange-800 dark:bg-orange-900 dark:text-orange-200 cursor-default">
-          Stale
-        </span>
-      </TooltipTrigger>
-      <TooltipContent>
-        <p className="font-mono text-xs">
-          current: {shortCurrent}
-        </p>
-        <p className="font-mono text-xs">
-          expected: {shortExpected}
-        </p>
-      </TooltipContent>
-    </Tooltip>
-  )
-}
-
-function ModelHealthCell({ warning }: { warning: boolean }) {
-  if (!warning) return <span className="text-xs text-muted-foreground">OK</span>
-  return (
-    <Tooltip>
-      <TooltipTrigger asChild>
-        <span className="inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-xs font-medium bg-orange-100 text-orange-800 dark:bg-orange-900 dark:text-orange-200 cursor-default">
-          <AlertTriangle className="h-3 w-3" />
-          Model
-        </span>
-      </TooltipTrigger>
-      <TooltipContent>
-        <p className="text-xs">
-          A configured AI model is deprecated or unavailable. Owner should
-          reconfigure / restart this environment.
-        </p>
-      </TooltipContent>
-    </Tooltip>
-  )
-}
-
-/**
- * Bundle provenance for one env row.
- *
- * Three shapes:
- *  - non-bundle agent (``bundle_id`` null) → em dash
- *  - publisher install → bundle ID only, never an update badge (a publisher is
- *    the source of the revision, so it can't be "behind" it)
- *  - consumer install → bundle ID + installed revision, plus an amber
- *    ``→ v1.5`` badge when a newer bundle revision exists
- *
- * Deliberately amber and arrow-shaped rather than reusing the orange "Stale"
- * badge: bundle revision drift and container image staleness are different
- * axes (apply-update vs. rebuild) and must not read as the same problem.
- */
-function BundleCell({ env }: { env: AdminAgentEnvironmentPublic }) {
-  if (!env.bundle_id) {
-    return <span className="text-muted-foreground text-xs">—</span>
-  }
-
-  // Publisher rows are bundle ID only: a publisher *is* the source of the
-  // revision, so neither "installed at" nor "behind" means anything there.
-  const installedLabel = env.is_publisher_install
-    ? null
-    : revisionLabel(
-        env.installed_revision_version,
-        env.installed_revision_number,
-      )
-  const latestLabel = revisionLabel(
-    env.latest_revision_version,
-    env.latest_revision_number,
-  )
-  const showUpdate = !!env.update_available && !env.is_publisher_install
-
-  return (
-    <div className="space-y-0.5">
-      <Tooltip>
-        <TooltipTrigger asChild>
-          <p className="font-mono text-xs truncate max-w-[160px] cursor-default">
-            {env.bundle_id}
-          </p>
-        </TooltipTrigger>
-        <TooltipContent>
-          <p className="font-mono text-xs">{env.bundle_id}</p>
-          {env.is_publisher_install && (
-            <p className="text-xs">Publisher install</p>
-          )}
-          {!env.is_publisher_install && env.update_mode && (
-            <p className="text-xs">Update mode: {env.update_mode}</p>
-          )}
-        </TooltipContent>
-      </Tooltip>
-      {(installedLabel || (showUpdate && latestLabel)) && (
-        <div className="flex items-center gap-1">
-          {installedLabel && (
-            <Badge variant="outline" className="text-[10px] font-mono px-1 py-0">
-              {installedLabel}
-            </Badge>
-          )}
-          {showUpdate && latestLabel && (
-            <Tooltip>
-              <TooltipTrigger asChild>
-                <span className="inline-flex items-center rounded-full px-1.5 py-0.5 text-[10px] font-medium font-mono bg-amber-100 text-amber-800 dark:bg-amber-900 dark:text-amber-200 cursor-default">
-                  → {latestLabel}
-                </span>
-              </TooltipTrigger>
-              <TooltipContent>
-                <p className="text-xs">
-                  A newer bundle revision has been published. Resolved by
-                  applying the update, not by rebuilding the image.
-                </p>
-              </TooltipContent>
-            </Tooltip>
-          )}
-        </div>
-      )}
-    </div>
-  )
-}
-
-function InUseBadge({ inUse, count }: { inUse: boolean; count: number }) {
-  if (!inUse) return <span className="text-xs text-muted-foreground">No</span>
-  return (
-    <Tooltip>
-      <TooltipTrigger asChild>
-        <span className="inline-flex items-center gap-1 text-xs font-medium text-blue-700 dark:text-blue-300 cursor-default">
-          <span className="relative flex h-2 w-2">
-            <span className="animate-pulse absolute inline-flex h-full w-full rounded-full bg-blue-400 opacity-75" />
-            <span className="relative inline-flex rounded-full h-2 w-2 bg-blue-500" />
-          </span>
-          In use
-        </span>
-      </TooltipTrigger>
-      <TooltipContent>
-        <p className="text-xs">{count} active session{count !== 1 ? "s" : ""}</p>
-      </TooltipContent>
-    </Tooltip>
-  )
-}
-
-function ImageTagCell({ tag }: { tag: string | null }) {
-  const [copied, setCopied] = useState(false)
-  if (!tag) return <span className="text-muted-foreground text-xs">—</span>
-  const tagParts = tag.split(":")
-  const shortHash = (tagParts.length > 1 ? tagParts[tagParts.length - 1] ?? tag : tag).slice(0, 12)
-
-  const handleCopy = () => {
-    void navigator.clipboard.writeText(tag)
-    setCopied(true)
-    setTimeout(() => setCopied(false), 1500)
-  }
-
-  return (
-    <Tooltip>
-      <TooltipTrigger asChild>
-        <span className="group inline-flex items-center gap-1 font-mono text-xs cursor-default">
-          {shortHash}
-          <button
-            onClick={handleCopy}
-            className="opacity-0 group-hover:opacity-100 transition-opacity ml-0.5"
-            aria-label="Copy image tag"
-          >
-            {copied ? (
-              <Check className="h-3 w-3 text-emerald-500" />
-            ) : (
-              <Copy className="h-3 w-3 text-muted-foreground" />
-            )}
-          </button>
-        </span>
-      </TooltipTrigger>
-      <TooltipContent>
-        <p className="font-mono text-xs">{tag}</p>
-      </TooltipContent>
-    </Tooltip>
-  )
-}
-
-function FormattedDate({ date }: { date: string | null }) {
-  if (!date) return <span className="text-muted-foreground text-xs">—</span>
-  const d = new Date(date)
-  return (
-    <Tooltip>
-      <TooltipTrigger asChild>
-        <span className="text-xs cursor-default">
-          {d.toLocaleDateString(undefined, { month: "short", day: "numeric" })}{" "}
-          {d.toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" })}
-        </span>
-      </TooltipTrigger>
-      <TooltipContent>
-        <p className="text-xs">{d.toISOString()}</p>
-      </TooltipContent>
-    </Tooltip>
-  )
-}
+export { TRANSITIONAL_STATUSES }
 
 // ---------------------------------------------------------------------------
 // Column definitions
@@ -328,18 +83,6 @@ const columns = [
       </div>
     ),
   }),
-  columnHelper.accessor("bundle_id", {
-    header: "Bundle",
-    cell: ({ row }) => <BundleCell env={row.original} />,
-  }),
-  columnHelper.accessor("instance_name", {
-    header: "Instance",
-    cell: (info) => (
-      <span className="text-sm truncate max-w-[120px] block">
-        {info.getValue()}
-      </span>
-    ),
-  }),
   columnHelper.accessor("env_name", {
     header: "Template",
     cell: (info) => (
@@ -352,6 +95,53 @@ const columns = [
     header: "Status",
     cell: (info) => <StatusBadge status={info.getValue()} />,
   }),
+  columnHelper.accessor("is_stale", {
+    header: "Stale",
+    cell: ({ row }) => (
+      <StaleBadge
+        isStale={row.original.is_stale}
+        currentTag={row.original.current_image_tag ?? null}
+        expectedTag={row.original.expected_image_tag ?? null}
+      />
+    ),
+  }),
+  // The image axis reads as one group and sits in the first viewport: Stale,
+  // then what the row really runs (image, OpenCode, Claude Code) against
+  // what its template expects.
+  columnHelper.accessor("image_version", {
+    header: "Image",
+    cell: ({ row }) => (
+      <VersionCell
+        live={row.original.image_version}
+        expected={row.original.expected_image_version}
+        readAt={row.original.runtime_manifest_at}
+      />
+    ),
+  }),
+  columnHelper.accessor("opencode_version", {
+    header: "OpenCode",
+    cell: ({ row }) => (
+      <VersionCell
+        live={row.original.opencode_version}
+        expected={row.original.expected_opencode_version}
+        readAt={row.original.runtime_manifest_at}
+      />
+    ),
+  }),
+  columnHelper.accessor("claude_code_version", {
+    header: "Claude Code",
+    cell: ({ row }) => {
+      const sdk = row.original.claude_agent_sdk_version || null
+      return (
+        <VersionCell
+          live={row.original.claude_code_version}
+          expected={row.original.expected_claude_code_version}
+          readAt={row.original.runtime_manifest_at}
+          extra={sdk ? `SDK ${sdk}` : null}
+        />
+      )
+    },
+  }),
   columnHelper.accessor("in_use", {
     header: "In use",
     cell: ({ row }) => (
@@ -361,14 +151,16 @@ const columns = [
       />
     ),
   }),
-  columnHelper.accessor("is_stale", {
-    header: "Stale",
-    cell: ({ row }) => (
-      <StaleBadge
-        isStale={row.original.is_stale}
-        currentTag={row.original.current_image_tag ?? null}
-        expectedTag={row.original.expected_image_tag ?? null}
-      />
+  columnHelper.accessor("bundle_id", {
+    header: "Bundle",
+    cell: ({ row }) => <BundleCell env={row.original} />,
+  }),
+  columnHelper.accessor("instance_name", {
+    header: "Instance",
+    cell: (info) => (
+      <span className="text-sm truncate max-w-[120px] block">
+        {info.getValue()}
+      </span>
     ),
   }),
   columnHelper.accessor("model_health_warning", {
@@ -381,17 +173,13 @@ const columns = [
     header: "Current tag",
     cell: (info) => <ImageTagCell tag={info.getValue() ?? null} />,
   }),
-  columnHelper.accessor("expected_image_tag", {
-    header: "Expected tag",
-    cell: (info) => <ImageTagCell tag={info.getValue() ?? null} />,
-  }),
   columnHelper.accessor("last_build_at", {
     header: "Last built",
-    cell: (info) => <FormattedDate date={info.getValue() ?? null} />,
+    cell: (info) => <DateCell date={info.getValue() ?? null} />,
   }),
   columnHelper.accessor("last_activity_at", {
     header: "Last activity",
-    cell: (info) => <FormattedDate date={info.getValue() ?? null} />,
+    cell: (info) => <DateCell date={info.getValue() ?? null} />,
   }),
 ]
 
@@ -407,6 +195,12 @@ interface AdminEnvTableProps {
   onRowSelectionChange: OnChangeFn<RowSelectionState>
   pagination: PaginationState
   onPaginationChange: OnChangeFn<PaginationState>
+  /**
+   * Resets every filter. Passed only while a filter is active: version facets
+   * make an empty combination likely, and the empty row then says so and
+   * offers the way back.
+   */
+  onClearFilters?: () => void
 }
 
 export function AdminEnvTable({
@@ -417,6 +211,7 @@ export function AdminEnvTable({
   onRowSelectionChange,
   pagination,
   onPaginationChange,
+  onClearFilters,
 }: AdminEnvTableProps) {
   const [confirmOpen, setConfirmOpen] = useState(false)
 
@@ -513,7 +308,21 @@ export function AdminEnvTable({
                   colSpan={columns.length}
                   className="h-32 text-center text-muted-foreground text-sm"
                 >
-                  No environments found.
+                  {onClearFilters ? (
+                    <>
+                      No environments match these filters.{" "}
+                      <Button
+                        variant="link"
+                        size="sm"
+                        className="h-auto px-0"
+                        onClick={onClearFilters}
+                      >
+                        Clear filters
+                      </Button>
+                    </>
+                  ) : (
+                    "No environments found."
+                  )}
                 </TableCell>
               </TableRow>
             ) : (

@@ -11,6 +11,12 @@ Three scenario-based tests covering the full surface:
   3. Rebuild          — single rebuild (404, success, SecurityEvent audit),
                         bulk rebuild (queued/skipped breakdown, cap enforcement,
                         SecurityEvent audit).
+  4. Runtime versions — recorded image / engine versions against the
+                        template's expected ones, versions_current, the version
+                        filters ("unknown" = never recorded), outdated_count,
+                        version_facets and the template summary (core engine
+                        upgrade §3.5). Unit tests for the recording itself live
+                        in tests/unit/test_env_runtime_manifest_recording.py.
 """
 
 import uuid
@@ -906,12 +912,19 @@ def test_admin_environments_response_contract(
         "template_hash_current", "template_hash_expected",
         "is_stale", "in_use", "active_sessions_count", "last_build_at",
         "sync_active",
+        "image_version", "expected_image_version", "opencode_version",
+        "expected_opencode_version", "claude_code_version",
+        "expected_claude_code_version", "claude_agent_sdk_version",
+        "runtime_manifest_at", "versions_current",
     ]
     for f in admin_fields:
         assert f in row, f"Missing admin field: {f}"
 
     # --- AdminAgentEnvironmentsPublic top-level fields ---
-    top_fields = ["data", "count", "stale_count", "in_use_count", "templates"]
+    top_fields = [
+        "data", "count", "stale_count", "in_use_count", "templates",
+        "outdated_count", "version_facets",
+    ]
     for f in top_fields:
         assert f in body, f"Missing top-level field: {f}"
 
@@ -920,8 +933,188 @@ def test_admin_environments_response_contract(
     assert len(templates) >= 1  # at least our test template
     for tmpl in templates:
         tmpl_fields = ["env_name", "expected_image_tag", "expected_hash",
-                       "total_envs", "stale_envs"]
+                       "total_envs", "stale_envs", "image_version", "opencode_version",
+                       "claude_code_version", "claude_agent_sdk_version", "outdated_envs"]
         for f in tmpl_fields:
             assert f in tmpl, f"Missing template field: {f}"
         assert isinstance(tmpl["total_envs"], int)
         assert isinstance(tmpl["stale_envs"], int)
+
+
+# ---------------------------------------------------------------------------
+# Runtime versions (core engine upgrade §3.5)
+# ---------------------------------------------------------------------------
+
+_VERSIONED_DOCKERFILE = """FROM python:3.12-slim
+LABEL env.version="2.0.0"
+# >>> cinna-pins
+ARG OPENCODE_VERSION=2.2.5
+ARG CLAUDE_CODE_VERSION=2.1.318
+ARG CLAUDE_AGENT_SDK_VERSION=0.2.178
+# <<< cinna-pins
+"""
+
+
+def _runtime_manifest(image=None, opencode=None, claude_code=None, sdk=None) -> dict:
+    """GET /runtime/manifest as env-core answers it (image version from the file only)."""
+    return {
+        "manifest": {"schema": 1, "image_version": image} if image else None,
+        "live": {"opencode": opencode, "claude_code_cli": claude_code, "claude_agent_sdk": sdk},
+    }
+
+
+def _agent_env_with(client, headers, adapter, manifest: dict) -> str:
+    """Create an agent whose env start records ``manifest``; return the env id."""
+    adapter.runtime_manifest = manifest
+    agent = create_agent_via_api(client, headers)
+    drain_tasks()
+    return list_environments(client, headers, agent["id"])["data"][0]["id"]
+
+
+def _ids(body: dict) -> set[str]:
+    return {r["id"] for r in body["data"]}
+
+
+def test_admin_environments_runtime_versions(
+    client: TestClient,
+    superuser_token_headers: dict[str, str],
+    tmp_path: Path,
+    patch_environment_adapter,
+) -> None:
+    """
+    Runtime versions in the admin console:
+      1.  Four envs record different runtime manifests on start
+      2.  Rows carry recorded vs expected versions; versions_current only when
+          image, OpenCode and Claude Code are all recorded and equal expected
+      3.  Each version filter, exact, with "unknown" matching never recorded
+      4.  versions_current filter both ways
+      5.  outdated_count follows the filters (like stale_count) and ignores
+          skip/limit
+      6.  version_facets cover the whole fleet whatever the filter, newest
+          semver first, "unknown" last
+      7.  Template summary: expected versions and outdated_envs
+      8.  A template without a Dockerfile: expected versions None, never current
+    """
+    headers = superuser_token_headers
+    adapter = patch_environment_adapter._test_adapter
+    env_name = settings.DEFAULT_AGENT_ENV_NAME
+
+    # ── 1. Four envs, four runtimes ───────────────────────────────────────
+    current = _agent_env_with(client, headers, adapter, _runtime_manifest("2.0.0", "2.2.5", "2.1.318", "0.2.178"))
+    pre_versioning = _agent_env_with(client, headers, adapter, _runtime_manifest(None, "1.19.3", "2.0.72", "0.1.18"))
+    never_read = _agent_env_with(client, headers, adapter, _runtime_manifest())
+    odd = _agent_env_with(client, headers, adapter, _runtime_manifest("1.10.0", "2.10.0", "2.1.32", "0.2.100"))
+    mine = {current, pre_versioning, never_read, odd}
+
+    templates_tmp = tmp_path / "templates_versions"
+    (templates_tmp / env_name).mkdir(parents=True)
+    (templates_tmp / env_name / "Dockerfile").write_text(_VERSIONED_DOCKERFILE)
+    patch1, patch2 = _patch_templates_dir(templates_tmp)
+
+    with patch1, patch2:
+        body = _admin_list(client, headers, limit=500)
+        rows = {r["id"]: r for r in body["data"] if r["id"] in mine}
+        assert set(rows) == mine
+
+        # ── 2. Recorded vs expected ───────────────────────────────────────
+        row = rows[current]
+        assert row["image_version"] == "2.0.0"
+        assert row["expected_image_version"] == "2.0.0"
+        assert row["opencode_version"] == "2.2.5"
+        assert row["expected_opencode_version"] == "2.2.5"
+        assert row["claude_code_version"] == "2.1.318"
+        assert row["expected_claude_code_version"] == "2.1.318"
+        assert row["claude_agent_sdk_version"] == "0.2.178"
+        assert row["runtime_manifest_at"] is not None
+        assert row["versions_current"] is True
+
+        assert rows[pre_versioning]["image_version"] is None  # no manifest file: never invented
+        assert rows[pre_versioning]["opencode_version"] == "1.19.3"
+        assert rows[pre_versioning]["versions_current"] is False
+        assert rows[never_read]["opencode_version"] is None
+        assert rows[never_read]["claude_code_version"] is None
+        assert rows[never_read]["versions_current"] is False
+        assert rows[odd]["versions_current"] is False
+
+        # ── 3. Version filters ────────────────────────────────────────────
+        assert _ids(_admin_list(client, headers, image_version="2.0.0")) & mine == {current}
+        assert _ids(_admin_list(client, headers, image_version="unknown")) & mine == {pre_versioning, never_read}
+        assert _ids(_admin_list(client, headers, opencode_version="1.19.3")) & mine == {pre_versioning}
+        assert _ids(_admin_list(client, headers, opencode_version="2.2")) & mine == set()  # exact, not prefix
+        assert _ids(_admin_list(client, headers, claude_code_version="unknown")) & mine == {never_read}
+        assert _ids(_admin_list(client, headers, claude_code_version="2.1.32")) & mine == {odd}
+        combined = _admin_list(client, headers, image_version="unknown", opencode_version="unknown")
+        assert _ids(combined) & mine == {never_read}
+
+        # ── 4. versions_current ───────────────────────────────────────────
+        current_only = _admin_list(client, headers, versions_current=True)
+        assert _ids(current_only) & mine == {current}
+        assert all(r["versions_current"] is True for r in current_only["data"])
+        outdated_only = _admin_list(client, headers, versions_current=False)
+        assert _ids(outdated_only) & mine == {pre_versioning, never_read, odd}
+
+        # ── 5. outdated_count follows filters, not pages ──────────────────
+        everything = _admin_list(client, headers, limit=500)
+        assert everything["outdated_count"] == sum(1 for r in everything["data"] if not r["versions_current"])
+        first_page = _admin_list(client, headers, limit=1)
+        assert len(first_page["data"]) == 1
+        assert first_page["outdated_count"] == everything["outdated_count"]
+        assert first_page["count"] == everything["count"]
+        assert _admin_list(client, headers, versions_current=True)["outdated_count"] == 0
+        assert _admin_list(client, headers, opencode_version="1.19.3")["outdated_count"] == 1
+        assert _admin_list(client, headers, skip=1000)["outdated_count"] == everything["outdated_count"]
+
+        # ── 6. version_facets: whole fleet, newest first, unknown last ────
+        for filtered in (everything, _admin_list(client, headers, image_version="2.0.0", limit=1)):
+            facets = filtered["version_facets"]
+            assert set(facets) == {"image_versions", "opencode_versions", "claude_code_versions"}
+
+            def _mine(values: list[str], wanted: list[str]) -> list[str]:
+                return [v for v in values if v in wanted]
+
+            assert _mine(facets["image_versions"], ["2.0.0", "1.10.0", "unknown"]) == ["2.0.0", "1.10.0", "unknown"]
+            assert _mine(facets["opencode_versions"], ["2.10.0", "2.2.5", "1.19.3", "unknown"]) == [
+                "2.10.0", "2.2.5", "1.19.3", "unknown",
+            ]
+            assert _mine(facets["claude_code_versions"], ["2.1.318", "2.1.32", "2.0.72", "unknown"]) == [
+                "2.1.318", "2.1.32", "2.0.72", "unknown",
+            ]
+            for values in facets.values():
+                assert values[-1] == "unknown"
+                assert len(values) == len(set(values))
+
+        # ── 7. Template summary ───────────────────────────────────────────
+        template = next(t for t in everything["templates"] if t["env_name"] == env_name)
+        assert template["image_version"] == "2.0.0"
+        assert template["opencode_version"] == "2.2.5"
+        assert template["claude_code_version"] == "2.1.318"
+        assert template["claude_agent_sdk_version"] == "0.2.178"
+        of_template = _admin_list(client, headers, template_name=env_name, limit=500)
+        assert template["outdated_envs"] == sum(1 for r in of_template["data"] if not r["versions_current"])
+        assert template["outdated_envs"] >= 3
+
+    # ── 8. No template on disk: nothing is current ────────────────────────
+    empty_templates = tmp_path / "templates_none"
+    empty_templates.mkdir()
+    patch1, patch2 = _patch_templates_dir(empty_templates)
+    with patch1, patch2:
+        row = next(r for r in _admin_list(client, headers, limit=500)["data"] if r["id"] == current)
+        assert row["image_version"] == "2.0.0"
+        assert row["expected_image_version"] is None
+        assert row["expected_opencode_version"] is None
+        assert row["expected_claude_code_version"] is None
+        assert row["versions_current"] is False
+
+
+def test_admin_environments_version_filter_validation(
+    client: TestClient,
+    superuser_token_headers: dict[str, str],
+) -> None:
+    """versions_current must be a boolean; the version filters are plain strings."""
+    r = client.get(_BASE + "/", headers=superuser_token_headers, params={"versions_current": "maybe"})
+    assert r.status_code == 422
+
+    body = _admin_list(client, superuser_token_headers, image_version="no-such-version")
+    assert body["data"] == []
+    assert body["count"] == 0
+    assert body["outdated_count"] == 0

@@ -158,8 +158,8 @@ class TestCrossSDKConfigGeneration:
 class TestOpenCodeConfigStructure:
     """Verify structure of generated opencode.json config files."""
 
-    def test_config_has_tools_section(self, tmp_path):
-        """Generated config enables built-in tools."""
+    @staticmethod
+    def _generate(tmp_path):
         from app.services.environments.environment_lifecycle import EnvironmentLifecycleManager
 
         mgr = EnvironmentLifecycleManager()
@@ -167,60 +167,46 @@ class TestOpenCodeConfigStructure:
             sdk_building="opencode/anthropic",
             sdk_conversation="opencode/anthropic",
         )
-
         mgr._generate_opencode_config_files(
             tmp_path, env, anthropic_api_key="sk-ant-test",
         )
-
-        config = json.loads(
-            (tmp_path / "app" / "core" / ".opencode" / "conversation" / "opencode.json").read_text()
+        opencode_dir = tmp_path / "app" / "core" / ".opencode"
+        return (
+            json.loads((opencode_dir / "building" / "opencode.json").read_text()),
+            json.loads((opencode_dir / "conversation" / "opencode.json").read_text()),
         )
-        tools = config.get("tools", {})
-        for tool in ("bash", "read", "write", "edit", "glob", "grep"):
-            assert tools.get(tool) is True, f"Tool '{tool}' should be enabled"
+
+    def test_config_is_native_opencode_2_shape(self, tmp_path):
+        """OpenCode 2 config: no 1.x keys; built-ins come from the permission ruleset."""
+        _, config = self._generate(tmp_path)
+
+        for legacy_key in ("$schema", "tools", "server", "permission", "provider"):
+            assert legacy_key not in config, legacy_key
+        # Ordered ruleset, last match wins: the catch-all allow comes first.
+        assert config["permissions"][0] == {"action": "*", "resource": "*", "effect": "allow"}
+        assert config["providers"]["anthropic"]["settings"]["apiKey"] == "sk-ant-test"
+        assert config["model"].startswith("anthropic/")
+        assert config["plugins"] == ["-opencode.config.compatibility"]
+        assert {"action": "provider.use", "resource": "opencode", "effect": "deny"} in config["policies"]
+        assert config["update"] == "disable"
+        assert config["skills"] == ["/root/.claude/skills"]
 
     def test_config_has_mcp_bridges(self, tmp_path):
-        """Generated config includes MCP bridge servers."""
-        from app.services.environments.environment_lifecycle import EnvironmentLifecycleManager
+        """MCP bridge servers live under `mcp.servers`, Code Mode off."""
+        _, config = self._generate(tmp_path)
 
-        mgr = EnvironmentLifecycleManager()
-        env = _make_environment(
-            sdk_building="opencode/anthropic",
-            sdk_conversation="opencode/anthropic",
-        )
+        servers = config["mcp"]["servers"]
+        assert set(servers) == {"knowledge", "cinna"}, "the agent_task bridge was replaced by cinna"
+        for name, entry in servers.items():
+            assert entry["codemode"] is False, name
+            assert entry["type"] == "local", name
 
-        mgr._generate_opencode_config_files(
-            tmp_path, env, anthropic_api_key="sk-ant-test",
-        )
+    def test_modes_point_at_their_own_runtime_agents_md(self, tmp_path):
+        """One `opencode acp` per mode (no ports): each reads its own AGENTS.md."""
+        building_config, conv_config = self._generate(tmp_path)
 
-        config = json.loads(
-            (tmp_path / "app" / "core" / ".opencode" / "conversation" / "opencode.json").read_text()
-        )
-        mcp = config.get("mcp", {})
-        assert "knowledge" in mcp, "knowledge MCP bridge missing"
-        assert "cinna" in mcp, "cinna MCP bridge missing"
-        assert "agent_task" not in mcp, "the agent_task bridge was replaced by cinna"
-
-    def test_config_has_server_ports(self, tmp_path):
-        """Building and conversation configs use different ports."""
-        from app.services.environments.environment_lifecycle import EnvironmentLifecycleManager
-
-        mgr = EnvironmentLifecycleManager()
-        env = _make_environment(
-            sdk_building="opencode/anthropic",
-            sdk_conversation="opencode/anthropic",
-        )
-
-        mgr._generate_opencode_config_files(
-            tmp_path, env, anthropic_api_key="sk-ant-test",
-        )
-
-        opencode_dir = tmp_path / "app" / "core" / ".opencode"
-        building_config = json.loads((opencode_dir / "building" / "opencode.json").read_text())
-        conv_config = json.loads((opencode_dir / "conversation" / "opencode.json").read_text())
-
-        assert building_config["server"]["port"] == 4096
-        assert conv_config["server"]["port"] == 4097
+        assert building_config["instructions"] == ["/tmp/.opencode_building/AGENTS.md"]
+        assert conv_config["instructions"] == ["/tmp/.opencode_conversation/AGENTS.md"]
 
     def test_config_file_permissions(self, tmp_path):
         """Config files have restricted permissions (0600)."""

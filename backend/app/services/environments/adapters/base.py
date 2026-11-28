@@ -243,6 +243,26 @@ class EnvironmentAdapter(ABC):
         pass
 
     @abstractmethod
+    async def get_runtime_manifest(self) -> dict:
+        """Read what the running environment runs (env-core ``GET /runtime/manifest``).
+
+        Returns:
+            ``{"manifest": <image manifest JSON or None>, "live": {"opencode":
+            str|None, "claude_code_cli": str|None, "claude_agent_sdk":
+            str|None}}``. ``manifest`` is ``/etc/cinna/image-manifest.json``
+            (None on an image built before versioning); ``live`` comes from
+            the binaries in the container.
+
+        Raises:
+            EndpointUnsupportedError: the container answered 404 — its
+                ``/app/core`` predates the route.
+            Exception: any other failure (unreachable, timeout, bad JSON).
+
+            The lifecycle records nothing on either; stored values stay.
+        """
+        pass
+
+    @abstractmethod
     async def get_status(self) -> str:
         """
         Get current environment status.

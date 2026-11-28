@@ -383,6 +383,34 @@ class DockerEnvironmentAdapter(EnvironmentAdapter, LocalFilesAccessInterface):
                 timestamp=datetime.now(UTC)
             )
 
+    async def get_runtime_manifest(self) -> dict:
+        """Fetch ``GET /runtime/manifest`` from env-core.
+
+        A 404 is a core that predates the route
+        (:class:`EndpointUnsupportedError`); anything else that fails raises a
+        plain exception. The caller never invents values from a failed read.
+        """
+        try:
+            async with httpx.AsyncClient() as client:
+                response = await client.get(
+                    f"{self.base_url}/runtime/manifest",
+                    headers=self._get_headers(),
+                    timeout=10.0,
+                )
+                response.raise_for_status()
+                data = response.json()
+        except httpx.HTTPStatusError as e:
+            if e.response.status_code == 404:
+                raise EndpointUnsupportedError("/runtime/manifest") from e
+            raise Exception(f"Failed to get runtime manifest: {e}") from e
+        except httpx.HTTPError as e:
+            raise Exception(f"Failed to get runtime manifest: {e}") from e
+        except ValueError as e:
+            raise Exception(f"Runtime manifest is not JSON: {e}") from e
+        if not isinstance(data, dict):
+            raise Exception("Runtime manifest response is not an object")
+        return data
+
     async def get_status(self) -> str:
         """
         Get container status.

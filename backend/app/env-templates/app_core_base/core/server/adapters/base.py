@@ -205,6 +205,7 @@ class BaseSDKAdapter(ABC):
         mode: str = "conversation",
         session_state: Optional[dict] = None,
         skills_changed: bool = False,
+        session_protocol: Optional[str] = None,
     ) -> AsyncIterator[SDKEvent]:
         """
         Send a message and stream responses as SDKEvents.
@@ -223,6 +224,10 @@ class BaseSDKAdapter(ABC):
                 skill root for this message. Adapters that memoize the skill
                 list (OpenCode) must invalidate it; adapters that rescan per
                 message (Claude Code) can ignore it.
+            session_protocol: The backend's marker for how ``session_id`` was
+                created (``"acp"`` = by the OpenCode 2 adapter; ``None`` = an
+                older engine). OpenCode never loads an id without the marker;
+                Claude Code ignores it.
 
         Yields:
             SDKEvent objects representing adapter responses

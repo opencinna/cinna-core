@@ -204,6 +204,14 @@ class SessionStreamProcessor:
                 exc_info=True,
             )
 
+    def _read_external_session_id(self) -> str | None:
+        """Return the engine session id currently stored on the session row."""
+        with self.get_fresh_db_session() as db:
+            chat_session = db.get(ChatSession, self.session_id)
+            if chat_session is None:
+                return None
+            return (chat_session.session_metadata or {}).get("external_session_id")
+
     async def _process_inner(self) -> str:
         """Core pipeline: collect → context → mark sent → stream → return.
 
@@ -370,6 +378,12 @@ class SessionStreamProcessor:
                     "%s Batch %d/%d: LLM stream for session %s",
                     self.log_prefix, batch_idx + 1, len(batches), self.session_id,
                 )
+
+                # Re-read per batch: an earlier batch of this run may have
+                # captured or reset the engine session id, and sending the
+                # stale one would make the engine reset again.
+                if batch_idx > 0:
+                    external_session_id = self._read_external_session_id()
 
                 try:
                     async for event in MessageService.stream_message_with_events(

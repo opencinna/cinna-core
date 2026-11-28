@@ -31,13 +31,17 @@ from app.models.environments.environment import (
     AdminBulkRebuildResponse,
     AdminBulkSkipped,
     AdminTemplateInfoPublic,
+    AdminVersionFacetsPublic,
     AgentEnvironment,
 )
 from app.models.events.security_event import SecurityEvent
 from app.models.sessions.session import Session as ChatSession
 from app.services.environments.environment_service import EnvironmentService
 from app.services.environments.model_health_service import evaluate_environment
-from app.services.environments.template_image_service import template_image_service
+from app.services.environments.template_image_service import (
+    TemplateVersions,
+    template_image_service,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -62,6 +66,58 @@ _IN_USE_STATUSES = frozenset({
 # Threshold for "recent session" check (session is still considered active if
 # last message was sent within this window)
 _RECENT_SESSION_THRESHOLD_MINUTES = 10
+
+
+# Facet / filter literal standing for a NULL (never recorded) version.
+UNKNOWN_VERSION = "unknown"
+
+
+def _versions_current(
+    image_version: str | None,
+    opencode_version: str | None,
+    claude_code_version: str | None,
+    expected: TemplateVersions,
+) -> bool:
+    """True only when image, OpenCode and Claude Code versions are all known
+    and equal the template's expected values. A NULL on either side (never
+    recorded, or a template/LABEL/ARG missing) never counts as current."""
+    pairs = (
+        (image_version, expected.image_version),
+        (opencode_version, expected.opencode),
+        (claude_code_version, expected.claude_code_cli),
+    )
+    return all(actual is not None and actual == want for actual, want in pairs)
+
+
+def _version_matches(actual: str | None, wanted: str) -> bool:
+    """Exact match; the literal ``"unknown"`` matches a NULL version."""
+    if wanted == UNKNOWN_VERSION:
+        return actual is None
+    return actual == wanted
+
+
+def _semver_key(version: str) -> tuple:
+    """Sort key for newest-first ordering of dotted versions.
+
+    Numeric dot-parts compare as integers (``2.1.318`` > ``2.1.32``); a part
+    that is not a plain integer (pre-release suffixes, odd strings) sorts
+    below any numeric part at the same position, then by text.
+    """
+    parts: list[tuple[int, int, str]] = []
+    for part in version.lstrip("vV").split("."):
+        if part.isdigit():
+            parts.append((1, int(part), ""))
+        else:
+            parts.append((0, 0, part))
+    return tuple(parts)
+
+
+def _sorted_facet(values: set[str | None]) -> list[str]:
+    """Distinct values newest first by semver, ``"unknown"`` (NULL) last."""
+    known = sorted((v for v in values if v is not None), key=_semver_key, reverse=True)
+    if None in values:
+        known.append(UNKNOWN_VERSION)
+    return known
 
 
 def _template_exists(env_name: str) -> bool:
@@ -93,6 +149,10 @@ class AdminEnvironmentService:
         update_available: Optional[bool] = None,
         owner_id: Optional[uuid.UUID] = None,
         search: Optional[str] = None,
+        image_version: Optional[str] = None,
+        opencode_version: Optional[str] = None,
+        claude_code_version: Optional[str] = None,
+        versions_current: Optional[bool] = None,
         skip: int = 0,
         limit: int = 100,
     ) -> AdminAgentEnvironmentsPublic:
@@ -111,6 +171,10 @@ class AdminEnvironmentService:
             update_available: Filter by computed bundle update_available flag.
             owner_id: Filter by agent owner user ID.
             search: ILIKE match against agent name, instance_name, owner email/username.
+            image_version: Recorded image version (exact; "unknown" matches NULL).
+            opencode_version: Recorded OpenCode version (exact; "unknown" matches NULL).
+            claude_code_version: Recorded Claude Code CLI version (exact; "unknown" matches NULL).
+            versions_current: Filter by the computed versions_current flag.
             skip: Pagination offset.
             limit: Page size (hard-capped at 500).
 
@@ -172,6 +236,14 @@ class AdminEnvironmentService:
                     _tag_cache[env_name] = (None, None)
             return _tag_cache[env_name]
 
+        _versions_cache: dict[str, TemplateVersions] = {}
+
+        def _get_expected_versions(env_name: str) -> TemplateVersions:
+            """Expected versions per template, parsed once per request."""
+            if env_name not in _versions_cache:
+                _versions_cache[env_name] = template_image_service.expected_versions(env_name)
+            return _versions_cache[env_name]
+
         # Batch-load recent-session counts for all envs in the result set in a
         # single aggregated query, then index by environment_id. Avoids the N+1
         # that would otherwise run _count_recent_sessions per environment.
@@ -212,6 +284,7 @@ class AdminEnvironmentService:
         enriched: list[AdminAgentEnvironmentPublic] = []
         for env, agent, user, bundle in rows:
             expected_tag, expected_hash = _get_expected(env.env_name)
+            expected_versions = _get_expected_versions(env.env_name)
 
             # Derive current hash from stored image tag (last 12 chars after the colon)
             current_hash: str | None = None
@@ -307,6 +380,20 @@ class AdminEnvironmentService:
                     latest_rev.version if latest_rev else None
                 ),
                 update_available=computed_update_available,
+                image_version=env.image_version,
+                expected_image_version=expected_versions.image_version,
+                opencode_version=env.opencode_version,
+                expected_opencode_version=expected_versions.opencode,
+                claude_code_version=env.claude_code_version,
+                expected_claude_code_version=expected_versions.claude_code_cli,
+                claude_agent_sdk_version=env.claude_agent_sdk_version,
+                runtime_manifest_at=env.runtime_manifest_at,
+                versions_current=_versions_current(
+                    env.image_version,
+                    env.opencode_version,
+                    env.claude_code_version,
+                    expected_versions,
+                ),
             )
             enriched.append(row)
 
@@ -319,10 +406,24 @@ class AdminEnvironmentService:
             enriched = [
                 r for r in enriched if r.update_available == update_available
             ]
+        if image_version is not None:
+            enriched = [r for r in enriched if _version_matches(r.image_version, image_version)]
+        if opencode_version is not None:
+            enriched = [
+                r for r in enriched if _version_matches(r.opencode_version, opencode_version)
+            ]
+        if claude_code_version is not None:
+            enriched = [
+                r for r in enriched
+                if _version_matches(r.claude_code_version, claude_code_version)
+            ]
+        if versions_current is not None:
+            enriched = [r for r in enriched if r.versions_current == versions_current]
 
         total_count = len(enriched)
         stale_count = sum(1 for r in enriched if r.is_stale)
         in_use_count = sum(1 for r in enriched if r.in_use)
+        outdated_count = sum(1 for r in enriched if not r.versions_current)
 
         # Paginate
         page = enriched[skip : skip + limit]
@@ -335,7 +436,25 @@ class AdminEnvironmentService:
             count=total_count,
             stale_count=stale_count,
             in_use_count=in_use_count,
+            outdated_count=outdated_count,
             templates=templates,
+            version_facets=AdminEnvironmentService.version_facets(session),
+        )
+
+    @staticmethod
+    def version_facets(session: Session) -> AdminVersionFacetsPublic:
+        """Distinct recorded versions over the whole fleet, before any filter.
+
+        NULL is reported as ``"unknown"``; each list is newest first by semver
+        with ``"unknown"`` last. Three small DISTINCT queries on indexed columns.
+        """
+        def _distinct(column) -> set[str | None]:
+            return set(session.exec(select(column).distinct()).all())
+
+        return AdminVersionFacetsPublic(
+            image_versions=_sorted_facet(_distinct(AgentEnvironment.image_version)),
+            opencode_versions=_sorted_facet(_distinct(AgentEnvironment.opencode_version)),
+            claude_code_versions=_sorted_facet(_distinct(AgentEnvironment.claude_code_version)),
         )
 
     @staticmethod
@@ -364,6 +483,7 @@ class AdminEnvironmentService:
             env_name = entry.name
             expected_tag = template_image_service.get_image_tag(env_name)
             expected_hash = template_image_service.compute_template_hash(env_name)
+            expected_versions = template_image_service.expected_versions(env_name)
 
             # Count envs + stale envs for this template
             total_query = select(AgentEnvironment).where(AgentEnvironment.env_name == env_name)
@@ -373,6 +493,13 @@ class AdminEnvironmentService:
                 1 for e in total_envs_list
                 if e.current_image_tag != expected_tag or e.current_image_tag is None
             )
+            outdated = sum(
+                1 for e in total_envs_list
+                if not _versions_current(
+                    e.image_version, e.opencode_version, e.claude_code_version,
+                    expected_versions,
+                )
+            )
 
             result.append(AdminTemplateInfoPublic(
                 env_name=env_name,
@@ -380,6 +507,11 @@ class AdminEnvironmentService:
                 expected_hash=expected_hash,
                 total_envs=total,
                 stale_envs=stale,
+                image_version=expected_versions.image_version,
+                opencode_version=expected_versions.opencode,
+                claude_code_version=expected_versions.claude_code_cli,
+                claude_agent_sdk_version=expected_versions.claude_agent_sdk,
+                outdated_envs=outdated,
             ))
 
         return result

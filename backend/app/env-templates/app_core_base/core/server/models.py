@@ -34,6 +34,9 @@ class ChatRequest(BaseModel):
     """Chat message request"""
     message: str
     session_id: Optional[str] = None  # External SDK session ID (for Claude SDK resumption)
+    # How session_id was created: "acp" = by the OpenCode 2 (ACP) adapter, None =
+    # an older engine (OpenCode 1.x ids are never loaded, see OpenCodeAdapter).
+    session_protocol: Optional[str] = None
     backend_session_id: Optional[str] = None  # Backend database session ID (for handover tracking)
     mode: str = "conversation"  # "building" | "conversation"
     system_prompt: Optional[str] = None

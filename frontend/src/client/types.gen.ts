@@ -854,6 +854,15 @@ export type AdminAgentEnvironmentPublic = {
     last_build_at: (string | null);
     sync_active: boolean;
     model_health_warning?: boolean;
+    image_version?: (string | null);
+    expected_image_version?: (string | null);
+    opencode_version?: (string | null);
+    expected_opencode_version?: (string | null);
+    claude_code_version?: (string | null);
+    expected_claude_code_version?: (string | null);
+    claude_agent_sdk_version?: (string | null);
+    runtime_manifest_at?: (string | null);
+    versions_current?: boolean;
     bundle_id?: (string | null);
     is_publisher_install?: boolean;
     update_mode?: (string | null);
@@ -872,7 +881,9 @@ export type AdminAgentEnvironmentsPublic = {
     count: number;
     stale_count: number;
     in_use_count: number;
+    outdated_count?: number;
     templates: Array<AdminTemplateInfoPublic>;
+    version_facets?: AdminVersionFacetsPublic;
 };
 
 /**
@@ -980,6 +991,23 @@ export type AdminTemplateInfoPublic = {
     expected_hash: (string | null);
     total_envs: number;
     stale_envs: number;
+    image_version?: (string | null);
+    opencode_version?: (string | null);
+    claude_code_version?: (string | null);
+    claude_agent_sdk_version?: (string | null);
+    outdated_envs?: number;
+};
+
+/**
+ * Distinct recorded versions over the whole fleet (before filtering).
+ *
+ * NULL is reported as the literal ``"unknown"``. Each list is sorted newest
+ * first by semver, with ``"unknown"`` always last.
+ */
+export type AdminVersionFacetsPublic = {
+    image_versions?: Array<(string)>;
+    opencode_versions?: Array<(string)>;
+    claude_code_versions?: Array<(string)>;
 };
 
 /**
@@ -10875,6 +10903,14 @@ export type AdminAiProvidersApplyAiProviderToExistingResponse = (ManagedAICreden
 
 export type AdminEnvironmentsListAdminEnvironmentsData = {
     /**
+     * Filter by recorded Claude Code CLI version (exact; "unknown" matches never recorded)
+     */
+    claudeCodeVersion?: (string | null);
+    /**
+     * Filter by recorded image version (exact; "unknown" matches never recorded)
+     */
+    imageVersion?: (string | null);
+    /**
      * Filter by in-use flag
      */
     inUse?: (boolean | null);
@@ -10883,6 +10919,10 @@ export type AdminEnvironmentsListAdminEnvironmentsData = {
      */
     isStale?: (boolean | null);
     limit?: number;
+    /**
+     * Filter by recorded OpenCode version (exact; "unknown" matches never recorded)
+     */
+    opencodeVersion?: (string | null);
     /**
      * Filter by agent owner user ID
      */
@@ -10904,6 +10944,10 @@ export type AdminEnvironmentsListAdminEnvironmentsData = {
      * Filter by bundle update availability (consumer install running an older revision than the bundle's latest)
      */
     updateAvailable?: (boolean | null);
+    /**
+     * Filter by versions_current (image, OpenCode and Claude Code versions all recorded and equal to the template's expected values)
+     */
+    versionsCurrent?: (boolean | null);
 };
 
 export type AdminEnvironmentsListAdminEnvironmentsResponse = (AdminAgentEnvironmentsPublic);

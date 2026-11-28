@@ -151,6 +151,9 @@ TEMPLATE_ONLY_FILES = {"Dockerfile", "pyproject.toml", "uv.lock"}
 # import — keep the two definitions in sync.
 OPENCODE_RUNTIME_DIR_TEMPLATE = "/tmp/.opencode_{mode}"
 OPENCODE_AGENTS_MD_FILENAME = "AGENTS.md"
+# The skill root skills_projection writes into (mirrors DEFAULT_CLAUDE_HOME +
+# "/skills" in the env-template's core/server/skills_projection.py).
+OPENCODE_SKILLS_ROOT = "/root/.claude/skills"
 
 
 class EnvironmentLifecycleManager:
@@ -1064,10 +1067,24 @@ class EnvironmentLifecycleManager:
 
             from app.services.environments.template_image_service import template_image_service
             image_tag = await template_image_service.ensure_template_image(environment.env_name)
+            # Read before _update_environment_config stamps the new tag.
+            image_changed = image_tag != environment.current_image_tag
+            template_dir = self.templates_dir / environment.env_name
+            if image_changed:
+                await self._overwrite_infra_files(template_dir, instance_dir)
 
             self._update_environment_config(db_session, instance_dir, environment, agent, image_tag=image_tag)
             db_session.add(environment)  # Save updated config with new auth token
             db_session.commit()
+
+            if image_changed:
+                # A new image needs the core (and generated configs) it was
+                # built for; the container is recreated, so set it up as new.
+                _touch_progress(environment, "Template image changed; replacing core files...")
+                db_session.add(environment)
+                db_session.commit()
+                await self._replace_core(db_session, environment, agent, instance_dir, template_dir)
+                container_existed = False
 
             # Get adapter
             adapter = self.get_adapter(environment)
@@ -1118,6 +1135,8 @@ class EnvironmentLifecycleManager:
             # state, the issue is resolved — clear the flag and record recovery.
             if was_critical_before and not entered_critical_this_run:
                 await self._clear_critical_state(db_session, environment, agent)
+
+            await self._record_runtime_manifest(db_session, environment)
 
             # Update status
             _set_status(environment, "running", "Environment is running")
@@ -1301,10 +1320,23 @@ class EnvironmentLifecycleManager:
 
             from app.services.environments.template_image_service import template_image_service
             image_tag = await template_image_service.ensure_template_image(environment.env_name)
+            # Read before _update_environment_config stamps the new tag.
+            image_changed = image_tag != environment.current_image_tag
+            template_dir = self.templates_dir / environment.env_name
+            if image_changed:
+                await self._overwrite_infra_files(template_dir, instance_dir)
 
             self._update_environment_config(db_session, instance_dir, environment, agent, image_tag=image_tag)
             db_session.add(environment)
             db_session.commit()
+
+            if image_changed:
+                # Same as start: image and core move together. The container
+                # is recreated, so it needs the new-container setup below.
+                _touch_progress(environment, "Template image changed; replacing core files...")
+                db_session.add(environment)
+                db_session.commit()
+                await self._replace_core(db_session, environment, agent, instance_dir, template_dir)
 
             # Get adapter
             adapter = self.get_adapter(environment)
@@ -1335,6 +1367,9 @@ class EnvironmentLifecycleManager:
             self._enter_critical_state = _tracked_enter_rst
 
             try:
+                if image_changed:
+                    logger.info(f"Setting up recreated container for environment {environment.id}")
+                    await self._setup_new_container(db_session, environment, agent)
                 await self._sync_dynamic_data(db_session, environment, agent)
             finally:
                 self._enter_critical_state = _orig_enter_rst
@@ -1343,6 +1378,8 @@ class EnvironmentLifecycleManager:
             # re-entering critical this run.
             if was_critical_before and not entered_critical_this_run:
                 await self._clear_critical_state(db_session, environment, agent)
+
+            await self._record_runtime_manifest(db_session, environment)
 
             # Update status
             _set_status(environment, "running", "Environment activated")
@@ -1402,6 +1439,212 @@ class EnvironmentLifecycleManager:
         """Restart environment."""
         await self.stop_environment(db_session, environment)
         await self.start_environment(db_session, environment, agent)
+        return True
+
+    async def _overwrite_infra_files(self, template_dir: Path, instance_dir: Path) -> None:
+        """Copy infra files (docker-compose.template.yml) from the template and
+        drop legacy build files (Dockerfile/pyproject.toml/uv.lock) that are now
+        owned by TemplateImageService. Must run BEFORE
+        ``_update_environment_config`` so compose regeneration reads the
+        updated template."""
+        for filename in REBUILD_OVERWRITE_FILES:
+            src_file = template_dir / filename
+            dst_file = instance_dir / filename
+            if src_file.exists():
+                await asyncio.to_thread(shutil.copy2, src_file, dst_file)
+                logger.debug(f"Overwrote {filename} from template")
+        for legacy_name in TEMPLATE_ONLY_FILES:
+            legacy_path = instance_dir / legacy_name
+            if legacy_path.exists():
+                await asyncio.to_thread(legacy_path.unlink)
+                logger.info(f"Removed legacy file {legacy_name} from instance dir (now owned by TemplateImageService)")
+
+    async def _replace_core(
+        self,
+        db_session: Session,
+        environment: AgentEnvironment,
+        agent: Agent,
+        instance_dir: Path,
+        template_dir: Path,
+        *,
+        start_container: bool = False,
+    ) -> None:
+        """Replace the instance's ``/app/core`` from ``app_core_base`` and
+        regenerate the SDK files that live inside it.
+
+        Shared by ``rebuild_environment`` and by ``start_environment`` /
+        ``activate_suspended_environment`` when the template image tag changed:
+        image, core and the generated OpenCode config must always move together
+        (a new image under an old core would run the wrong engine adapter).
+
+        The adapter removes the container (``docker compose down``, volumes
+        kept), so the caller must treat the next ``up`` as a NEW container.
+        ``start_container`` is the rebuild's ``was_running``; start/activate
+        pass False and bring the container up themselves.
+        """
+        adapter = self.get_adapter(environment)
+        template_core_dir = self.templates_dir / APP_CORE_BASE_DIR_NAME / "core"
+        if not template_core_dir.exists():
+            raise FileNotFoundError(f"Shared app_core_base directory not found: {template_core_dir}")
+
+        # Adapter does: down, update core files, optionally up. The image is
+        # built by TemplateImageService and infra files are overwritten by the
+        # caller (before compose regeneration), so pass an empty list here.
+        await adapter.rebuild(
+            template_dir=template_dir,
+            template_core_dir=template_core_dir,
+            rebuild_overwrite_files=[],
+            was_running=start_container
+        )
+        # The replaced core carries the `cinna` task tools (see create),
+        # provided the schema was installed; otherwise leave it as it is.
+        if protocol_installed(instance_dir / "app" / "core"):
+            environment.task_protocol_version = TASK_PROTOCOL_VERSION
+            db_session.add(environment)
+            db_session.commit()
+
+        # Regenerate SDK settings files after core replacement (MiniMax settings)
+        # These files are in /app/core/.claude/ which get replaced during rebuild
+        sdk_conversation = environment.agent_sdk_conversation or "claude-code/anthropic"
+        sdk_building = environment.agent_sdk_building or "claude-code/anthropic"
+        uses_minimax = sdk_conversation == "claude-code/minimax" or sdk_building == "claude-code/minimax"
+
+        # Fetch user credentials for SDK settings regeneration.
+        #
+        # Resolution mirrors _update_environment_config: build a credential
+        # bag from any env-assigned ids (filed by the credential's ACTUAL
+        # type, incompatible ids skipped), then fall back PER MODE to the
+        # user's default / profile credentials for any mode without a usable
+        # assigned credential. The shared bag helpers keep this rebuild path
+        # and the start/reconfigure path from drifting.
+        user = db_session.get(User, agent.owner_id)
+        anthropic_api_key = None
+        minimax_api_key = None
+        openai_compatible_api_key = None
+        openai_compatible_base_url = None
+        openai_compatible_model = None
+        openai_api_key = None
+        google_api_key = None
+
+        if user:
+            bag = make_empty_credential_bag()
+
+            # Per-mode assignment flags. Tracked separately (not OR'd into a
+            # single all-or-nothing flag) so the fallback runs for a mode
+            # with no usable assigned credential even when the OTHER mode
+            # pins one.
+            conv_assigned = self._usable_assigned_credential(
+                db_session, user, environment.conversation_ai_credential_id, sdk_conversation
+            )
+            build_assigned = self._usable_assigned_credential(
+                db_session, user, environment.building_ai_credential_id, sdk_building
+            )
+
+            # Apply env-assigned credentials (handles shared credentials).
+            self._resolve_assigned_credential_into_bag(
+                db_session, user, environment, bag,
+                environment.conversation_ai_credential_id, sdk_conversation, "conversation",
+            )
+            self._resolve_assigned_credential_into_bag(
+                db_session, user, environment, bag,
+                environment.building_ai_credential_id, sdk_building, "building",
+            )
+
+            # Per-mode fallback for any mode without a usable assigned credential.
+            if not conv_assigned:
+                self._fallback_fill_bag_for_sdk(
+                    db_session, user, bag, sdk_conversation, mode="conversation"
+                )
+            if not build_assigned:
+                self._fallback_fill_bag_for_sdk(
+                    db_session, user, bag, sdk_building, mode="building"
+                )
+
+            anthropic_api_key = bag["anthropic_api_key"]
+            minimax_api_key = bag["minimax_api_key"]
+            openai_compatible_api_key = bag["openai_compatible_api_key"]
+            openai_compatible_base_url = bag["openai_compatible_base_url"]
+            openai_compatible_model = bag["openai_compatible_model"]
+            openai_api_key = bag["openai_api_key"]
+            google_api_key = bag["google_api_key"]
+            model_default_conversation = bag.get("model_default_conversation")
+            model_default_building = bag.get("model_default_building")
+
+            # Regenerate MiniMax settings if needed
+            if uses_minimax and minimax_api_key:
+                self._generate_minimax_settings_files(
+                    instance_dir,
+                    environment,
+                    minimax_api_key,
+                    sdk_building,
+                    sdk_conversation
+                )
+                logger.info(f"Regenerated MiniMax settings files after rebuild for environment {environment.id}")
+
+            # Regenerate OpenCode config files if needed
+            uses_opencode = sdk_conversation.startswith("opencode") or sdk_building.startswith("opencode")
+            if uses_opencode:
+                self._generate_opencode_config_files(
+                    instance_dir,
+                    environment,
+                    anthropic_api_key=anthropic_api_key,
+                    openai_api_key=openai_api_key,
+                    openai_compatible_api_key=openai_compatible_api_key,
+                    openai_compatible_base_url=openai_compatible_base_url,
+                    openai_compatible_model=openai_compatible_model,
+                    google_api_key=google_api_key,
+                    model_default_conversation=model_default_conversation,
+                    model_default_building=model_default_building,
+                )
+                logger.info(f"Regenerated OpenCode config files after rebuild for environment {environment.id}")
+
+    async def _record_runtime_manifest(
+        self,
+        db_session: Session,
+        environment: AgentEnvironment,
+    ) -> bool:
+        """Store what the running env reports from env-core ``GET /runtime/manifest``.
+
+        Engine versions come from ``live`` (the binaries), falling back to the
+        baked image ``manifest``; ``image_version`` comes from the manifest only
+        (an image built before versioning has none and stores NULL). A failed
+        read — unreachable, an old core without the route — logs and leaves the
+        stored values untouched; it never fails the bring-up and never invents
+        values. Returns True when values were recorded.
+        """
+        try:
+            data = await self.get_adapter(environment).get_runtime_manifest()
+        except Exception as e:
+            logger.info(
+                f"Runtime manifest not recorded for environment {environment.id}: {e}"
+            )
+            return False
+
+        manifest = data.get("manifest") if isinstance(data.get("manifest"), dict) else {}
+        live = data.get("live") if isinstance(data.get("live"), dict) else {}
+
+        def _version(value: object) -> str | None:
+            if isinstance(value, str) and value.strip():
+                return value.strip()[:32]
+            return None
+
+        def _engine(key: str) -> str | None:
+            return _version(live.get(key)) or _version(manifest.get(key))
+
+        environment.image_version = _version(manifest.get("image_version"))
+        environment.opencode_version = _engine("opencode")
+        environment.claude_code_version = _engine("claude_code_cli")
+        environment.claude_agent_sdk_version = _engine("claude_agent_sdk")
+        environment.runtime_manifest = data
+        environment.runtime_manifest_at = datetime.now(UTC)
+        db_session.add(environment)
+        db_session.commit()
+        logger.info(
+            f"Recorded runtime versions for environment {environment.id}: "
+            f"image={environment.image_version} opencode={environment.opencode_version} "
+            f"claude_code={environment.claude_code_version} "
+            f"sdk={environment.claude_agent_sdk_version}"
+        )
         return True
 
     async def rebuild_environment(
@@ -1477,10 +1720,8 @@ class EnvironmentLifecycleManager:
                 db_session.add(environment)
                 db_session.commit()
 
-            # Get adapter
-            adapter = self.get_adapter(environment)
-
-            # Get template directory and shared core directory
+            # Get template directory; check the shared core early (before the
+            # image build) — _replace_core uses it below.
             template_dir = self.templates_dir / environment.env_name
             template_core_dir = self.templates_dir / APP_CORE_BASE_DIR_NAME / "core"
 
@@ -1503,18 +1744,7 @@ class EnvironmentLifecycleManager:
             # legacy build files (Dockerfile/pyproject.toml/uv.lock) that are no longer used.
             # This must happen BEFORE _update_environment_config so compose regeneration reads
             # the updated template.
-            import shutil as _shutil
-            for filename in REBUILD_OVERWRITE_FILES:
-                src_file = template_dir / filename
-                dst_file = instance_dir / filename
-                if src_file.exists():
-                    await asyncio.to_thread(_shutil.copy2, src_file, dst_file)
-                    logger.debug(f"Overwrote {filename} from template")
-            for legacy_name in TEMPLATE_ONLY_FILES:
-                legacy_path = instance_dir / legacy_name
-                if legacy_path.exists():
-                    await asyncio.to_thread(legacy_path.unlink)
-                    logger.info(f"Removed legacy file {legacy_name} from instance dir (now owned by TemplateImageService)")
+            await self._overwrite_infra_files(template_dir, instance_dir)
 
             # Update configuration files (generates new auth token, docker-compose.yml, .env)
             _touch_progress(environment, "Updating configuration files...")
@@ -1530,116 +1760,12 @@ class EnvironmentLifecycleManager:
             db_session.add(environment)
             db_session.commit()
 
-            # Rebuild via adapter (does: down, update core files, optionally up)
-            # Note: image build is handled by TemplateImageService above; adapter no longer builds.
-            # Infra file overwrite is done above (before compose regeneration), so pass an empty list here.
-            await adapter.rebuild(
-                template_dir=template_dir,
-                template_core_dir=template_core_dir,
-                rebuild_overwrite_files=[],
-                was_running=was_running
+            # Replace /app/core and regenerate the files that live in it
+            # (does: down, update core files, optionally up).
+            await self._replace_core(
+                db_session, environment, agent, instance_dir, template_dir,
+                start_container=was_running,
             )
-            # The replaced core carries the `cinna` task tools (see create),
-            # provided the schema was installed; otherwise leave it as it is.
-            if protocol_installed(instance_dir / "app" / "core"):
-                environment.task_protocol_version = TASK_PROTOCOL_VERSION
-                db_session.add(environment)
-                db_session.commit()
-
-            # Regenerate SDK settings files after core replacement (MiniMax settings)
-            # These files are in /app/core/.claude/ which get replaced during rebuild
-            sdk_conversation = environment.agent_sdk_conversation or "claude-code/anthropic"
-            sdk_building = environment.agent_sdk_building or "claude-code/anthropic"
-            uses_minimax = sdk_conversation == "claude-code/minimax" or sdk_building == "claude-code/minimax"
-
-            # Fetch user credentials for SDK settings regeneration.
-            #
-            # Resolution mirrors _update_environment_config: build a credential
-            # bag from any env-assigned ids (filed by the credential's ACTUAL
-            # type, incompatible ids skipped), then fall back PER MODE to the
-            # user's default / profile credentials for any mode without a usable
-            # assigned credential. The shared bag helpers keep this rebuild path
-            # and the start/reconfigure path from drifting.
-            user = db_session.get(User, agent.owner_id)
-            anthropic_api_key = None
-            minimax_api_key = None
-            openai_compatible_api_key = None
-            openai_compatible_base_url = None
-            openai_compatible_model = None
-            openai_api_key = None
-            google_api_key = None
-
-            if user:
-                bag = make_empty_credential_bag()
-
-                # Per-mode assignment flags. Tracked separately (not OR'd into a
-                # single all-or-nothing flag) so the fallback runs for a mode
-                # with no usable assigned credential even when the OTHER mode
-                # pins one.
-                conv_assigned = self._usable_assigned_credential(
-                    db_session, user, environment.conversation_ai_credential_id, sdk_conversation
-                )
-                build_assigned = self._usable_assigned_credential(
-                    db_session, user, environment.building_ai_credential_id, sdk_building
-                )
-
-                # Apply env-assigned credentials (handles shared credentials).
-                self._resolve_assigned_credential_into_bag(
-                    db_session, user, environment, bag,
-                    environment.conversation_ai_credential_id, sdk_conversation, "conversation",
-                )
-                self._resolve_assigned_credential_into_bag(
-                    db_session, user, environment, bag,
-                    environment.building_ai_credential_id, sdk_building, "building",
-                )
-
-                # Per-mode fallback for any mode without a usable assigned credential.
-                if not conv_assigned:
-                    self._fallback_fill_bag_for_sdk(
-                        db_session, user, bag, sdk_conversation, mode="conversation"
-                    )
-                if not build_assigned:
-                    self._fallback_fill_bag_for_sdk(
-                        db_session, user, bag, sdk_building, mode="building"
-                    )
-
-                anthropic_api_key = bag["anthropic_api_key"]
-                minimax_api_key = bag["minimax_api_key"]
-                openai_compatible_api_key = bag["openai_compatible_api_key"]
-                openai_compatible_base_url = bag["openai_compatible_base_url"]
-                openai_compatible_model = bag["openai_compatible_model"]
-                openai_api_key = bag["openai_api_key"]
-                google_api_key = bag["google_api_key"]
-                model_default_conversation = bag.get("model_default_conversation")
-                model_default_building = bag.get("model_default_building")
-
-                # Regenerate MiniMax settings if needed
-                if uses_minimax and minimax_api_key:
-                    self._generate_minimax_settings_files(
-                        instance_dir,
-                        environment,
-                        minimax_api_key,
-                        sdk_building,
-                        sdk_conversation
-                    )
-                    logger.info(f"Regenerated MiniMax settings files after rebuild for environment {environment.id}")
-
-                # Regenerate OpenCode config files if needed
-                uses_opencode = sdk_conversation.startswith("opencode") or sdk_building.startswith("opencode")
-                if uses_opencode:
-                    self._generate_opencode_config_files(
-                        instance_dir,
-                        environment,
-                        anthropic_api_key=anthropic_api_key,
-                        openai_api_key=openai_api_key,
-                        openai_compatible_api_key=openai_compatible_api_key,
-                        openai_compatible_base_url=openai_compatible_base_url,
-                        openai_compatible_model=openai_compatible_model,
-                        google_api_key=google_api_key,
-                        model_default_conversation=model_default_conversation,
-                        model_default_building=model_default_building,
-                    )
-                    logger.info(f"Regenerated OpenCode config files after rebuild for environment {environment.id}")
 
             # Record successful rebuild timestamp (used by admin console)
             environment.last_build_at = datetime.now(UTC)
@@ -1674,6 +1800,8 @@ class EnvironmentLifecycleManager:
                 # completed without re-entering critical.
                 if was_critical_before and not entered_critical_this_run:
                     await self._clear_critical_state(db_session, environment, agent)
+
+                await self._record_runtime_manifest(db_session, environment)
 
                 _set_status(environment, "running", "Environment rebuilt and restarted")
                 environment.last_health_check = datetime.now(UTC)
@@ -2697,19 +2825,20 @@ MODEL_CONVERSATION={model_conversation}
             }
 
             # OpenAI-compatible endpoints are registered as custom providers
-            # with the @ai-sdk/openai-compatible npm adapter and require
-            # baseURL so OpenCode knows where to send requests.
+            # with the @ai-sdk/openai-compatible package and require baseURL
+            # so OpenCode knows where to send requests. Native 2.x keys:
+            # `package` (1.x `npm`) and `settings` (1.x `options`).
             if provider == "openai_compatible":
-                provider_entry["npm"] = "@ai-sdk/openai-compatible"
+                provider_entry["package"] = "@ai-sdk/openai-compatible"
                 provider_entry["name"] = "OpenAI Compatible"
 
-            options: dict = {}
+            settings: dict = {}
             if api_key:
-                options["apiKey"] = api_key
+                settings["apiKey"] = api_key
             if provider == "openai_compatible" and openai_compatible_base_url:
-                options["baseURL"] = openai_compatible_base_url
-            if options:
-                provider_entry["options"] = options
+                settings["baseURL"] = openai_compatible_base_url
+            if settings:
+                provider_entry["settings"] = settings
 
             return {provider_id: provider_entry}
 
@@ -2743,6 +2872,9 @@ MODEL_CONVERSATION={model_conversation}
             # MCP bridge servers expose platform custom tools to OpenCode agents.
             # Server names must match Claude Code's MCP server names so both
             # adapters produce identical tool names (mcp__{server}__{tool}).
+            # `codemode: false` keeps each tool a direct `<server>_<tool>` tool;
+            # OpenCode 2 otherwise hides config servers behind its Code Mode
+            # `execute` tool.
             mcp_bridge_servers = {
                 "knowledge": {
                     "type": "local",
@@ -2750,7 +2882,7 @@ MODEL_CONVERSATION={model_conversation}
                         "python3",
                         "/app/core/server/tools/mcp_bridge/knowledge_server.py",
                     ],
-                    "enabled": True,
+                    "codemode": False,
                 },
                 # Cinna Task Protocol tools (tasks_*), same server name as
                 # the Claude Code in-process server.
@@ -2760,7 +2892,7 @@ MODEL_CONVERSATION={model_conversation}
                         "python3",
                         "/app/core/server/tools/mcp_bridge/cinna_server.py",
                     ],
-                    "enabled": True,
+                    "codemode": False,
                 },
             }
 
@@ -2794,61 +2926,58 @@ MODEL_CONVERSATION={model_conversation}
                 # "Model not found: gpt-5.4-mini/.").
                 config_model = model if "/" in model else f"{provider}/{model}"
 
+            # Native OpenCode 2.x config (no 1.x keys: `$schema`, `provider`,
+            # `permission`, `tools`, `server` are gone; 2.x warns on `server`).
             config = {
-                "$schema": "https://opencode.ai/config.json",
                 "model": config_model,
                 # System prompt delivery: the adapter writes the generated prompt
-                # to AGENTS.md in the per-mode runtime dir and binds each session
-                # to /app/workspace (via the `directory` query param) so file
-                # tools operate in the workspace. Because the session's project
-                # root is now /app/workspace (not the runtime cwd), opencode no
-                # longer auto-discovers that AGENTS.md — so we load it explicitly
-                # by absolute path here. Path template is mirrored from the
-                # adapter (see the OPENCODE_RUNTIME_DIR_TEMPLATE note above).
+                # to AGENTS.md in the per-mode runtime dir. The adapter runs
+                # OpenCode with OPENCODE_DISABLE_PROJECT_CONFIG=1, so nothing in
+                # /app/workspace (AGENTS.md, opencode.json, .opencode/) is read;
+                # the prompt reaches the model only through this absolute path.
+                # Path template is mirrored from the adapter (see the
+                # OPENCODE_RUNTIME_DIR_TEMPLATE note above).
                 "instructions": [
                     f"{OPENCODE_RUNTIME_DIR_TEMPLATE.format(mode=mode)}/"
                     f"{OPENCODE_AGENTS_MD_FILENAME}"
                 ],
-                "provider": provider_config,
-                "permission": {
-                    "*": "allow",
+                "providers": provider_config,
+                # Ordered ruleset, LAST match wins — so the catch-all allow
+                # comes first and anything narrower after it.
+                "permissions": [
+                    {"action": "*", "resource": "*", "effect": "allow"},
                     # Agent skills are owner-authored or installed through the
                     # plugin pipeline, so invoking one never needs an approval
-                    # round-trip. Without this OpenCode asks, and headless the
-                    # ask surfaces as the tools-approval flow instead of the
-                    # skill running.
-                    "skill": "allow",
-                    "external_directory": {
-                        "/app/workspace/**": "allow",
-                        "/app/**": "allow",
-                        "/tmp/**": "allow",
-                    },
-                },
-                "tools": {
-                    "webfetch": True,
-                    "websearch": True,
-                    "bash": True,
-                    "read": True,
-                    "write": True,
-                    "edit": True,
-                    "glob": True,
-                    "grep": True,
-                    "list": True,
-                    "patch": True,
-                },
-                "mcp": mcp_bridge_servers,
-                "server": {
-                    "port": 4096 if mode == "building" else 4097,
-                    "hostname": "127.0.0.1",
-                },
+                    # round-trip.
+                    {"action": "skill", "resource": "*", "effect": "allow"},
+                    {"action": "external_directory", "resource": "/app/workspace/**", "effect": "allow"},
+                    {"action": "external_directory", "resource": "/app/**", "effect": "allow"},
+                    {"action": "external_directory", "resource": "/tmp/**", "effect": "allow"},
+                ],
+                # Hide OpenCode's own hosted (Zen) provider and its free models;
+                # a bare 2.x otherwise defaults a session to one of them.
+                "policies": [
+                    {"action": "provider.use", "resource": "opencode", "effect": "deny"},
+                ],
+                "mcp": {"servers": mcp_bridge_servers},
+                # The agent's own skills are projected into /root/.claude/skills
+                # (skills_projection). With the compatibility plugin off,
+                # OpenCode 2 no longer scans ~/.claude/skills on its own, so the
+                # root is declared here. The adapter appends plugin skill dirs.
+                "skills": [OPENCODE_SKILLS_ROOT],
+                "update": "disable",
+                # The compatibility plugin reads Claude/agents skill folders and
+                # project files we do not want leaking into the agent.
+                "plugins": ["-opencode.config.compatibility"],
             }
 
             return config
 
         # Generate per-mode config directories.
-        # Each mode gets its own subdirectory with an opencode.json that
-        # `opencode serve` reads from its cwd.  The adapter runs a separate
-        # server instance per mode so there is no config sharing or race.
+        # Each mode gets its own subdirectory with an opencode.json that the
+        # adapter materializes into the mode's runtime dir and points its
+        # `opencode acp` process at (OPENCODE_CONFIG). One process per mode,
+        # so there is no config sharing or race.
         for mode_name, sdk_id in [("building", sdk_building), ("conversation", sdk_conversation)]:
             if not sdk_id.startswith("opencode"):
                 continue
@@ -2859,8 +2988,8 @@ MODEL_CONVERSATION={model_conversation}
             config = _build_config(mode_name, sdk_id)
 
             # Write opencode.json — the main config for this mode's server.
-            # Auth is handled via env var references in the provider config
-            # (e.g. {env:OPENAI_API_KEY}), not via auth.json.
+            # The API key sits in providers.<id>.settings.apiKey (2.x does no
+            # {env:...} substitution), hence the 0o600 below.
             opencode_json_path = mode_dir / "opencode.json"
             with open(opencode_json_path, 'w') as f:
                 _json.dump(config, f, indent=2)
@@ -2869,7 +2998,7 @@ MODEL_CONVERSATION={model_conversation}
 
             logger.info(
                 f"Generated OpenCode {mode_name} config for environment {environment.id} "
-                f"(model={config.get('model')}, port={config.get('server', {}).get('port')})"
+                f"(model={config.get('model')})"
             )
 
     def _write_claude_code_hook_settings(self, instance_dir: Path, environment: AgentEnvironment):

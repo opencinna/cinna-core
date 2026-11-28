@@ -1255,8 +1255,9 @@ export class AdminEnvironmentsService {
      * List all agent environments across the platform (admin view).
      *
      * Returns enriched rows with owner info, template staleness, in-use flags,
-     * and bundle install state. Filters for is_stale, in_use, and
-     * update_available are applied after enrichment.
+     * bundle install state and engine/runtime versions. Filters for is_stale,
+     * in_use, update_available, the version filters and versions_current are
+     * applied after enrichment.
      * @param data The data for the request.
      * @param data.template Filter by template name (env_name)
      * @param data.status Filter by environment status
@@ -1265,6 +1266,10 @@ export class AdminEnvironmentsService {
      * @param data.updateAvailable Filter by bundle update availability (consumer install running an older revision than the bundle's latest)
      * @param data.ownerId Filter by agent owner user ID
      * @param data.search Search agent name, instance name, owner email/username
+     * @param data.imageVersion Filter by recorded image version (exact; "unknown" matches never recorded)
+     * @param data.opencodeVersion Filter by recorded OpenCode version (exact; "unknown" matches never recorded)
+     * @param data.claudeCodeVersion Filter by recorded Claude Code CLI version (exact; "unknown" matches never recorded)
+     * @param data.versionsCurrent Filter by versions_current (image, OpenCode and Claude Code versions all recorded and equal to the template's expected values)
      * @param data.skip
      * @param data.limit
      * @returns AdminAgentEnvironmentsPublic Successful Response
@@ -1282,6 +1287,10 @@ export class AdminEnvironmentsService {
                 update_available: data.updateAvailable,
                 owner_id: data.ownerId,
                 search: data.search,
+                image_version: data.imageVersion,
+                opencode_version: data.opencodeVersion,
+                claude_code_version: data.claudeCodeVersion,
+                versions_current: data.versionsCurrent,
                 skip: data.skip,
                 limit: data.limit
             },

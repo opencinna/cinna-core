@@ -786,7 +786,8 @@ class SessionService:
         db: DBSession,
         session: Session,
         external_session_id: str | None,
-        sdk_type: str | None = None
+        sdk_type: str | None = None,
+        session_protocol: str | None = None,
     ) -> Session:
         """
         Set external SDK session ID in metadata.
@@ -797,15 +798,27 @@ class SessionService:
             session: Session to update
             external_session_id: External SDK session ID (None to clear)
             sdk_type: SDK type (optional)
+            session_protocol: Protocol the id was created under, stored as
+                ``session_metadata["external_session_protocol"]``. ``"acp"`` =
+                an OpenCode 2.x (ACP) session id, which env-core may resume
+                with ``session/load``; absent = an id from before the engine
+                upgrade (OpenCode 1.x) or a Claude Code id. The marker always
+                describes the stored id, so setting an id without a protocol
+                drops any previous marker, and clearing the id clears it too.
         """
         if external_session_id is not None:
             session.session_metadata["external_session_id"] = external_session_id
             if sdk_type:
                 session.session_metadata["sdk_type"] = sdk_type
+            if session_protocol:
+                session.session_metadata["external_session_protocol"] = session_protocol
+            else:
+                session.session_metadata.pop("external_session_protocol", None)
         else:
             # Clear external session ID
             session.session_metadata.pop("external_session_id", None)
             session.session_metadata.pop("sdk_type", None)
+            session.session_metadata.pop("external_session_protocol", None)
 
         # Mark metadata as modified for SQLAlchemy
         flag_modified(session, "session_metadata")
@@ -842,6 +855,7 @@ class SessionService:
         session.session_metadata.pop("external_session_id", None)
         session.session_metadata.pop("sdk_type", None)
         session.session_metadata.pop("last_sdk_message_id", None)
+        session.session_metadata.pop("external_session_protocol", None)
 
         flag_modified(session, "session_metadata")
 
@@ -868,6 +882,7 @@ class SessionService:
         session.session_metadata.pop("external_session_id", None)
         session.session_metadata.pop("sdk_type", None)
         session.session_metadata.pop("last_sdk_message_id", None)
+        session.session_metadata.pop("external_session_protocol", None)
         session.session_metadata["recovery_pending"] = True
         flag_modified(session, "session_metadata")
         session.status = "active"
@@ -925,6 +940,7 @@ class SessionService:
             session.session_metadata.pop("external_session_id", None)
             session.session_metadata.pop("sdk_type", None)
             session.session_metadata.pop("last_sdk_message_id", None)
+            session.session_metadata.pop("external_session_protocol", None)
 
             flag_modified(session, "session_metadata")
 

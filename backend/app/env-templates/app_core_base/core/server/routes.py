@@ -44,6 +44,7 @@ from .models import (
     CommandStreamRequest,
 )
 from .sdk_manager import sdk_manager
+from . import runtime_manifest
 from .agent_env_service import AgentEnvService
 from .active_session_manager import active_session_manager
 from .prompt_generator import PromptGenerator
@@ -377,6 +378,7 @@ async def chat(request: ChatRequest) -> ChatResponse:
             system_prompt=request.system_prompt,  # Only use explicit override if provided
             mode=request.mode,
             session_state=request.session_state,
+            session_protocol=request.session_protocol,
         ):
             # Capture session ID from session_created event
             if chunk["type"] == "session_created":
@@ -444,6 +446,7 @@ async def chat_stream(request: ChatRequest):
                 system_prompt=request.system_prompt,  # Only use explicit override if provided
                 mode=request.mode,
                 session_state=request.session_state,
+                session_protocol=request.session_protocol,
             ):
                 event_count += 1
                 logger.info(f"[Stream event #{event_count}] Received chunk type={chunk.get('type')}, content_length={len(chunk.get('content', ''))}")
@@ -533,6 +536,19 @@ async def interrupt_session(session_id: str):
             "message": f"Session {session_id} is not currently active (may have completed)",
             "session_id": session_id
         }
+
+
+@router.get("/runtime/manifest", dependencies=[Depends(verify_auth_token)])
+async def get_runtime_manifest_route() -> dict:
+    """What this environment's image ships and what actually runs.
+
+    ``{"manifest": <image manifest JSON or null>, "live": {"opencode",
+    "claude_code_cli", "claude_agent_sdk"}}`` — ``live`` from the binaries'
+    ``--version`` and the installed SDK distribution (``null`` when absent),
+    cached for the process lifetime. ``manifest`` is null on images built
+    before versioning.
+    """
+    return await asyncio.to_thread(runtime_manifest.get_runtime_manifest)
 
 
 @router.get("/sdk/sessions", dependencies=[Depends(verify_auth_token)])

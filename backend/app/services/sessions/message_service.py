@@ -55,7 +55,10 @@ PRE_ALLOWED_TOOLS = frozenset([
     "task", "skill", "askuserquestion",
     "enterplanmode", "exitplanmode", "notebookedit",
     "killshell", "taskoutput",
-    # OpenCode-only built-ins
+    # OpenCode-only built-ins: Code Mode's `execute` (2.x)
+    "execute",
+    # DEPRECATED: OpenCode 1.x built-ins, kept while environments on a 1.x
+    # image still run; drop once the fleet is on image 2.x.
     "list", "patch",
     # MCP bridge tools (knowledge) — Claude Code form
     "mcp__knowledge__query_integration_knowledge",
@@ -117,8 +120,37 @@ PRE_ALLOWED_TOOLS = frozenset([
     "agent_task_handover_report",
 ])
 
-# Metadata keys to forward from streaming events to response_metadata
-_FORWARDED_METADATA_KEYS = {"model", "total_cost_usd", "claude_code_version", "duration_ms", "num_turns"}
+# Metadata keys to forward from streaming events to response_metadata.
+# The second line is the per-turn usage shape both env-core adapters put on
+# every DONE / ERROR / INTERRUPTED event (core engine upgrade, E6): ``usage``
+# is ``{input, output, cache_read, cache_write, reasoning}``. They land at the
+# top level of the agent message's ``message_metadata`` (and of the system
+# error row on an error), where usage telemetry reads them.
+_FORWARDED_METADATA_KEYS = {
+    "model", "total_cost_usd", "claude_code_version", "duration_ms", "num_turns",
+    "usage", "cost_usd", "cost_source", "engine", "engine_version", "image_version",
+}
+
+# Engine session protocol marker (core engine upgrade, E3). An OpenCode 2.x
+# core stamps ``metadata.session_protocol = "acp"`` on every event carrying a
+# session id; the backend stores it as
+# ``session_metadata["external_session_protocol"]`` next to the id and sends it
+# back as ``session_protocol`` so env-core knows the id may be resumed with
+# ``session/load``. An id without the marker (OpenCode 1.x origin) is never
+# loaded: env-core opens a new session and reports it with a SYSTEM
+# ``engine_session_reset`` event.
+SESSION_PROTOCOL_ACP = "acp"
+ENGINE_SESSION_RESET_SUBTYPE = "engine_session_reset"
+ENGINE_SESSION_RESET_NOTICE = (
+    "The agent's engine was upgraded and could not reopen this conversation. "
+    "Earlier messages stay visible here, but the agent no longer remembers them."
+)
+
+
+def _event_session_protocol(event: dict) -> str | None:
+    """``"acp"`` when the event carries the ACP session marker, else None."""
+    metadata = event.get("metadata") or {}
+    return SESSION_PROTOCOL_ACP if metadata.get("session_protocol") == SESSION_PROTOCOL_ACP else None
 
 # Keys to keep when copying event metadata for storage.
 # "stream" preserves the stdout/stderr discriminator on tool_result_delta
@@ -465,6 +497,10 @@ class StreamContext(NamedTuple):
     base_url: str
     auth_headers: dict
     env_auth_token: str | None
+    # The session row's stored engine session id and its protocol marker
+    # (``session_metadata["external_session_protocol"]``), read together.
+    stored_external_session_id: str | None = None
+    external_session_protocol: str | None = None
 
 
 # Strong references to in-flight cancel-path seals (see
@@ -2129,6 +2165,7 @@ class MessageService:
         session_state: dict | None = None,
         include_extra_instructions: str | None = None,
         extra_instructions_prepend: str | None = None,
+        session_protocol: str | None = None,
     ) -> AsyncIterator[dict]:
         """
         Send message to environment and stream response.
@@ -2142,11 +2179,14 @@ class MessageService:
                 can reuse it by passing a different path.
             extra_instructions_prepend: Optional static text prepended before the file contents
                 inside the <extra_instructions> block.
+            session_protocol: The stored marker for ``external_session_id``
+                (``"acp"`` or None). An old core ignores the field.
         """
         payload = {
             "message": user_message,
             "mode": mode,
             "session_id": external_session_id,
+            "session_protocol": session_protocol,
             "backend_session_id": backend_session_id,
         }
         if session_state:
@@ -2347,6 +2387,7 @@ class MessageService:
         env_base_url = ""
         env_auth_headers = {}
         env_auth_token = None
+        session_metadata = (session_db.session_metadata or {}) if session_db else {}
 
         if session_db:
             env = db.get(AgentEnvironment, environment_id)
@@ -2389,6 +2430,8 @@ class MessageService:
             base_url=env_base_url,
             auth_headers=env_auth_headers,
             env_auth_token=env_auth_token,
+            stored_external_session_id=session_metadata.get("external_session_id"),
+            external_session_protocol=session_metadata.get("external_session_protocol"),
         )
 
     @staticmethod
@@ -2398,12 +2441,14 @@ class MessageService:
         base_url: str,
         auth_headers: dict,
         get_fresh_db_session: callable,
+        session_protocol: str | None = None,
     ) -> None:
         """
-        Handle first capture of external_session_id during streaming.
+        Handle capture of external_session_id during streaming (first capture,
+        or the replacement id of an ``engine_session_reset``).
 
         Updates ActiveStreamingManager, forwards any pending interrupt,
-        and persists the ID to the database.
+        and persists the ID (with its protocol marker, if any) to the database.
         """
         # Update active streaming manager — returns True if there's a pending interrupt
         interrupt_pending = await active_streaming_manager.update_external_session_id(
@@ -2433,6 +2478,7 @@ class MessageService:
                         db=db,
                         session=chat_session_db,
                         external_session_id=new_external_session_id,
+                        session_protocol=session_protocol,
                     )
         await asyncio.to_thread(_store_session_id)
 
@@ -3072,8 +3118,12 @@ class MessageService:
         content: str | None,
         *,
         user_interrupted: bool = False,
+        extra_metadata: dict | None = None,
     ) -> bool:
         """Mark an in-progress agent message as aborted and commit.
+
+        ``extra_metadata`` (the turn's forwarded usage/model keys) is merged
+        into the row's ``message_metadata`` so a sealed row keeps them.
 
         With ``user_interrupted`` the row is sealed as ``user_interrupted``
         instead: the turn was cancelled because a user asked to stop it.
@@ -3103,6 +3153,8 @@ class MessageService:
             if e.get("type") == "assistant" and e.get("content")
         )
 
+        if extra_metadata:
+            metadata.update(extra_metadata)
         metadata["streaming_in_progress"] = False
         metadata["streaming_events"] = final_events
         row.message_metadata = metadata
@@ -3126,6 +3178,7 @@ class MessageService:
         get_fresh_db_session: callable,
         *,
         user_interrupted: bool = False,
+        extra_metadata: dict | None = None,
     ) -> bool:
         """Finalize an agent message whose turn was cancelled mid-stream."""
         def _finalize() -> bool:
@@ -3135,6 +3188,7 @@ class MessageService:
                     return False
                 return MessageService._apply_aborted(
                     db, msg, events, None, user_interrupted=user_interrupted,
+                    extra_metadata=extra_metadata,
                 )
 
         return await asyncio.to_thread(_finalize)
@@ -3147,6 +3201,7 @@ class MessageService:
         get_fresh_db_session: callable,
         *,
         user_interrupted: bool,
+        extra_metadata: dict | None = None,
     ) -> None:
         """Seal a cancelled turn's row: wait out any in-flight flush, then finalize.
 
@@ -3162,6 +3217,7 @@ class MessageService:
             await MessageService.finalize_aborted_agent_message(
                 agent_message_id, events, get_fresh_db_session,
                 user_interrupted=user_interrupted,
+                extra_metadata=extra_metadata,
             )
 
         task = asyncio.create_task(_seal(), name=f"seal-turn-{agent_message_id}")
@@ -3288,6 +3344,15 @@ class MessageService:
 
         ctx = await asyncio.to_thread(_resolve_context)
 
+        # The marker describes the stored id; send it only when the id this
+        # turn resumes IS that stored id (a caller holding an older id gets
+        # None, which env-core treats as "never load", the safe side).
+        session_protocol = (
+            ctx.external_session_protocol
+            if external_session_id and external_session_id == ctx.stored_external_session_id
+            else None
+        )
+
         # Emit STREAM_STARTED event for activity tracking
         await _emit_activity_event(
             EventType.STREAM_STARTED, session_id, environment_id, session_mode, ctx.user_id,
@@ -3300,6 +3365,7 @@ class MessageService:
         agent_message_id = None
         tools_needing_approval = set()
         event_seq_counter = 0
+        engine_session_reset_noticed = False
         # Set once this batch has written its final row state (or given up on
         # it through the error path); until then ``finally`` seals the row.
         finalized = False
@@ -3348,7 +3414,18 @@ class MessageService:
                 session_state=session_state,
                 include_extra_instructions=include_extra_instructions,
                 extra_instructions_prepend=extra_instructions_prepend,
+                session_protocol=session_protocol,
             ):
+                # Collect metadata from events. First, so the terminal
+                # interrupted/error events below (which leave the loop) keep
+                # their usage keys too.
+                event_metadata = event.get("metadata", {})
+                if event_metadata:
+                    response_metadata.update({
+                        k: v for k, v in event_metadata.items()
+                        if k in _FORWARDED_METADATA_KEYS
+                    })
+
                 # Handle interrupted events
                 if event.get("type") == "interrupted":
                     was_interrupted = True
@@ -3389,7 +3466,17 @@ class MessageService:
                                     )
                         await asyncio.to_thread(_clear_corrupted_session)
 
-                    # Save error as a system message in the chat
+                    # Save error as a system message in the chat. Exactly one
+                    # row per turn carries the usage keys: the agent row when
+                    # one exists (``finally`` seals it with them), otherwise
+                    # this error row.
+                    error_metadata: dict = {"error_type": error_type}
+                    if agent_message_id is None:
+                        error_metadata.update({
+                            k: v for k, v in response_metadata.items()
+                            if k in _FORWARDED_METADATA_KEYS
+                        })
+
                     def _save_error_message():
                         with get_fresh_db_session() as db:
                             MessageService.create_message(
@@ -3397,7 +3484,7 @@ class MessageService:
                                 session_id=session_id,
                                 role="system",
                                 content=f"⚠️ {error_content}",
-                                message_metadata={"error_type": error_type},
+                                message_metadata=error_metadata,
                                 status="error",
                             )
                     await asyncio.to_thread(_save_error_message)
@@ -3421,6 +3508,54 @@ class MessageService:
                     yield event
                     return
 
+                # Engine session reset: env-core could not (or must not)
+                # resume the stored id and opened a new session. Store the new
+                # id with the ACP marker and write one notice row per turn.
+                # Internal: not forwarded, not stored as a streaming event.
+                if event.get("type") == "system" and event.get("subtype") == ENGINE_SESSION_RESET_SUBTYPE:
+                    reset_session_id = event.get("session_id") or (event.get("metadata") or {}).get("session_id")
+                    logger.info(
+                        f"Engine session reset for session {session_id}: "
+                        f"{new_external_session_id} -> {reset_session_id} "
+                        f"(reason={(event.get('metadata') or {}).get('reason')})"
+                    )
+                    if reset_session_id:
+                        new_external_session_id = reset_session_id
+                        await MessageService._handle_session_id_capture(
+                            session_id=session_id,
+                            new_external_session_id=reset_session_id,
+                            base_url=ctx.base_url,
+                            auth_headers=ctx.auth_headers,
+                            get_fresh_db_session=get_fresh_db_session,
+                            session_protocol=SESSION_PROTOCOL_ACP,
+                        )
+                    if not engine_session_reset_noticed:
+                        engine_session_reset_noticed = True
+
+                        def _save_reset_notice():
+                            with get_fresh_db_session() as db:
+                                MessageService.create_message(
+                                    session=db,
+                                    session_id=session_id,
+                                    role="system",
+                                    content=ENGINE_SESSION_RESET_NOTICE,
+                                    message_metadata={"notice": ENGINE_SESSION_RESET_SUBTYPE},
+                                )
+                        await asyncio.to_thread(_save_reset_notice)
+
+                        # Live copy of the notice for streaming consumers. It
+                        # takes a seq (the web drops seq-less events) but is
+                        # not added to the agent row's streaming_events: the
+                        # system row above is its only durable copy.
+                        event_seq_counter += 1
+                        yield {
+                            "type": "system",
+                            "content": ENGINE_SESSION_RESET_NOTICE,
+                            "event_seq": event_seq_counter,
+                            "metadata": {"notice": ENGINE_SESSION_RESET_SUBTYPE},
+                        }
+                    continue
+
                 # Capture external session ID from first event that has it
                 if not new_external_session_id:
                     event_session_id = event.get("session_id") or event.get("metadata", {}).get("session_id")
@@ -3435,6 +3570,7 @@ class MessageService:
                             base_url=ctx.base_url,
                             auth_headers=ctx.auth_headers,
                             get_fresh_db_session=get_fresh_db_session,
+                            session_protocol=_event_session_protocol(event),
                         )
 
                 # Handle tools_init event - update agent's sdk_tools
@@ -3549,14 +3685,6 @@ class MessageService:
                         f"Created initial agent message {agent_message_id} "
                         f"on first {event.get('type')} event"
                     )
-
-                # Collect metadata from events
-                event_metadata = event.get("metadata", {})
-                if event_metadata:
-                    response_metadata.update({
-                        k: v for k, v in event_metadata.items()
-                        if k in _FORWARDED_METADATA_KEYS
-                    })
 
                 if event.get("type") == "done":
                     await MessageService._record_task_protocol_version(
@@ -3811,6 +3939,10 @@ class MessageService:
                     user_interrupted=active_streaming_manager.is_interrupt_requested_nowait(
                         session_id
                     ),
+                    extra_metadata={
+                        k: v for k, v in response_metadata.items()
+                        if k in _FORWARDED_METADATA_KEYS
+                    },
                 )
             elif agent_message_id is None and (
                 was_interrupted

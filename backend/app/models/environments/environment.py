@@ -2,6 +2,7 @@ import uuid
 from datetime import datetime, UTC
 from sqlmodel import SQLModel, Field, Column
 from sqlalchemy import JSON, Text, DateTime, String
+from sqlalchemy.dialects.postgresql import JSONB
 import sqlalchemy as sa
 
 
@@ -157,6 +158,20 @@ class AgentEnvironment(SQLModel, table=True):
     # Admin-managed build tracking (system-managed, not user-settable)
     last_build_at: datetime | None = Field(default=None, sa_column=Column(DateTime(timezone=True), nullable=True))
     current_image_tag: str | None = Field(default=None, sa_column=Column(String(255), nullable=True, index=True))
+    # Engine/runtime versions the running env reported (system-managed, never
+    # user-settable). Read from env-core ``GET /runtime/manifest`` after every
+    # successful start/activate/rebuild bring-up by
+    # ``EnvironmentLifecycleManager._record_runtime_manifest``: engine versions
+    # come from the live binaries (``live``), falling back to the baked image
+    # manifest; ``image_version`` is the manifest's (the Dockerfile's
+    # ``LABEL env.version``). NULL = unknown — built before versioning, or never
+    # read. A failed read leaves the stored values alone.
+    image_version: str | None = Field(default=None, sa_column=Column(String(32), nullable=True, index=True))
+    opencode_version: str | None = Field(default=None, sa_column=Column(String(32), nullable=True, index=True))
+    claude_code_version: str | None = Field(default=None, sa_column=Column(String(32), nullable=True, index=True))
+    claude_agent_sdk_version: str | None = Field(default=None, sa_column=Column(String(32), nullable=True))
+    runtime_manifest: dict | None = Field(default=None, sa_column=Column(JSONB, nullable=True))
+    runtime_manifest_at: datetime | None = Field(default=None, sa_column=Column(DateTime(timezone=True), nullable=True))
 
 
 # Pydantic Schemas
@@ -311,6 +326,23 @@ class AdminAgentEnvironmentPublic(AgentEnvironmentPublic):
     # → reconfigure/restart.
     model_health_warning: bool = False
 
+    # ── Engine/runtime versions (E7) ───────────────────────────────────
+    # Recorded values come from the env row (NULL = unknown); expected values
+    # are parsed from the template's Dockerfile (None when the template or the
+    # LABEL/ARG is missing). ``versions_current`` is True only when image,
+    # OpenCode and Claude Code versions are all known and equal their expected
+    # values — a NULL never counts as current. A different axis from
+    # ``is_stale`` (template hash), which stays unchanged.
+    image_version: str | None = None
+    expected_image_version: str | None = None
+    opencode_version: str | None = None
+    expected_opencode_version: str | None = None
+    claude_code_version: str | None = None
+    expected_claude_code_version: str | None = None
+    claude_agent_sdk_version: str | None = None
+    runtime_manifest_at: datetime | None = None
+    versions_current: bool = False
+
     # ── Bundle install enrichment (from Agent + AgentBundle) ──────────
     # Reverse-DNS bundle identifier of the agent behind this environment.
     # Populated only when the agent is actually linked to a bundle
@@ -339,6 +371,24 @@ class AdminTemplateInfoPublic(SQLModel):
     expected_hash: str | None
     total_envs: int
     stale_envs: int
+    # Expected versions parsed from the template's Dockerfile (None = absent).
+    image_version: str | None = None
+    opencode_version: str | None = None
+    claude_code_version: str | None = None
+    claude_agent_sdk_version: str | None = None
+    # Envs of this template whose recorded versions are not all current.
+    outdated_envs: int = 0
+
+
+class AdminVersionFacetsPublic(SQLModel):
+    """Distinct recorded versions over the whole fleet (before filtering).
+
+    NULL is reported as the literal ``"unknown"``. Each list is sorted newest
+    first by semver, with ``"unknown"`` always last.
+    """
+    image_versions: list[str] = []
+    opencode_versions: list[str] = []
+    claude_code_versions: list[str] = []
 
 
 class AdminAgentEnvironmentsPublic(SQLModel):
@@ -347,7 +397,10 @@ class AdminAgentEnvironmentsPublic(SQLModel):
     count: int
     stale_count: int
     in_use_count: int
+    # Rows with versions_current=False in the filtered, unpaginated set.
+    outdated_count: int = 0
     templates: list[AdminTemplateInfoPublic]
+    version_facets: AdminVersionFacetsPublic = Field(default_factory=AdminVersionFacetsPublic)
 
 
 class AdminBulkSkipped(SQLModel):

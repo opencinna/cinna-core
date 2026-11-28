@@ -277,6 +277,13 @@ async def lifespan(app: FastAPI):
             await agent_api_supervisor.shutdown()
         except Exception:
             pass
+        # Stop the OpenCode engines (own process groups, so the server's
+        # own exit would not take them down).
+        try:
+            from core.server.sdk_manager import sdk_manager
+            await sdk_manager.stop_opencode_servers()
+        except Exception:
+            pass
 
 
 def custom_generate_unique_id(route: APIRoute) -> str:

@@ -10,6 +10,7 @@ import {
   SelectValue,
 } from "@/components/ui/select"
 import { Search } from "lucide-react"
+import { AdminEnvVersionsMenu } from "./AdminEnvVersionsMenu"
 
 const ALL_STATUSES = [
   "stopped",
@@ -32,7 +33,32 @@ export interface AdminEnvFilters {
   inUse: boolean | null
   /** Consumer installs running an older revision than their bundle's latest. */
   updateAvailable: boolean | null
+  /** Exact recorded versions; the literal "unknown" matches never recorded. */
+  imageVersion: string | null
+  opencodeVersion: string | null
+  claudeCodeVersion: string | null
+  /** Image, OpenCode and Claude Code all equal the template's (true) or not. */
+  versionsCurrent: boolean | null
   search: string
+}
+
+export const EMPTY_ADMIN_ENV_FILTERS: AdminEnvFilters = {
+  template: null,
+  status: null,
+  isStale: null,
+  inUse: null,
+  updateAvailable: null,
+  imageVersion: null,
+  opencodeVersion: null,
+  claudeCodeVersion: null,
+  versionsCurrent: null,
+  search: "",
+}
+
+export function hasActiveAdminEnvFilters(filters: AdminEnvFilters): boolean {
+  return (Object.keys(EMPTY_ADMIN_ENV_FILTERS) as (keyof AdminEnvFilters)[]).some(
+    (key) => filters[key] !== EMPTY_ADMIN_ENV_FILTERS[key],
+  )
 }
 
 interface AdminEnvFiltersBarProps {
@@ -48,6 +74,12 @@ export function AdminEnvFiltersBar({
 }: AdminEnvFiltersBarProps) {
   const [searchInput, setSearchInput] = useState(filters.search)
   const debounceRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+
+  // "Clear filters" empties the search from outside; follow it. Only the
+  // reset is mirrored, so a debounce landing mid-typing never rewinds the box.
+  useEffect(() => {
+    if (filters.search === "") setSearchInput("")
+  }, [filters.search])
 
   // Debounce search input
   useEffect(() => {
@@ -105,6 +137,13 @@ export function AdminEnvFiltersBar({
           ))}
         </SelectContent>
       </Select>
+
+      {/* Versions — one control for the whole family of version facets */}
+      <AdminEnvVersionsMenu
+        facets={data?.version_facets}
+        filters={filters}
+        onFiltersChange={onFiltersChange}
+      />
 
       {/* Only stale toggle */}
       <Button

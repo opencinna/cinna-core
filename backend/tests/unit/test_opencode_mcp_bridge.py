@@ -513,18 +513,20 @@ class TestOpenCodeConfigMaterialization:
         unsupported = ad._materialize_opencode_config(mode_cfg)
 
         runtime_cfg = json.loads((ad._runtime_dir / "opencode.json").read_text())
-        assert "knowledge" in runtime_cfg["mcp"]  # bridge preserved
-        assert "plugin_acme_tool_weather" in runtime_cfg["mcp"]  # plugin merged
+        servers = runtime_cfg["mcp"]["servers"]  # OpenCode 2 native `mcp.servers`
+        # A 1.x-shaped bridge entry (`enabled`) is upgraded to native `disabled`.
+        assert servers["knowledge"]["disabled"] is False
+        assert "enabled" not in servers["knowledge"]
+        assert "plugin_acme_tool_weather" in servers  # plugin merged
+        # Code Mode off on every server, so tools stay direct `<server>_<tool>`.
+        assert all(entry["codemode"] is False for entry in servers.values())
         assert (ad._runtime_dir / "command" / "do.md").exists()  # command copied
-        # The plugin's skills/ dir becomes an OpenCode skills path — the agent's
-        # OWN skills are projected into ~/.claude/skills instead, so they must
-        # NOT appear here (listing both would index every skill twice).
-        # OpenCode's schema declares `skills` as an object with a `paths` array
-        # (additionalProperties: false at both levels) — an array here would be
-        # a config the pinned OPENCODE_CONFIG file cannot load.
-        assert runtime_cfg["skills"] == {
-            "paths": [str(ws / "plugins" / "acme" / "tool" / "skills")]
-        }
+        # 2.x `skills` is a flat list of paths: the projected skills root first
+        # (the agent's own skills, listed once), then each plugin's skills/ dir.
+        assert runtime_cfg["skills"] == [
+            "/root/.claude/skills",
+            str(ws / "plugins" / "acme" / "tool" / "skills"),
+        ]
         assert unsupported == []
         # Advertised tool keys are only the plugin_* servers.
         assert ad._active_plugin_mcp_keys() == ["plugin_acme_tool_weather"]

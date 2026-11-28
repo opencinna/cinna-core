@@ -54,6 +54,22 @@ def list_admin_environments(
     ),
     owner_id: Optional[uuid.UUID] = Query(None, description="Filter by agent owner user ID"),
     search: Optional[str] = Query(None, description="Search agent name, instance name, owner email/username"),
+    image_version: Optional[str] = Query(
+        None, description='Filter by recorded image version (exact; "unknown" matches never recorded)'
+    ),
+    opencode_version: Optional[str] = Query(
+        None, description='Filter by recorded OpenCode version (exact; "unknown" matches never recorded)'
+    ),
+    claude_code_version: Optional[str] = Query(
+        None, description='Filter by recorded Claude Code CLI version (exact; "unknown" matches never recorded)'
+    ),
+    versions_current: Optional[bool] = Query(
+        None,
+        description=(
+            "Filter by versions_current (image, OpenCode and Claude Code "
+            "versions all recorded and equal to the template's expected values)"
+        ),
+    ),
     skip: int = Query(0, ge=0),
     limit: int = Query(100, ge=1, le=500),
 ) -> Any:
@@ -61,8 +77,9 @@ def list_admin_environments(
     List all agent environments across the platform (admin view).
 
     Returns enriched rows with owner info, template staleness, in-use flags,
-    and bundle install state. Filters for is_stale, in_use, and
-    update_available are applied after enrichment.
+    bundle install state and engine/runtime versions. Filters for is_stale,
+    in_use, update_available, the version filters and versions_current are
+    applied after enrichment.
     """
     return AdminEnvironmentService.list_environments(
         session=session,
@@ -73,6 +90,10 @@ def list_admin_environments(
         update_available=update_available,
         owner_id=owner_id,
         search=search,
+        image_version=image_version,
+        opencode_version=opencode_version,
+        claude_code_version=claude_code_version,
+        versions_current=versions_current,
         skip=skip,
         limit=limit,
     )

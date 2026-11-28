@@ -20,10 +20,18 @@ Claude SDK message types (from claude_agent_sdk):
 
 import json
 import logging
+import time
 from typing import Optional
 
 from .base import SDKEvent, SDKEventType
 from .tool_name_registry import normalize_tool_name
+from .usage_metadata import (
+    ENGINE_CLAUDE_CODE,
+    build_turn_metadata,
+    claude_model_from_usage,
+    usage_from_claude,
+)
+from .. import runtime_manifest
 
 logger = logging.getLogger(__name__)
 
@@ -37,10 +45,69 @@ class ClaudeCodeEventTransformer:
 
     Usage:
         transformer = ClaudeCodeEventTransformer()
+        transformer.begin_turn(configured_model="claude-sonnet-4-5")
         event = transformer.translate(message_obj, session_id)
         if event is not None:
             yield event
+
+    Per-turn state (reset by :meth:`begin_turn`): the init frame's ``model``
+    and ``claude_code_version``, the configured model and the turn's start,
+    which feed the usage metadata every terminal event carries
+    (``usage_metadata.build_turn_metadata``).
     """
+
+    def __init__(self) -> None:
+        self._configured_model: Optional[str] = None
+        self._init_model: Optional[str] = None
+        self._claude_code_version: Optional[str] = None
+        self._turn_started_at: float = time.monotonic()
+
+    def begin_turn(self, configured_model: Optional[str] = None) -> None:
+        """Reset per-turn state; call once per message before translating."""
+        self._configured_model = configured_model or None
+        self._init_model = None
+        self._claude_code_version = None
+        self._turn_started_at = time.monotonic()
+
+    def set_configured_model(self, model: Optional[str]) -> None:
+        """The model core asked for (fallback when the CLI names none)."""
+        self._configured_model = model or None
+
+    @property
+    def claude_code_version(self) -> Optional[str]:
+        """The CLI version from this turn's init frame, else the image manifest."""
+        return self._claude_code_version or runtime_manifest.manifest_value("claude_code_cli")
+
+    def turn_metadata(self, result_message=None) -> dict:
+        """§5 usage metadata for a terminal event.
+
+        With a ``ResultMessage``: its usage, cost, duration and turn count. Without
+        one (an exception path, a SIGKILL after interrupt): every usage key
+        ``None``, the adapter's wall clock as the duration.
+        """
+        if result_message is None:
+            return build_turn_metadata(
+                engine=ENGINE_CLAUDE_CODE,
+                model=self._init_model or self._configured_model,
+                engine_version=self.claude_code_version,
+                image_version=runtime_manifest.image_version(),
+                duration_ms=int((time.monotonic() - self._turn_started_at) * 1000),
+            )
+        model = (
+            claude_model_from_usage(getattr(result_message, "model_usage", None))
+            or self._init_model
+            or self._configured_model
+        )
+        return build_turn_metadata(
+            engine=ENGINE_CLAUDE_CODE,
+            usage=usage_from_claude(getattr(result_message, "usage", None)),
+            cost_usd=getattr(result_message, "total_cost_usd", None),
+            model=model,
+            engine_version=self.claude_code_version,
+            image_version=runtime_manifest.image_version(),
+            duration_ms=getattr(result_message, "duration_ms", None),
+            num_turns=getattr(result_message, "num_turns", None),
+        )
 
     def translate(
         self,
@@ -93,10 +160,14 @@ class ClaudeCodeEventTransformer:
     # Message type handlers
     # ------------------------------------------------------------------
 
-    @staticmethod
-    def _handle_system_message(message_obj, session_id: str) -> Optional[SDKEvent]:
-        """Handle SystemMessage — skip init, forward others."""
+    def _handle_system_message(self, message_obj, session_id: str) -> Optional[SDKEvent]:
+        """Handle SystemMessage — remember init's model/version, forward others."""
         if message_obj.subtype == "init":
+            data = message_obj.data if isinstance(message_obj.data, dict) else {}
+            if isinstance(data.get("model"), str):
+                self._init_model = data["model"]
+            if isinstance(data.get("claude_code_version"), str):
+                self._claude_code_version = data["claude_code_version"]
             return None
 
         return SDKEvent(
@@ -204,15 +275,18 @@ class ClaudeCodeEventTransformer:
             metadata=metadata,
         )
 
-    @staticmethod
     def _handle_result_message(
-        message_obj, session_id: str, interrupt_initiated: bool,
+        self, message_obj, session_id: str, interrupt_initiated: bool,
     ) -> SDKEvent:
         """Handle ResultMessage — emit INTERRUPTED, ERROR, or DONE.
 
+        Every outcome carries the §5 usage metadata (the result reports usage
+        on an interrupt and an error too), beside the keys it always had.
+
         Precedence matters:
-        1. A user-initiated interrupt (``error_during_execution`` while an
-           interrupt was requested) → INTERRUPTED.
+        1. A user-initiated interrupt (``error_during_execution`` or a
+           ``terminal_reason`` of ``aborted_*`` while an interrupt was
+           requested) → INTERRUPTED.
         2. Otherwise, ``is_error`` true → ERROR. Claude Code reports API/result
            level failures (invalid/expired key, billing, max-turns) via
            ``is_error`` — sometimes even with ``subtype == "success"``. Without
@@ -226,11 +300,15 @@ class ClaudeCodeEventTransformer:
             "num_turns": message_obj.num_turns,
             "total_cost_usd": message_obj.total_cost_usd,
             "session_id": message_obj.session_id,
+            "terminal_reason": getattr(message_obj, "terminal_reason", None),
+            "claude_code_version": self.claude_code_version,
+            **self.turn_metadata(message_obj),
         }
 
-        is_interrupted = (
-            interrupt_initiated
-            and message_obj.subtype == "error_during_execution"
+        terminal_reason = getattr(message_obj, "terminal_reason", None) or ""
+        is_interrupted = interrupt_initiated and (
+            message_obj.subtype == "error_during_execution"
+            or terminal_reason.startswith("aborted")
         )
         if is_interrupted:
             logger.info("Detected interrupted session from ResultMessage")

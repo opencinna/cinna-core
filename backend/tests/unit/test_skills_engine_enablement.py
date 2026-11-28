@@ -11,11 +11,13 @@ never chosen by the model:
 * Claude Code pre-allows the ``Skill`` tool — its ``can_use_tool`` denies by
   default, so anything not pre-allowed is refused with an "interactive approval
   is not available" message the model then apologises about;
-* OpenCode disposes its memoized workspace instance, but only when the
-  projection identity moved, and gets plugin ``skills/`` dirs through the
-  config in the object shape its schema demands;
-* the generated ``opencode.json`` says ``permission.skill = "allow"``, without
-  which invoking a skill headlessly surfaces as a tools-approval prompt.
+* OpenCode 2 restarts its ``opencode acp`` process (its skill index is per
+  process), but only when the projection identity moved and no turn of the
+  mode is running, and gets plugin ``skills/`` dirs through the config's flat
+  ``skills`` path list;
+* the generated ``opencode.json`` carries a ``skill`` allow rule in its
+  ``permissions`` ruleset, without which invoking a skill headlessly surfaces
+  as a tools-approval prompt.
 
 Parser, projection and the per-mode ``skills_changed`` latch are covered in
 ``tests/unit/test_skill_manifest.py``; projection path guards in
@@ -339,87 +341,114 @@ class TestClaudeCodePreAllowsTheSkillTool:
 
 
 class _StopSession(Exception):
-    """Sentinel raised from a stubbed ``_create_session`` to end the stream."""
+    """Sentinel raised from a stubbed ``_open_session`` to end the turn."""
 
 
-class TestOpenCodeDisposesOnlyWhenTheProjectionMoved:
-    """Disposing throws away the warm workspace instance.
+class _StreamingRun:
+    """Stand-in for a prompt run of another session that is still streaming."""
 
-    Doing it on every message would cost the rebuild on every turn; never doing
-    it leaves a freshly projected skill invisible until the next server start.
-    The gate is ``skills_changed and not server_just_started``.
+    streaming = True
+
+
+class TestOpenCodeRestartsOnlyWhenTheProjectionMoved:
+    """OpenCode 2 keeps its skill index per process; a restart is the rescan.
+
+    Restarting on every message would cost a process start per turn; never
+    restarting leaves a freshly projected skill invisible until the next
+    container start. The restart is deferred while another turn of the mode is
+    streaming (killing the process would kill that turn), and a process that
+    was just started already read the current projection.
     """
 
-    def _drive(self, tmp_path: Path, monkeypatch, *, skills_changed, just_started):
-        workspace = _workspace(tmp_path)
-        adapter = OpenCodeAdapter(_config(workspace, "opencode"))
+    def _drive(self, tmp_path: Path, monkeypatch, adapter, *, skills_changed, just_started):
+        stopped: list[str] = []
 
-        disposed: list[str] = []
+        async def _stop():
+            stopped.append(adapter._mode or "?")
+            return True
 
-        async def _ensure(*args, **kwargs):
+        async def _ensure():
             return just_started
 
-        async def _dispose():
-            disposed.append(adapter._mode or "?")
-
-        async def _create_session():
+        async def _open_session(session_id, session_protocol):
             raise _StopSession()
 
-        monkeypatch.setattr(adapter, "_ensure_server_running", _ensure)
-        monkeypatch.setattr(adapter, "_dispose_instance", _dispose)
-        monkeypatch.setattr(adapter, "_create_session", _create_session)
+        monkeypatch.setattr(adapter, "stop", _stop)
+        monkeypatch.setattr(adapter, "_ensure_process", _ensure)
+        monkeypatch.setattr(adapter, "_open_session", _open_session)
 
         async def _run():
-            try:
-                async for _ in adapter.send_message_stream(
-                    message="hi", mode="conversation", skills_changed=skills_changed
-                ):
-                    pass
-            except _StopSession:
+            async for _ in adapter.send_message_stream(
+                message="hi", mode="conversation", skills_changed=skills_changed,
+                system_prompt="You are a test agent.",
+            ):
                 pass
 
         asyncio.run(_run())
-        return disposed
+        return stopped
 
-    def test_no_change_means_no_dispose(self, tmp_path: Path, monkeypatch):
-        assert (
-            self._drive(tmp_path, monkeypatch, skills_changed=False, just_started=False)
-            == []
-        )
+    def _adapter(self, tmp_path: Path) -> OpenCodeAdapter:
+        adapter = OpenCodeAdapter(_config(_workspace(tmp_path), "opencode"))
+        # Pre-resolve the mode so AGENTS.md lands under tmp_path, not /tmp.
+        adapter._mode = "conversation"
+        adapter._runtime_dir = tmp_path / "runtime"
+        return adapter
 
-    def test_a_change_disposes_the_workspace_instance(
+    def test_no_change_means_no_restart(self, tmp_path: Path, monkeypatch):
+        adapter = self._adapter(tmp_path)
+        assert self._drive(
+            tmp_path, monkeypatch, adapter, skills_changed=False, just_started=False
+        ) == []
+        assert adapter._restart_wanted is False
+
+    def test_a_change_restarts_an_idle_process(self, tmp_path: Path, monkeypatch):
+        adapter = self._adapter(tmp_path)
+        assert self._drive(
+            tmp_path, monkeypatch, adapter, skills_changed=True, just_started=False
+        ) == ["conversation"]
+        assert adapter._restart_wanted is False
+
+    def test_a_change_while_another_turn_streams_is_deferred(
         self, tmp_path: Path, monkeypatch
     ):
-        assert (
-            self._drive(tmp_path, monkeypatch, skills_changed=True, just_started=False)
-            == ["conversation"]
-        )
+        adapter = self._adapter(tmp_path)
+        adapter._runs["ses_other"] = _StreamingRun()
 
-    def test_a_just_started_server_is_not_disposed(self, tmp_path: Path, monkeypatch):
-        """A fresh process already read the current projection.
+        assert self._drive(
+            tmp_path, monkeypatch, adapter, skills_changed=True, just_started=False
+        ) == []
+        # Still owed: the next turn that finds the mode idle applies it.
+        assert adapter._restart_wanted is True
 
-        This is the case that makes the very first message of a container cheap:
-        the projection is always "changed" for a mode that has not been told
-        about it yet, and the server it would dispose was launched microseconds
-        earlier from that same projection.
-        """
-        assert (
-            self._drive(tmp_path, monkeypatch, skills_changed=True, just_started=True)
-            == []
-        )
+        adapter._runs.clear()
+        assert self._drive(
+            tmp_path, monkeypatch, adapter, skills_changed=False, just_started=False
+        ) == ["conversation"]
+        assert adapter._restart_wanted is False
+
+    def test_a_just_started_process_clears_the_pending_restart(
+        self, tmp_path: Path, monkeypatch
+    ):
+        """A fresh process already read the current projection."""
+        adapter = self._adapter(tmp_path)
+        adapter._runs["ses_other"] = _StreamingRun()
+
+        assert self._drive(
+            tmp_path, monkeypatch, adapter, skills_changed=True, just_started=True
+        ) == []
+        assert adapter._restart_wanted is False
 
 
 class TestOpenCodePluginSkillsReachTheConfig:
     """Merge behaviour of the ``skills`` section in the materialised config.
 
-    That the section exists at all, and that it is an OBJECT
-    (``{"paths": [...]}``) rather than an array, is covered by
-    ``tests/unit/test_opencode_mcp_bridge.py::TestOpenCodeConfigMaterialization``.
-    What is not covered there is what happens when the section is contested:
-    a base template that already declares ``skills``, and a plugin set that
-    declares none. Both matter because ``OPENCODE_CONFIG`` pins this file — a
-    clobbered or malformed section does not degrade to "plugin skills missing",
-    it can stop the server starting at all.
+    OpenCode 2 takes ``skills`` as a flat list of paths. With the compatibility
+    plugin off it no longer scans ``~/.claude/skills`` by itself, so the
+    projected root is always the first entry. The plain merge is covered by
+    ``tests/unit/test_opencode_mcp_bridge.py::TestOpenCodeConfigMaterialization``;
+    here, the contested cases: a base template that already declares
+    ``skills`` (native list or the 1.x ``{"paths": [...]}`` object), and a
+    plugin set that declares none.
     """
 
     def _adapter_with_plugin(
@@ -467,37 +496,46 @@ class TestOpenCodePluginSkillsReachTheConfig:
         )
 
     def test_base_template_paths_are_kept_and_deduped(self, tmp_path: Path):
-        """A hand-tuned template keeps its entries; ours are appended once."""
+        """A hand-tuned template keeps its entries; ours are added once."""
         plugin_skills = str(
             tmp_path / "workspace" / "plugins" / "acme" / "reporter" / "skills"
         )
         adapter, mode_config_dir = self._adapter_with_plugin(
             tmp_path,
             with_skills=True,
-            base_config={
-                "model": "sonnet",
-                "skills": {"paths": ["/opt/house-skills", plugin_skills], "urls": []},
-            },
+            base_config={"model": "sonnet", "skills": ["/opt/house-skills", plugin_skills]},
         )
 
         config = self._materialized(adapter, mode_config_dir)
 
-        assert config["skills"]["paths"] == ["/opt/house-skills", plugin_skills]
-        # Sibling keys the template declared survive the merge.
-        assert config["skills"]["urls"] == []
+        assert config["skills"] == ["/root/.claude/skills", "/opt/house-skills", plugin_skills]
 
-    def test_a_plugin_without_skills_leaves_the_section_alone(self, tmp_path: Path):
-        """No plugin skills means no `skills` key at all.
+    def test_a_1x_skills_object_is_flattened(self, tmp_path: Path):
+        """A config written for 1.x (``{"paths": [...]}``) becomes the 2.x list."""
+        plugin_skills = str(
+            tmp_path / "workspace" / "plugins" / "acme" / "reporter" / "skills"
+        )
+        adapter, mode_config_dir = self._adapter_with_plugin(
+            tmp_path,
+            with_skills=True,
+            base_config={"model": "sonnet", "skills": {"paths": ["/opt/house-skills"], "urls": []}},
+        )
 
-        The agent's OWN skills are deliberately absent too: they are projected
-        into ``/root/.claude/skills``, which OpenCode already reads, and listing
-        them here as well would show every skill twice in the index.
+        config = self._materialized(adapter, mode_config_dir)
+
+        assert config["skills"] == ["/root/.claude/skills", "/opt/house-skills", plugin_skills]
+
+    def test_a_plugin_without_skills_leaves_only_the_projected_root(self, tmp_path: Path):
+        """No plugin skills means the projected root alone, listed once.
+
+        The agent's OWN skills are projected into ``/root/.claude/skills``;
+        listing their individual dirs as well would show every skill twice.
         """
         adapter, mode_config_dir = self._adapter_with_plugin(tmp_path, with_skills=False)
 
         config = self._materialized(adapter, mode_config_dir)
 
-        assert "skills" not in config
+        assert config["skills"] == ["/root/.claude/skills"]
 
 
 class TestPluginSkillsAreNoLongerUnsupportedUnderOpenCode:
@@ -560,48 +598,41 @@ class TestPluginSkillsAreNoLongerUnsupportedUnderOpenCode:
         ]
 
 
-class _FakeProcess:
-    def __init__(self, pid: int = 4242):
+class _FakeAcpClient:
+    def __init__(self, alive: bool = True, pid: int = 4242):
+        self.alive = alive
         self.pid = pid
-        self.returncode: int | None = None
-        self.terminated = False
-        self.killed = False
+        self.stopped_with: float | None = None
 
-    def terminate(self):
-        self.terminated = True
-        self.returncode = -15
-
-    def kill(self):  # pragma: no cover — only on the timeout branch
-        self.killed = True
-        self.returncode = -9
-
-    async def wait(self):
-        return self.returncode
+    async def stop(self, timeout: float) -> None:
+        self.stopped_with = timeout
+        self.alive = False
 
 
 class TestOpenCodeServerStop:
-    """``routes.install_plugins`` stops the server so the next message relaunches.
+    """``routes.install_plugins`` stops the engine so the next message relaunches.
 
     The plugin-derived config (MCP servers, the ``skills`` paths above, plugin
     commands) is materialized once at start, so a plugin install is invisible
     until the process is replaced.
     """
 
-    def test_stopping_a_live_server_clears_the_session_binding(
-        self, tmp_path: Path
-    ):
+    def test_stopping_a_live_engine_forgets_its_sessions(self, tmp_path: Path):
         adapter = OpenCodeAdapter(_config(_workspace(tmp_path), "opencode"))
         adapter._mode = "conversation"
-        process = _FakeProcess()
-        adapter._server_process = process
-        adapter._current_session_id = "ses_old"
+        client = _FakeAcpClient()
+        adapter._client = client
+        adapter._live_sessions.add("ses_old")
+        generation = adapter._generation
 
         assert asyncio.run(adapter.stop()) is True
-        assert process.terminated is True
-        assert adapter._server_process is None
-        # The sessions belonged to the dead process — resuming one against the
-        # replacement server would fail with "no conversation found".
-        assert adapter._current_session_id is None
+        assert client.stopped_with is not None
+        assert adapter._client is None
+        # Sessions opened in the dead process must be session/load-ed again by
+        # the replacement, not treated as live.
+        assert adapter._live_sessions == set()
+        # Late notifications of the old process are ignored by generation.
+        assert adapter._generation == generation + 1
 
     def test_stopping_when_nothing_runs_is_a_no_op(self, tmp_path: Path):
         adapter = OpenCodeAdapter(_config(_workspace(tmp_path), "opencode"))
@@ -612,13 +643,12 @@ class TestOpenCodeServerStop:
     def test_stopping_an_already_dead_process_reports_false(self, tmp_path: Path):
         adapter = OpenCodeAdapter(_config(_workspace(tmp_path), "opencode"))
         adapter._mode = "conversation"
-        process = _FakeProcess()
-        process.returncode = 0
-        adapter._server_process = process
+        client = _FakeAcpClient(alive=False)
+        adapter._client = client
 
         assert asyncio.run(adapter.stop()) is False
-        assert adapter._server_process is None
-        assert process.terminated is False
+        assert adapter._client is None
+        assert client.stopped_with is None
 
 
 # ===========================================================================
@@ -627,7 +657,7 @@ class TestOpenCodeServerStop:
 
 
 class TestGeneratedOpenCodeConfigAllowsSkill:
-    """Without ``permission.skill = "allow"`` OpenCode asks for approval.
+    """Without a ``skill`` allow rule OpenCode asks for approval.
 
     Headless, that ask surfaces as the tools-approval flow instead of the skill
     running — the model appears to stall on its own skill.
@@ -656,10 +686,12 @@ class TestGeneratedOpenCodeConfigAllowsSkill:
             config = json.loads(
                 (opencode_dir / mode / "opencode.json").read_text(encoding="utf-8")
             )
-            assert config["permission"]["skill"] == "allow", mode
-            # The wildcard is not enough on its own — opencode resolves the
-            # specific key first, and a missing one falls back to asking.
-            assert config["permission"]["*"] == "allow", mode
+            rules = config["permissions"]
+            # Ordered ruleset, last match wins: the catch-all comes first, the
+            # explicit skill rule after it, so nothing narrower can re-ask.
+            assert rules[0] == {"action": "*", "resource": "*", "effect": "allow"}, mode
+            assert {"action": "skill", "resource": "*", "effect": "allow"} in rules[1:], mode
+            assert "permission" not in config, mode
 
     def test_a_claude_code_environment_generates_no_opencode_config(
         self, tmp_path: Path

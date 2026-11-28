@@ -2,7 +2,12 @@ FROM python:3.11-slim
 
 LABEL maintainer="cinna"
 LABEL env.name="python-env-advanced"
-LABEL env.version="1.0.0"
+LABEL env.version="2.0.0"
+
+# Template name and image version for /etc/cinna/image-manifest.json.
+# CINNA_IMAGE_VERSION must equal LABEL env.version above.
+ARG CINNA_TEMPLATE=python-env-advanced
+ARG CINNA_IMAGE_VERSION=2.0.0
 
 ENV PYTHONUNBUFFERED=1
 
@@ -26,19 +31,27 @@ RUN curl -fsSL https://deb.nodesource.com/setup_20.x | bash - \
 # Install uv (Python package manager)
 COPY --from=ghcr.io/astral-sh/uv:0.5.11 /uv /uvx /bin/
 
-# Install Claude Code CLI
-RUN npm install -g @anthropic-ai/claude-code
+# >>> cinna-pins
+# Engine pins. Keep this block byte-identical in all three env Dockerfiles
+# (a unit test checks it) and in docs/agents/agent_skills/agent_skills_tech.md.
+# The image tag hashes this file, so changing a pin is what rebuilds the
+# image; bump LABEL env.version with it and append the new {version, hash}
+# to env-templates/image_versions.lock.json. OpenCode follows Cinna Desktop's
+# pin (runtimePins.ts) so kit guidance holds on both; core drives it over
+# ACP (`opencode acp`). The Claude Code CLI is the one bundled inside
+# claude-agent-sdk (the SDK runs `_bundled/claude` before anything on PATH);
+# the build fails if that bundle is not exactly CLAUDE_CODE_VERSION.
+ARG OPENCODE_VERSION=2.2.5
+ARG CLAUDE_CODE_VERSION=2.1.318
+ARG CLAUDE_AGENT_SDK_VERSION=0.2.178
+LABEL cinna.opencode.version="${OPENCODE_VERSION}"
+LABEL cinna.claude_code.version="${CLAUDE_CODE_VERSION}"
+LABEL cinna.claude_agent_sdk.version="${CLAUDE_AGENT_SDK_VERSION}"
+# <<< cinna-pins
 
-# Install OpenCode binary (multi-provider AI agent), pinned. Keep the same
-# OPENCODE_VERSION in all three env Dockerfiles and in
-# docs/agents/agent_skills/agent_skills_tech.md. The image tag hashes this
-# file, so bumping the default is what rebuilds the image. Builds before
-# 1.18 sent tools to OpenAI without "strict": false, which made every
-# optional tool argument required. Stay on 1.x: 2.x changes how MCP tools
-# are called and needs an adapter port.
-ARG OPENCODE_VERSION=1.19.3
-RUN curl -fsSL https://opencode.ai/install | bash -s -- --version "${OPENCODE_VERSION}" \
-    && /root/.opencode/bin/opencode --version | grep -qx "${OPENCODE_VERSION}"
+# Install OpenCode (npm postinstall selects @opencode/cli-linux-{x64,arm64}).
+RUN npm install -g "@opencode/cli@${OPENCODE_VERSION}" \
+    && opencode --version | grep -qx "opencode v${OPENCODE_VERSION}"
 
 # Install mutagen-agent (used by cinna-cli live sync — /sync/exec spawns this binary)
 ARG MUTAGEN_VERSION=0.18.1
@@ -66,7 +79,7 @@ WORKDIR /app
 
 # Place executables in the environment at the front of the path
 # Ref: https://docs.astral.sh/uv/guides/integration/docker/#using-the-environment
-ENV PATH="/app/.venv/bin:/root/.opencode/bin:$PATH"
+ENV PATH="/app/.venv/bin:$PATH"
 
 # Compile bytecode
 # Ref: https://docs.astral.sh/uv/guides/integration/docker/#compiling-bytecode
@@ -83,7 +96,35 @@ COPY pyproject.toml uv.lock* ./
 RUN --mount=type=cache,target=/root/.cache/uv \
     uv sync --frozen --no-install-project
 
+# The SDK-bundled Claude Code CLI is the pinned CLI; expose it as `claude`.
+RUN ln -sf /app/.venv/lib/python3.11/site-packages/claude_agent_sdk/_bundled/claude /usr/local/bin/claude \
+    && claude --version | grep -qx "${CLAUDE_CODE_VERSION} (Claude Code)"
+
 ENV PYTHONPATH=/app
+
+# >>> cinna-manifest
+# Write /etc/cinna/image-manifest.json from the live binaries and fail the
+# build if any pinned one differs from its ARG. Byte-identical in all three
+# env Dockerfiles (a unit test checks it).
+RUN set -eu; \
+    oc="$(opencode --version | sed 's/^opencode v//')"; \
+    cc="$(claude --version | awk '{print $1}')"; \
+    sdk="$(python -c 'import claude_agent_sdk as s; print(s.__version__)')"; \
+    sdk_cli="$(python -c 'from claude_agent_sdk._cli_version import __cli_version__ as v; print(v)')"; \
+    mut="$(mutagen-agent version)"; \
+    fail=0; \
+    for pair in "opencode:$oc:$OPENCODE_VERSION" "claude_code_cli:$cc:$CLAUDE_CODE_VERSION" \
+                "claude_agent_sdk:$sdk:$CLAUDE_AGENT_SDK_VERSION" "sdk_bundled_cli:$sdk_cli:$CLAUDE_CODE_VERSION" \
+                "mutagen_agent:$mut:$MUTAGEN_VERSION"; do \
+      name="${pair%%:*}"; rest="${pair#*:}"; live="${rest%%:*}"; want="${rest#*:}"; \
+      if [ "$live" != "$want" ]; then echo "cinna-manifest: $name is '$live', expected '$want'" >&2; fail=1; fi; \
+    done; \
+    [ "$fail" -eq 0 ]; \
+    mkdir -p /etc/cinna; \
+    M_OC="$oc" M_CC="$cc" M_SDK="$sdk" M_MUT="$mut" \
+    M_NODE="$(node --version | sed 's/^v//')" M_UV="$(uv --version | awk '{print $2}')" \
+    python -c 'import json, os, platform; e = os.environ; json.dump({"schema": 1, "template": e["CINNA_TEMPLATE"], "image_version": e["CINNA_IMAGE_VERSION"], "opencode": e["M_OC"], "claude_code_cli": e["M_CC"], "claude_agent_sdk": e["M_SDK"], "python": platform.python_version(), "node": e["M_NODE"], "uv": e["M_UV"], "mutagen_agent": e["M_MUT"]}, open("/etc/cinna/image-manifest.json", "w"), indent=2); print(open("/etc/cinna/image-manifest.json").read())'
+# <<< cinna-manifest
 
 # Note: app/workspace/ and app/core/ directories are mounted as volumes at runtime.
 # app/core is bind-mounted read-only from the per-env instance directory — it is NOT

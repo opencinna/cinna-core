@@ -9,7 +9,8 @@ Built-in SDK tools use simple lowercase names (e.g. "read", "bash").
 MCP bridge tools use the mcp__server__tool_name format (already lowercase).
 
 Claude Code natively emits PascalCase names (Read, Bash, WebFetch).
-OpenCode natively emits lowercase names (read, bash, webfetch).
+OpenCode 2 natively emits lowercase names, some of them renamed against 1.x
+(shell, subagent); OPENCODE_TOOL_NAME_MAP maps those back to the unified names.
 
 Each adapter is responsible for mapping its native names to the unified
 lowercase convention before emitting SDKEvents to the backend.
@@ -54,6 +55,28 @@ CLAUDE_CODE_TOOL_NAME_MAP: dict[str, str] = {
 # ---------------------------------------------------------------------------
 
 OPENCODE_MCP_TOOL_NAME_MAP: dict[str, str] = {}
+
+# ---------------------------------------------------------------------------
+# OpenCode 2 built-in tool names -> unified lowercase names
+#
+# OpenCode 2 offers: edit glob grep question read shell skill subagent
+# webfetch websearch write execute (probed on 2.2.5). `execute` is OpenCode's
+# Code Mode tool (always offered; core's MCP servers run with codemode off, so
+# their tools stay direct `<server>_<tool>` tools). 1.x's `list`, `patch` and
+# `todowrite` no longer exist.
+# ---------------------------------------------------------------------------
+
+OPENCODE_TOOL_NAME_MAP: dict[str, str] = {
+    "shell": "bash",
+    "subagent": "task",
+    "question": "askuserquestion",
+}
+
+# Built-in tools advertised in an OpenCode tools_init event (unified names).
+OPENCODE_BUILTIN_TOOLS: tuple[str, ...] = (
+    "bash", "read", "write", "edit", "glob", "grep",
+    "webfetch", "websearch", "task", "skill", "execute",
+)
 
 CINNA_TASKS_SERVER = "cinna"
 CINNA_TASK_TOOLS: tuple[str, ...] = (
@@ -125,7 +148,10 @@ PRE_APPROVED_TOOLS: frozenset[str] = frozenset([
     "task", "skill", "askuserquestion",
     "enterplanmode", "exitplanmode", "notebookedit",
     "killshell", "taskoutput",
-    # OpenCode-only built-ins
+    # OpenCode-only built-ins: Code Mode's `execute` (2.x)
+    "execute",
+    # DEPRECATED: OpenCode 1.x built-ins, kept while environments on a 1.x
+    # image still run; drop once the fleet is on image 2.x.
     "list", "patch",
     # MCP bridge tools (knowledge) — Claude Code form
     "mcp__knowledge__query_integration_knowledge",
@@ -223,10 +249,12 @@ def normalize_tool_name(name: str, sdk: str = "claude-code") -> str:
         return name.lower() if name else name
 
     if sdk == "opencode":
+        if name in OPENCODE_TOOL_NAME_MAP:
+            return OPENCODE_TOOL_NAME_MAP[name]
         # Apply any MCP tool name remappings (currently none)
         if name in OPENCODE_MCP_TOOL_NAME_MAP:
             return OPENCODE_MCP_TOOL_NAME_MAP[name]
-        # OpenCode built-ins are already lowercase
+        # Other OpenCode built-ins are already lowercase
         return name
 
     # Unknown SDK — lowercase as fallback

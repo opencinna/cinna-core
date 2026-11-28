@@ -895,3 +895,150 @@ class TestToolNameNormalization:
         )
         result = transformer.translate(msg, SESSION_ID)
         assert result.tool_name == "mcp__agent_task__create_task"
+
+
+# ===========================================================================
+# Tests: §5 usage metadata on terminal events (claude-agent-sdk 0.2.178)
+# ===========================================================================
+
+
+@dataclass
+class ResultMessage0178(ResultMessage):
+    """ResultMessage as 0.2.178 reports it (adds model_usage, terminal_reason)."""
+
+    model_usage: Optional[dict] = None
+    terminal_reason: Optional[str] = None
+
+
+USAGE_0178 = {
+    "input_tokens": 12,
+    "output_tokens": 340,
+    "cache_read_input_tokens": 15000,
+    "cache_creation_input_tokens": 800,
+}
+MODEL_USAGE_0178 = {
+    "claude-haiku-5-5": {"inputTokens": 400, "outputTokens": 25, "costUSD": 0.001},
+    "claude-sonnet-5": {"inputTokens": 12, "outputTokens": 340, "costUSD": 0.02},
+}
+E6_KEYS = {"usage", "cost_usd", "cost_source", "model", "engine", "engine_version",
+           "image_version", "duration_ms", "num_turns"}
+
+
+@pytest.fixture
+def manifest(tmp_path, monkeypatch):
+    from core.server import runtime_manifest
+
+    path = tmp_path / "image-manifest.json"
+    path.write_text(json.dumps({"image_version": "2.0.0", "claude_code_cli": "2.1.318"}))
+    monkeypatch.setattr(runtime_manifest, "IMAGE_MANIFEST_PATH", path)
+    runtime_manifest.reset_cache_for_tests()
+    yield path
+    runtime_manifest.reset_cache_for_tests()
+
+
+def _init(transformer, model="claude-sonnet-5", version="2.1.318"):
+    transformer.begin_turn(configured_model="claude-configured")
+    assert transformer.translate(
+        SystemMessage(subtype="init", data={"model": model, "claude_code_version": version}), SESSION_ID,
+    ) is None
+
+
+class TestTurnUsageMetadata:
+    def test_done_carries_every_e6_key(self, transformer, manifest):
+        _init(transformer)
+        event = transformer.translate(ResultMessage0178(
+            subtype="success", session_id=SESSION_ID, duration_ms=4200, num_turns=2,
+            total_cost_usd=0.021, usage=USAGE_0178, model_usage=MODEL_USAGE_0178,
+            terminal_reason="completed",
+        ), SESSION_ID)
+
+        assert event.type == SDKEventType.DONE
+        meta = event.metadata
+        assert E6_KEYS <= set(meta)
+        assert meta["usage"] == {"input": 12, "output": 340, "cache_read": 15000, "cache_write": 800, "reasoning": None}
+        assert meta["cost_usd"] == pytest.approx(0.021)
+        assert meta["cost_source"] == "reported"
+        assert meta["model"] == "claude-sonnet-5"  # most output tokens
+        assert meta["engine"] == "claude-code"
+        assert meta["engine_version"] == "2.1.318"
+        assert meta["image_version"] == "2.0.0"
+        assert meta["duration_ms"] == 4200
+        assert meta["num_turns"] == 2
+        # Kept for the MessageBubble reader.
+        assert meta["total_cost_usd"] == pytest.approx(0.021)
+        assert meta["claude_code_version"] == "2.1.318"
+        assert meta["terminal_reason"] == "completed"
+
+    def test_error_result_keeps_usage(self, transformer, manifest):
+        _init(transformer)
+        event = transformer.translate(ResultMessage0178(
+            subtype="success", session_id=SESSION_ID, is_error=True, result="Invalid API key",
+            total_cost_usd=0.0, usage=USAGE_0178, model_usage=MODEL_USAGE_0178,
+        ), SESSION_ID)
+
+        assert event.type == SDKEventType.ERROR
+        assert E6_KEYS <= set(event.metadata)
+        assert event.metadata["usage"]["output"] == 340
+        assert event.metadata["engine"] == "claude-code"
+
+    @pytest.mark.parametrize("subtype,terminal_reason", [
+        ("error_during_execution", None),
+        ("success", "aborted_streaming"),
+        ("success", "aborted_tools"),
+    ])
+    def test_interrupt_keeps_usage(self, transformer, manifest, subtype, terminal_reason):
+        _init(transformer)
+        event = transformer.translate(
+            ResultMessage0178(
+                subtype=subtype, session_id=SESSION_ID, total_cost_usd=0.004,
+                usage=USAGE_0178, model_usage=MODEL_USAGE_0178, terminal_reason=terminal_reason,
+            ),
+            SESSION_ID,
+            interrupt_initiated=True,
+        )
+
+        assert event.type == SDKEventType.INTERRUPTED
+        assert E6_KEYS <= set(event.metadata)
+        assert event.metadata["usage"]["input"] == 12
+        assert event.metadata["cost_usd"] == pytest.approx(0.004)
+
+    def test_aborted_without_a_requested_interrupt_is_not_interrupted(self, transformer, manifest):
+        _init(transformer)
+        event = transformer.translate(ResultMessage0178(
+            subtype="success", session_id=SESSION_ID, terminal_reason="aborted_streaming",
+        ), SESSION_ID)
+
+        assert event.type != SDKEventType.INTERRUPTED
+
+    def test_model_falls_back_to_init_then_configured(self, transformer, manifest):
+        _init(transformer, model="claude-from-init")
+        meta = transformer.translate(
+            ResultMessage0178(subtype="success", session_id=SESSION_ID), SESSION_ID,
+        ).metadata
+        assert meta["model"] == "claude-from-init"
+
+        transformer.begin_turn(configured_model="claude-configured")
+        meta = transformer.translate(
+            ResultMessage0178(subtype="success", session_id=SESSION_ID), SESSION_ID,
+        ).metadata
+        assert meta["model"] == "claude-configured"
+
+    def test_engine_version_falls_back_to_the_manifest(self, transformer, manifest):
+        transformer.begin_turn()
+        meta = transformer.translate(
+            ResultMessage0178(subtype="success", session_id=SESSION_ID), SESSION_ID,
+        ).metadata
+
+        assert meta["engine_version"] == "2.1.318"  # from the manifest, no init frame
+
+    def test_metadata_without_a_result_has_unknown_usage(self, transformer, manifest):
+        """An exception path or a SIGKILL after interrupt: no ResultMessage."""
+        _init(transformer)
+        meta = transformer.turn_metadata()
+
+        assert set(meta) == E6_KEYS
+        assert set(meta["usage"].values()) == {None}
+        assert meta["cost_usd"] is None
+        assert meta["model"] == "claude-sonnet-5"
+        assert isinstance(meta["duration_ms"], int)
+        assert meta["num_turns"] is None

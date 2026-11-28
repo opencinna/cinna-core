@@ -14,7 +14,9 @@ Concurrency: one asyncio.Lock per template name prevents duplicate parallel buil
 import asyncio
 import hashlib
 import logging
+import re
 from pathlib import Path
+from typing import NamedTuple
 
 import docker
 import docker.errors
@@ -26,6 +28,36 @@ logger = logging.getLogger(__name__)
 # Files (in fixed order) whose contents define the image build inputs.
 # Changing any of these produces a new hash → new tag → rebuild triggered.
 _HASH_FILES = ("Dockerfile", "pyproject.toml", "uv.lock")
+
+# Dockerfile lines that declare a template's expected versions (E7):
+# ``LABEL env.version="2.0.0"`` is the readable image version; the engine pins
+# are ``ARG <NAME>=<version>`` lines in the ``cinna-pins`` block.
+_LABEL_ENV_VERSION_RE = re.compile(r'^\s*LABEL\s+env\.version\s*=\s*"?([^"\s]+)"?', re.MULTILINE)
+
+
+def _arg_re(name: str) -> re.Pattern[str]:
+    return re.compile(rf'^\s*ARG\s+{name}\s*=\s*"?([^"\s]+)"?', re.MULTILINE)
+
+
+_ARG_OPENCODE_RE = _arg_re("OPENCODE_VERSION")
+_ARG_CLAUDE_CODE_RE = _arg_re("CLAUDE_CODE_VERSION")
+_ARG_CLAUDE_AGENT_SDK_RE = _arg_re("CLAUDE_AGENT_SDK_VERSION")
+
+
+class TemplateVersions(NamedTuple):
+    """Versions a template's Dockerfile declares. ``None`` = not declared."""
+    image_version: str | None
+    opencode: str | None
+    claude_code_cli: str | None
+    claude_agent_sdk: str | None
+
+
+_NO_VERSIONS = TemplateVersions(None, None, None, None)
+
+
+def _first_match(pattern: re.Pattern[str], text: str) -> str | None:
+    match = pattern.search(text)
+    return match.group(1) if match else None
 
 
 class TemplateImageService:
@@ -105,6 +137,31 @@ class TemplateImageService:
             except FileNotFoundError:
                 h.update(b"")  # absent file → empty sentinel, keeps hash stable
         return h.hexdigest()[:12]
+
+    def expected_versions(self, env_name: str) -> TemplateVersions:
+        """
+        Parse the versions the template's Dockerfile declares.
+
+        ``image_version`` is ``LABEL env.version``; the engine versions are the
+        ``OPENCODE_VERSION`` / ``CLAUDE_CODE_VERSION`` /
+        ``CLAUDE_AGENT_SDK_VERSION`` ARG defaults. A missing Dockerfile, LABEL
+        or ARG yields ``None`` for that field (never raises). Callers that read
+        it per row cache it per request, like the expected image tag.
+        """
+        dockerfile = self.templates_dir / env_name / "Dockerfile"
+        try:
+            text = dockerfile.read_text(encoding="utf-8")
+        except (FileNotFoundError, NotADirectoryError):
+            return _NO_VERSIONS
+        except OSError as exc:
+            logger.warning(f"Could not read {dockerfile} for expected versions: {exc}")
+            return _NO_VERSIONS
+        return TemplateVersions(
+            image_version=_first_match(_LABEL_ENV_VERSION_RE, text),
+            opencode=_first_match(_ARG_OPENCODE_RE, text),
+            claude_code_cli=_first_match(_ARG_CLAUDE_CODE_RE, text),
+            claude_agent_sdk=_first_match(_ARG_CLAUDE_AGENT_SDK_RE, text),
+        )
 
     def get_image_tag(self, env_name: str) -> str:
         """

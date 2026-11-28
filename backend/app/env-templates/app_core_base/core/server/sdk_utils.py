@@ -126,6 +126,7 @@ def format_message_for_debug(message_obj) -> str:
             return json.dumps({
                 "type": "AssistantMessage",
                 "model": getattr(message_obj, "model", None),
+                "usage": getattr(message_obj, "usage", None),
                 "content_blocks": content_blocks,
                 "num_blocks": len(message_obj.content)
             }, indent=2)
@@ -141,8 +142,12 @@ def format_message_for_debug(message_obj) -> str:
                 "num_turns": message_obj.num_turns,
                 "total_cost_usd": message_obj.total_cost_usd,
                 "usage": message_obj.usage,
-                "result": message_obj.result
-            }, indent=2)
+                "result": message_obj.result,
+                # claude-agent-sdk >= 0.2.x
+                "model_usage": getattr(message_obj, "model_usage", None),
+                "terminal_reason": getattr(message_obj, "terminal_reason", None),
+                "stop_reason": getattr(message_obj, "stop_reason", None),
+            }, indent=2, default=str)
 
         elif isinstance(message_obj, UserMessage):
             return json.dumps({

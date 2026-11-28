@@ -166,6 +166,7 @@ class SDKManager:
         system_prompt: Optional[str] = None,
         mode: str = "conversation",
         session_state: Optional[dict] = None,
+        session_protocol: Optional[str] = None,
     ) -> AsyncIterator[dict]:
         """
         Send message to SDK and stream responses.
@@ -238,6 +239,7 @@ class SDKManager:
                 mode=mode,
                 session_state=session_state,
                 skills_changed=skills_changed,
+                session_protocol=session_protocol,
             ):
                 # Convert SDKEvent to dict for backward compatibility
                 yield self._event_to_dict(event)

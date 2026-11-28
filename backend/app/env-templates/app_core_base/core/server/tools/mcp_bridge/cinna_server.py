@@ -24,8 +24,10 @@ Session context (backend_session_id, dashboard_id) is read at call time from
 the file the OpenCode adapter writes before each message
 (``CINNA_SESSION_CONTEXT_PATH``); the mode from ``CINNA_OPENCODE_MODE``. That
 file is one per mode, so the latest message wins. A dashboard tool call
-instead carries the calling OpenCode session id (``SESSION_ARG``, stamped by
-``cinna_session_plugin.js``), and its context is read from the per-session copy
+instead resolves the calling OpenCode session: OpenCode 2 sends its id in every
+``tools/call`` as ``_meta["ai.opencode/sessionID"]`` (an OpenCode 1.x core
+stamped it into the arguments as ``SESSION_ARG`` via ``cinna_session_plugin.js``),
+and its context is read from the per-session copy
 ``session_context/<id>.json`` beside it. Arguments are validated here, after
 that key is removed, rather than by the low-level server.
 
@@ -66,6 +68,8 @@ SESSION_CONTEXT_PATH = Path(os.getenv("CINNA_SESSION_CONTEXT_PATH") or "session_
 # The argument cinna_session_plugin.js adds to a dashboard tool call.
 SESSION_ARG = "_cinna_opencode_session_id"
 SESSION_CONTEXT_DIRNAME = "session_context"
+# Where OpenCode 2 puts the calling session id in a tools/call request.
+OPENCODE_SESSION_META_KEY = "ai.opencode/sessionID"
 
 
 def _read_json(path: Path) -> dict[str, Any]:
@@ -107,6 +111,19 @@ def _backend_session_id_for(opencode_session_id: Any) -> str | None:
         return None
     path = SESSION_CONTEXT_PATH.parent / SESSION_CONTEXT_DIRNAME / f"{opencode_session_id}.json"
     return _read_json(path).get("backend_session_id") or None
+
+
+def _meta_session_id(server: Server) -> str | None:
+    """The calling OpenCode session id from the request's ``_meta`` (OpenCode 2)."""
+    try:
+        meta = server.request_context.meta
+    except LookupError:
+        return None
+    if meta is None:
+        return None
+    extra = getattr(meta, "model_extra", None) or {}
+    value = extra.get(OPENCODE_SESSION_META_KEY)
+    return value if isinstance(value, str) and value else None
 
 
 def _dashboard_tools_offered() -> bool:
@@ -200,7 +217,10 @@ def build_server(
         if name not in offered:
             raise ValueError(f"Unknown tool: {name}")
         arguments = dict(arguments or {})
-        opencode_session_id = arguments.pop(SESSION_ARG, None)
+        if SESSION_ARG in arguments:
+            opencode_session_id = arguments.pop(SESSION_ARG)
+        else:
+            opencode_session_id = _meta_session_id(server)
         try:
             jsonschema.validate(instance=arguments, schema=offered[name]["inputSchema"])
         except jsonschema.ValidationError as exc:

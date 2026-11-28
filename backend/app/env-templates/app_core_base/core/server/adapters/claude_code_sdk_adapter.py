@@ -193,6 +193,7 @@ class ClaudeCodeAdapter(BaseSDKAdapter):
         mode: str = "conversation",
         session_state: Optional[dict] = None,
         skills_changed: bool = False,
+        session_protocol: Optional[str] = None,
     ) -> AsyncIterator[SDKEvent]:
         """
         Send message to Claude SDK and stream responses as SDKEvents.
@@ -209,8 +210,28 @@ class ClaudeCodeAdapter(BaseSDKAdapter):
                 messages is already in this message's index.
 
         Yields:
-            SDKEvent objects
+            SDKEvent objects. Every terminal event (DONE / ERROR / INTERRUPTED)
+            carries the §5 usage metadata (``usage_metadata.build_turn_metadata``),
+            with every usage key ``None`` when no ResultMessage arrived.
         """
+        self._event_transformer.begin_turn()
+        async for event in self._stream_turn(
+            message, session_id, backend_session_id, system_prompt, mode, session_state,
+        ):
+            if event.type in (SDKEventType.DONE, SDKEventType.ERROR, SDKEventType.INTERRUPTED):
+                if "engine" not in (event.metadata or {}):
+                    event.metadata = {**(event.metadata or {}), **self._event_transformer.turn_metadata()}
+            yield event
+
+    async def _stream_turn(
+        self,
+        message: str,
+        session_id: Optional[str],
+        backend_session_id: Optional[str],
+        system_prompt: Optional[str],
+        mode: str,
+        session_state: Optional[dict],
+    ) -> AsyncIterator[SDKEvent]:
         async with _sdk_session_lock:
             logger.info(f"Acquired SDK session lock for message: {message[:50]}...")
 
@@ -444,6 +465,8 @@ class ClaudeCodeAdapter(BaseSDKAdapter):
                     options.resume = session_id
                 else:
                     logger.info("Creating new SDK client session")
+
+                self._event_transformer.set_configured_model(getattr(options, "model", None))
 
                 # Create client and connect
                 client = ClaudeSDKClient(options=options)

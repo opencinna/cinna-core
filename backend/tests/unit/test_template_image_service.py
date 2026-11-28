@@ -342,3 +342,67 @@ class TestEnsureTemplateImageConcurrency:
         # before the first "finished"
         assert len(started) == 2
         assert len(finished) == 2
+
+
+# ---------------------------------------------------------------------------
+# expected_versions (core-engine-upgrade §3.5)
+# ---------------------------------------------------------------------------
+
+
+_VERSIONED_DOCKERFILE = """FROM python:3.11-slim
+LABEL maintainer="cinna"
+LABEL env.version="2.0.0"
+LABEL description="General environment"
+
+# >>> cinna-pins
+ARG OPENCODE_VERSION=2.2.5
+ARG CLAUDE_CODE_VERSION="2.1.318"
+ARG CLAUDE_AGENT_SDK_VERSION=0.2.178
+# <<< cinna-pins
+RUN echo ok
+"""
+
+
+class TestExpectedVersions:
+    def test_parses_label_and_pin_args(self, tmp_path):
+        _write_template_files(tmp_path / "general-env", _VERSIONED_DOCKERFILE.encode(), b"", b"")
+        svc = _make_service(tmp_path)
+
+        versions = svc.expected_versions("general-env")
+
+        assert versions.image_version == "2.0.0"
+        assert versions.opencode == "2.2.5"
+        assert versions.claude_code_cli == "2.1.318"  # quotes stripped
+        assert versions.claude_agent_sdk == "0.2.178"
+
+    def test_missing_label_and_args_are_none(self, tmp_path):
+        _write_template_files(tmp_path / "old-env", b"FROM python:3.11-slim\nRUN echo old\n", b"", b"")
+        svc = _make_service(tmp_path)
+
+        versions = svc.expected_versions("old-env")
+
+        assert tuple(versions) == (None, None, None, None)
+
+    def test_only_some_pins_declared(self, tmp_path):
+        _write_template_files(
+            tmp_path / "half-env",
+            b'FROM x\nLABEL env.version="1.0.0"\nARG OPENCODE_VERSION=2.2.5\n',
+            b"", b"",
+        )
+        versions = _make_service(tmp_path).expected_versions("half-env")
+
+        assert versions.image_version == "1.0.0"
+        assert versions.opencode == "2.2.5"
+        assert versions.claude_code_cli is None
+        assert versions.claude_agent_sdk is None
+
+    def test_unknown_template_is_all_none_and_does_not_raise(self, tmp_path):
+        assert tuple(_make_service(tmp_path).expected_versions("nope")) == (None, None, None, None)
+
+    def test_shipped_templates_declare_the_pins(self):
+        """The real templates: every field declared (values are the lock test's job)."""
+        from app.services.environments.template_image_service import template_image_service as svc
+
+        for name in ("general-env", "python-env-advanced", "platform-knowledge-env"):
+            versions = svc.expected_versions(name)
+            assert all(versions), (name, versions)

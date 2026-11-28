@@ -190,6 +190,16 @@ class EnvironmentTestAdapter(EnvironmentAdapter):
             "errors": [],
         }
 
+    async def get_runtime_manifest(self) -> dict:
+        # Scenario tests set ``runtime_manifest`` to drive version recording;
+        # the default is a core with no manifest file and no engine binaries
+        # found (every value None), so nothing is invented.
+        self._require_endpoint("/runtime/manifest")
+        return getattr(self, "runtime_manifest", None) or {
+            "manifest": None,
+            "live": {"opencode": None, "claude_code_cli": None, "claude_agent_sdk": None},
+        }
+
     async def set_mcp_servers(self, manifest: dict) -> bool:
         # Capture the per-mode MCP-provider manifest pushed by the lifecycle
         # so scenario tests can assert what reached the (stubbed) container.

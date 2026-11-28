@@ -5436,6 +5436,100 @@ export const AdminAgentEnvironmentPublicSchema = {
             title: 'Model Health Warning',
             default: false
         },
+        image_version: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Image Version'
+        },
+        expected_image_version: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Expected Image Version'
+        },
+        opencode_version: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Opencode Version'
+        },
+        expected_opencode_version: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Expected Opencode Version'
+        },
+        claude_code_version: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Claude Code Version'
+        },
+        expected_claude_code_version: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Expected Claude Code Version'
+        },
+        claude_agent_sdk_version: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Claude Agent Sdk Version'
+        },
+        runtime_manifest_at: {
+            anyOf: [
+                {
+                    type: 'string',
+                    format: 'date-time'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Runtime Manifest At'
+        },
+        versions_current: {
+            type: 'boolean',
+            title: 'Versions Current',
+            default: false
+        },
         bundle_id: {
             anyOf: [
                 {
@@ -5544,12 +5638,20 @@ export const AdminAgentEnvironmentsPublicSchema = {
             type: 'integer',
             title: 'In Use Count'
         },
+        outdated_count: {
+            type: 'integer',
+            title: 'Outdated Count',
+            default: 0
+        },
         templates: {
             items: {
                 '$ref': '#/components/schemas/AdminTemplateInfoPublic'
             },
             type: 'array',
             title: 'Templates'
+        },
+        version_facets: {
+            '$ref': '#/components/schemas/AdminVersionFacetsPublic'
         }
     },
     type: 'object',
@@ -5692,12 +5794,96 @@ export const AdminTemplateInfoPublicSchema = {
         stale_envs: {
             type: 'integer',
             title: 'Stale Envs'
+        },
+        image_version: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Image Version'
+        },
+        opencode_version: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Opencode Version'
+        },
+        claude_code_version: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Claude Code Version'
+        },
+        claude_agent_sdk_version: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Claude Agent Sdk Version'
+        },
+        outdated_envs: {
+            type: 'integer',
+            title: 'Outdated Envs',
+            default: 0
         }
     },
     type: 'object',
     required: ['env_name', 'expected_image_tag', 'expected_hash', 'total_envs', 'stale_envs'],
     title: 'AdminTemplateInfoPublic',
     description: 'Per-template summary for the admin console.'
+} as const;
+
+export const AdminVersionFacetsPublicSchema = {
+    properties: {
+        image_versions: {
+            items: {
+                type: 'string'
+            },
+            type: 'array',
+            title: 'Image Versions',
+            default: []
+        },
+        opencode_versions: {
+            items: {
+                type: 'string'
+            },
+            type: 'array',
+            title: 'Opencode Versions',
+            default: []
+        },
+        claude_code_versions: {
+            items: {
+                type: 'string'
+            },
+            type: 'array',
+            title: 'Claude Code Versions',
+            default: []
+        }
+    },
+    type: 'object',
+    title: 'AdminVersionFacetsPublic',
+    description: `Distinct recorded versions over the whole fleet (before filtering).
+
+NULL is reported as the literal \`\`"unknown"\`\`. Each list is sorted newest
+first by semver, with \`\`"unknown"\`\` always last.`
 } as const;
 
 export const AffectedEnvironmentPublicSchema = {
