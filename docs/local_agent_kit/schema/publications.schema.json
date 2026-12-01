@@ -33,7 +33,7 @@
             "x-import": "the agent an import updates; written by the import"
           },
           "workspace": {
-            "description": "Account workspace the CLI pushed from, relative to the workshop root, e.g. Cloud/acme.opencinna.io. Absent when the desktop published directly through the account API.",
+            "description": "Account workspace the CLI pushed from, relative to the workshop root, e.g. Cloud/acme.opencinna.io~<user id> (or an older Cloud/acme.opencinna.io). Absent when the desktop published directly through the account API.",
             "type": ["string", "null"],
             "x-scope": "portable",
             "x-import": "written by the import"

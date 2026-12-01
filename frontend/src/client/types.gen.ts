@@ -334,6 +334,7 @@ export type AccountAgentListItem = {
 export type AccountAgentsPublic = {
     data: Array<AccountAgentListItem>;
     count: number;
+    account: AccountIdentity;
 };
 
 /**
@@ -539,6 +540,15 @@ export type AccountDesktopTokenResponse = {
     token_type?: string;
     expires_in: number;
     client_id: string;
+    email: string;
+};
+
+/**
+ * The account CLI token's owner, so the CLI can name the account a
+ * workspace belongs to. ``id`` equals the token's ``owner_id``.
+ */
+export type AccountIdentity = {
+    id: string;
     email: string;
 };
 

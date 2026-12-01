@@ -1011,6 +1011,7 @@ from .cli.cli_setup_token import (
 from .cli.account_agent import (
     AccountAgentListItem,
     AccountAgentsPublic,
+    AccountIdentity,
 )
 from .cli.cli_building_context import (
     CLIBuildingContext,

@@ -73,6 +73,8 @@ import io
 import uuid
 from unittest.mock import patch
 
+import jwt
+
 from fastapi.testclient import TestClient
 from sqlmodel import Session
 
@@ -783,6 +785,9 @@ def test_account_agents_listing(
       5. No sensitive fields (no credentials, no prompts, no env internals)
       6. Other users' agents are NOT visible
       7. Minimal projection fields are present (id, name, description, etc.)
+      8. Top-level ``account`` identity (id/email) is the token owner's — equals
+         the JWT ``owner_id`` claim and the owner's User.email — and a second
+         user's token returns the second user's identity
     """
     # ── Phase 1: Create agents and account token for a recipient user ──────
     # Use a fresh user promoted to developer so they can create agents and
@@ -861,6 +866,31 @@ def test_account_agents_listing(
         assert "credentials" not in item
         assert "hashed_password" not in item
         assert "token_hash" not in item
+
+    # ── Phase 8: Top-level ``account`` identity ───────────────────────────
+    r = client.get(f"{_BASE}/account/agents", headers=rec_acc_headers)
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert "data" in body and "count" in body
+    account = body["account"]
+    assert account is not None
+    assert account["id"] is not None and account["email"] is not None
+    claims = jwt.decode(recipient_account_jwt, options={"verify_signature": False})
+    assert account["id"] == recipient_user["id"]
+    assert account["id"] == claims["owner_id"]
+    assert account["email"] == recipient_user["email"]
+
+    # A second user's account token returns that user's own identity
+    other_user, other_headers = _make_user_and_headers(client)
+    promote_to_developer(client, superuser_token_headers, other_user["id"])
+    other_jwt, _ = bootstrap_account_token(client, other_headers, machine_name="Other Machine")
+    r = client.get(f"{_BASE}/account/agents", headers=account_cli_headers(other_jwt))
+    assert r.status_code == 200, r.text
+    other_account = r.json()["account"]
+    assert other_account["id"] == other_user["id"]
+    assert other_account["email"] == other_user["email"]
+    assert other_account["id"] != account["id"]
+    assert other_account["email"] != account["email"]
 
 
 # ── Scenario 8: Kind guard on setup-token exchange ───────────────────────────

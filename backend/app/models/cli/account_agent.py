@@ -30,6 +30,14 @@ class AccountAgentListItem(SQLModel):
     has_active_environment: bool
 
 
+class AccountIdentity(SQLModel):
+    """The account CLI token's owner, so the CLI can name the account a
+    workspace belongs to. ``id`` equals the token's ``owner_id``."""
+    id: uuid.UUID
+    email: str
+
+
 class AccountAgentsPublic(SQLModel):
     data: list[AccountAgentListItem]
     count: int
+    account: AccountIdentity

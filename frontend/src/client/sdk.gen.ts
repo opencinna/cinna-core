@@ -8090,7 +8090,9 @@ export class CliService {
      * List the agents the account token's user can access, each flagged with
      * ``can_build`` / ``is_foreign_install`` / ``has_active_environment``.
      *
-     * No credentials, prompts, or env internals are exposed.
+     * No credentials, prompts, or env internals are exposed. ``account`` names
+     * the token's owner (``id`` equals the token's ``owner_id``) so the CLI can
+     * tell which account a workspace is logged into.
      * @returns AccountAgentsPublic Successful Response
      * @throws ApiError
      */

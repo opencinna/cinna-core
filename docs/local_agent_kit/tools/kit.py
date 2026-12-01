@@ -3983,12 +3983,13 @@ def _cloud_workspaces(cloud_root: Path) -> tuple[list[tuple[str, Path]], bool]:
     """`(workspaces, readable)` — every cinna-cli account workspace under `Cloud/`.
 
     A workspace is any directory holding `.cinna/account.json`, and there are two
-    shapes to find. `Cloud/<host>/` is the one A6 settled: one workspace per
-    Cinna instance, named by host, because an account on two instances is two
-    accounts. `Cloud/` itself carrying `.cinna/account.json` is the FLAT LEGACY
-    layout, and it is still read for the reason it always is — a workshop that
-    silently stopped being listed would look like data loss to the person whose
-    workshop it is. Both can be present at once, and both are reported.
+    shapes to find. A child `Cloud/<name>/` is one workspace per ACCOUNT (contract
+    1.31.0): the folder Cinna Desktop named, else `Cloud/<host>~<user id>/`, and
+    the older per-host `Cloud/<host>/` too. The child's name is never parsed, so
+    every naming is listed alike. `Cloud/` itself carrying `.cinna/account.json`
+    is the FLAT LEGACY layout, and it is still read for the reason it always is
+    — a workshop that silently stopped being listed would look like data loss to
+    the person whose workshop it is. Both can be present at once, and both are reported.
 
     `readable` is False when some part of `Cloud/` could not be enumerated. That
     is a second return value rather than an empty list because the two are

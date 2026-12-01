@@ -58,37 +58,72 @@ brand-new account:
 `404` rather than `403` is deliberate on this platform: it does not confirm that
 something exists to someone who may not see it.
 
-### 5. Create this instance's workspace under `Cloud/`
+### 5. Find or create this account's workspace under `Cloud/`
 
-`Cloud/` holds **one account workspace per platform instance**, each in its own folder
-named after that instance's host. An account on two instances is two accounts — two
-tokens, two sets of agents — so they never share a folder.
+`Cloud/` holds **one account workspace per account**, each in its own folder. An account
+is one user on one platform instance: two people signed in to the same instance are two
+accounts, and so is one person on two instances. Each has its own token and its own
+agents, so they never share a folder.
 
-From the workshop root, naming the host of {{PLATFORM_URL}} as the folder:
+**Never log a second account into an existing folder.** A workspace belongs to the
+account whose token it holds. Read that owner from inside the folder:
+
+```bash
+cinna account status --json
+```
+
+`account.id` is the owning account's user id. It is there even when the token has
+expired or the platform is unreachable. Other keys in `account` may be absent. Do not
+depend on them.
+
+Pick the folder in this order:
+
+1. **The folder Cinna Desktop named.** When the user is signed in to Cinna Desktop, the
+   desktop has already created this account's workspace. Use it as it is. Do not run
+   `cinna login` for it, and do not rename it.
+2. **Otherwise sign in to a temporary folder, then match by id.** You do not know the
+   user's id until they sign in, so do not guess a folder from its name:
 
 ```bash
 cd ~/Documents/CinnaAgents
-cinna login {{PLATFORM_URL}} --dir Cloud/<host>
+cinna login {{PLATFORM_URL}} --dir Cloud/<host>~new
+(cd Cloud/<host>~new && cinna account status --json)   # note account.id
 ```
 
-The CLI prints a code and opens the browser; the user clicks **Authorize** while
-signed in. Check `cinna login --help` first if your CLI names the target directory
-differently.
+   Compare that `account.id` with the `account.id` of every existing workspace: run
+   `cinna account status --json` inside each folder under `Cloud/` that holds
+   `.cinna/account.json`, and inside `Cloud/` itself if it holds one. A match can be a
+   flat `Cloud/`, a `Cloud/<host>/`, a desktop-named folder or `Cloud/<host>~<id>/`.
+   - **Match:** delete `Cloud/<host>~new` and use the matching folder.
+   - **No match:** rename it, once, while no agent is synced into it yet:
 
-**Run this from the workshop root, and always name `--dir`.** `cinna login` first
-looks for an account workspace at or above the current folder: run from inside a
+```bash
+mv Cloud/<host>~new Cloud/<host>~<account.id>
+```
+
+   (No match means `Cloud/<host>~<account.id>` cannot exist, so `mv` renames instead of
+   nesting.)
+
+   **If `Cloud/<host>~new` already exists before you sign in** (a leftover from an
+   aborted run), do not log in to it: read its `account.id` first. Remove it only when
+   that id is the user's, or the user agrees; otherwise use another temporary name.
+
+The CLI prints a code and opens the browser. The user clicks **Authorize** while signed
+in as the account the workspace is for. Check `cinna login --help` first if your CLI
+names the target directory differently.
+
+**Run `cinna login` from the workshop root, and always name `--dir`.** `cinna login`
+first looks for an account workspace at or above the current folder. Run from inside a
 `Cloud/` that already holds an older flat workspace, it finds that one, refreshes its
 token in place and ignores `--dir` with a warning. From the root there is nothing above
-to find, so the folder you named is the folder you get. If your CLI prompts for a name
-instead, its own suggestion is the host with the dots collapsed to underscores
-(`acme_example_io`) — accept that or type the host. No tool reads the name; one folder
-per instance is the rule that matters.
+to find, so the folder you named is the folder you get. To refresh an expired token in
+an existing workspace, first check that its `account.id` is the account signing in.
 
-Afterwards `Cloud/<host>/` is a full account workspace: `.cinna/account.json` (it holds
-the account token, and the CLI writes it `0600`), its own `CLAUDE.md`, an `agents/`
-directory, and a `context/` folder with the platform's own documentation — including a
+Afterwards the folder is a full account workspace: `.cinna/account.json` (it holds the
+account token, and the CLI writes it `0600`), its own `CLAUDE.md`, an `agents/`
+directory, and a `context/` folder with the platform's own documentation, including a
 copy of this kit under `context/local-kit/`. **Inside that workspace, its `CLAUDE.md`
-wins.**
+wins.** The rest of this guide calls it `Cloud/<workspace>/`.
 
 Check it landed:
 
@@ -96,9 +131,10 @@ Check it landed:
 uv run .cinna-kit/tools/kit.py list
 ```
 
-It prints a `Cloud/<host>/` block saying no agents are synced yet. A workshop from
-before this layout, whose workspace sits directly in `Cloud/`, still works and is still
-listed — leave it where it is and add further instances beside it.
+It prints a block for the new folder saying no agents are synced yet. Older workshops
+still work and are still listed: a workspace directly in `Cloud/` (the flat layout), or
+one named after the host alone (`Cloud/<host>/`). Leave them where they are. If Cinna
+Desktop moves one to its owner's folder, that is the desktop's job, not yours.
 
 ### 6. Choose the target workspace (optional)
 
@@ -126,11 +162,11 @@ Run the secret sweep from `10-testing-locally.md` too.
 
 ### 8. Import
 
-Every command from here runs inside the workspace from step 5, so the workshop is two
-levels up — mind the `../../`.
+Every command from here runs inside the workspace from step 5, `Cloud/<workspace>/`,
+so the workshop is two levels up — mind the `../../`.
 
 ```bash
-cd Cloud/<host>
+cd Cloud/<workspace>
 cinna agent import ../../Local/<slug>
 ```
 
@@ -197,12 +233,12 @@ that anything changed in the cloud in the meantime is overwritten.
 ### 10. Optional: publish as a bundle
 
 If the agent should be installable by other people, read
-`context/platform/agents/agent_bundles/agent_bundles.md` inside `Cloud/<host>/`. Do not
+`context/platform/agents/agent_bundles/agent_bundles.md` inside `Cloud/<workspace>/`. Do not
 publish anything without the user explicitly asking.
 
 ## 11. Manual fallback (no `agent import`)
 
-Every step below uses long-standing verbs. Run them from inside `Cloud/<host>/`, the
+Every step below uses long-standing verbs. Run them from inside `Cloud/<workspace>/`, the
 workspace created in step 5 — which puts the workshop two levels up.
 
 ```bash
@@ -272,7 +308,10 @@ it.
 
 **1. `publications.json`, beside `cinna-agent.json`** — this kit's ledger, and what
 `kit.py list`, `kit.py validate` and the `go_cloud` rung read. Create it if it does
-not exist; one entry per instance, matched later by `platform_url`:
+not exist; one entry per instance, matched later by `platform_url`.
+`platform_url` is the only key, so two accounts on one instance publishing the same
+local agent would share one entry (`kit.py` keeps the first and skips a later one with
+the same `platform_url`). That is not supported; use one account per instance here:
 
 ```json
 {
@@ -280,7 +319,7 @@ not exist; one entry per instance, matched later by `platform_url`:
     {
       "platform_url": "{{PLATFORM_URL}}",
       "agent_id": "<agent_id>",
-      "workspace": "Cloud/<host>",
+      "workspace": "Cloud/<workspace>",
       "imported_at": "<ISO-8601 UTC timestamp>"
     }
   ]

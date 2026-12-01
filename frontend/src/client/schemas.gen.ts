@@ -3487,10 +3487,13 @@ export const AccountAgentsPublicSchema = {
         count: {
             type: 'integer',
             title: 'Count'
+        },
+        account: {
+            '$ref': '#/components/schemas/AccountIdentity'
         }
     },
     type: 'object',
-    required: ['data', 'count'],
+    required: ['data', 'count', 'account'],
     title: 'AccountAgentsPublic'
 } as const;
 
@@ -4141,6 +4144,25 @@ Mirrors the \`\`/desktop-auth/token\`\` response the desktop already knows how t
 consume — same field names, same semantics, same refresh endpoint — plus
 \`\`email\`\`, which lets the desktop name the profile it is about to create
 without a second round-trip to \`\`/desktop-auth/userinfo\`\`.`
+} as const;
+
+export const AccountIdentitySchema = {
+    properties: {
+        id: {
+            type: 'string',
+            format: 'uuid',
+            title: 'Id'
+        },
+        email: {
+            type: 'string',
+            title: 'Email'
+        }
+    },
+    type: 'object',
+    required: ['id', 'email'],
+    title: 'AccountIdentity',
+    description: `The account CLI token's owner, so the CLI can name the account a
+workspace belongs to. \`\`id\`\` equals the token's \`\`owner_id\`\`.`
 } as const;
 
 export const AccountRebuildEnvResultSchema = {

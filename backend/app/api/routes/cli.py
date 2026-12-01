@@ -65,7 +65,7 @@ from app.models.agents.agent_schedule import (
     UpdateScheduleRequest,
 )
 from app.models.agents.agent_schedule_log import AgentScheduleLogsPublic
-from app.models.cli.account_agent import AccountAgentsPublic
+from app.models.cli.account_agent import AccountAgentsPublic, AccountIdentity
 from app.models.cli.cli_building_context import CLIBuildingContext
 from app.models.cli.account_convenience import (
     AccountAgentApiAccess,
@@ -715,10 +715,17 @@ def list_account_agents(
     List the agents the account token's user can access, each flagged with
     ``can_build`` / ``is_foreign_install`` / ``has_active_environment``.
 
-    No credentials, prompts, or env internals are exposed.
+    No credentials, prompts, or env internals are exposed. ``account`` names
+    the token's owner (``id`` equals the token's ``owner_id``) so the CLI can
+    tell which account a workspace is logged into.
     """
-    items = AccountCLIService.list_accessible_agents(db=db, user=account_ctx.user)
-    return AccountAgentsPublic(data=items, count=len(items))
+    user = account_ctx.user
+    items = AccountCLIService.list_accessible_agents(db=db, user=user)
+    return AccountAgentsPublic(
+        data=items,
+        count=len(items),
+        account=AccountIdentity(id=user.id, email=user.email),
+    )
 
 
 @router.get("/account/user-workspaces", response_model=UserWorkspacesPublic)
