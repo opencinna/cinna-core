@@ -514,6 +514,23 @@ the user's chosen root (`~/Documents/CinnaAgents`, `Local/`, `Cloud/`,
 `.cinna-kit/`), not against this repository's tree — checking them here would
 report every one as broken.
 
+## Account workspaces under `Cloud/` (contract 1.31.0)
+
+`kit.py` `_cloud_workspaces(cloud_root)` lists every directory under `Cloud/` that
+holds `.cinna/account.json`, plus `Cloud/` itself when it holds one (the flat legacy
+layout). A child folder's name is never parsed, so the desktop-named folder,
+`Cloud/<host>~<user id>/` and the older `Cloud/<host>/` are all listed alike. The
+rule for choosing or creating a folder lives in guide 11 step 5: use the folder the
+desktop named for the session, else sign in to `Cloud/<host>~new`, match
+`account.id` (`cinna account status --json`) against existing workspaces, reuse the
+match or rename to `Cloud/<host>~<user id>/`; never log a second account into an
+existing folder. `account.id` is the `owner_id` of the account token, which
+`GET /cli/account/agents` echoes in `account` (see
+[Account CLI Workspace tech](../cinna_cli_integration/account_cli_workspace_tech.md)).
+Publications stay keyed by `platform_url` alone, so two accounts publishing the same
+agent to one instance is unsupported. No manifest key, schema rule, template or
+helper changed.
+
 ## Account context package integration (`ContextPackageService`)
 
 `context_package_service.py` adds a **4th packaged source**: the kit's own

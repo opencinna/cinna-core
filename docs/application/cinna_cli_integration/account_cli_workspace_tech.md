@@ -50,7 +50,8 @@ Code: `AgentApiConsumerConnectionService` in `backend/app/services/agent_api/age
   - `CLISetupTokenCreated.agent_id` is now `uuid | None`
 - `backend/app/models/cli/account_agent.py` — New file:
   - `AccountAgentListItem` — minimal projection per row in `GET /account/agents`
-  - `AccountAgentsPublic` — `{data: list[AccountAgentListItem], count: int}`
+  - `AccountIdentity` — `{id: uuid, email: str}`, the token's owner (`id` = `CLIToken.owner_id` = the JWT `owner_id` claim; `email` = `User.email`)
+  - `AccountAgentsPublic` — `{data: list[AccountAgentListItem], count: int, account: AccountIdentity}`; `account` is required, so always present on a 200 and neither field is null. Additive: an older CLI ignores it; cinna-cli 0.7.1 reads `account.email` for `cinna account status --json` (absent against an older core)
 
 ### Backend — Routes (Phase 3 additions)
 
@@ -544,7 +545,7 @@ Response:
 |--------|------|--------------|-------------|
 | `GET` | `/api/v1/cli/account/context-package` | 200 / 503 | Download orchestrator context package (`application/tar+gzip`); all members under `context/`; 503 if platform knowledge snapshot is missing from this deployment |
 | `GET` | `/api/v1/cli/account/user-workspaces` | 200 | List the account user's own workspaces (catalogue for `cinna account user-workspace`); response `UserWorkspacesPublic` |
-| `GET` | `/api/v1/cli/account/agents` | 200 | List accessible agents with `can_build` / `is_foreign_install` / `has_active_environment` |
+| `GET` | `/api/v1/cli/account/agents` | 200 | List accessible agents with `can_build` / `is_foreign_install` / `has_active_environment`, plus top-level `account: {id, email}` of the token's owner |
 | `POST` | `/api/v1/cli/account/agents/{agent_id}/mint` | 200 / 403 / 404 | Mint per-agent child token; 403 / 404 on `can_build` failures |
 | `POST` | `/api/v1/cli/account/desktop-token` | 200 / 401 / 403 / 429 | Exchange the account token for a Cinna Desktop access + refresh pair bound to `client_id` (lazily registered when absent), plus the account `email`. No role gate. 403 when `client_id` is revoked / unknown / another user's (one merged status — the id is not probeable). Rate-limited per account token (`DESKTOP_TOKEN_EXCHANGE_LIMIT_PER_MIN`, a module constant in `account_cli_service.py` set to 10 — not a `Settings` field) because a `client_id`-less call creates rows. Body `AccountDesktopTokenBody`, response `AccountDesktopTokenResponse`. Issuance runs through `DesktopAuthService`; see [Desktop App Authentication](../desktop_auth/desktop_auth_tech.md) |
 | `DELETE` | `/api/v1/cli/account/tokens/children/{child_token_id}` | 200 / 401 / 404 | Revoke a child token minted by this account token (`cinna agent unsync`); idempotent on already-revoked; 404 for any token not provenance-matched to the calling account token |

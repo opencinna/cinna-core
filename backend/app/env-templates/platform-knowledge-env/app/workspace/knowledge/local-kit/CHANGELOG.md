@@ -28,7 +28,8 @@ one account workspace per account.
 ### Changed
 
 - **`guides/11-go-cloud.md`** step 5 — use the folder Cinna Desktop named for the
-  account; otherwise sign in to a temporary `Cloud/<host>~new`, compare its `account.id` with
+  account (with several accounts, the one it gave you for this session; outside such a
+  session, match by `account.id` as below); otherwise sign in to a temporary `Cloud/<host>~new`, compare its `account.id` with
   every existing workspace's, and either reuse the match (deleting the temporary folder)
   or rename it to `Cloud/<host>~<user id>/` before any agent is synced. Never log a second account into an existing folder. A folder's
   owner is `cinna account status --json` → `account.id`; do not depend on other keys

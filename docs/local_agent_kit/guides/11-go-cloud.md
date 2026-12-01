@@ -80,7 +80,10 @@ Pick the folder in this order:
 
 1. **The folder Cinna Desktop named.** When the user is signed in to Cinna Desktop, the
    desktop has already created this account's workspace. Use it as it is. Do not run
-   `cinna login` for it, and do not rename it.
+   `cinna login` for it, and do not rename it. With several accounts several such folders
+   exist: use the one Cinna Desktop gave you for this session (the desktop passes the
+   account workspace folder to its build sessions). Outside such a session, use step 2
+   and match by `account.id`.
 2. **Otherwise sign in to a temporary folder, then match by id.** You do not know the
    user's id until they sign in, so do not guess a folder from its name:
 
