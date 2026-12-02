@@ -42,8 +42,8 @@ The platform supports multiple Docker base images for different agent use cases.
 ### Four-Layer Dependencies
 
 - **Template dependencies** (`pyproject.toml`) - System-level Python packages baked into the Docker image. Updated via rebuild
-- **Workspace Python dependencies** (`workspace_requirements.txt`) - Integration-specific Python packages installed by the agent. Persist across rebuilds and auto-install on new container startup
-- **Workspace system packages** (`workspace_system_packages.txt`) - OS-level packages (e.g., ffmpeg, imagemagick) installed via `apt-get`. Persist across rebuilds and auto-install on new container startup. Available in both templates but most useful with the `general-env` template which has the full Debian package ecosystem
+- **Workspace Python dependencies** (`workspace_requirements.txt`) - Integration-specific Python packages installed by the agent. Persist across rebuilds; installed on every new container and on the next start or resume after a change
+- **Workspace system packages** (`workspace_system_packages.txt`) - OS-level packages (e.g., ffmpeg, imagemagick) installed via `apt-get`. Persist across rebuilds; installed on every new container and on the next start or resume after a change. Available in both templates but most useful with the `general-env` template which has the full Debian package ecosystem
 - **Workspace setup script** (`agent_env_setup.sh`) - Post-install steps pip and apt cannot express (e.g. `python -m playwright install --with-deps chromium`). Runs as root with `bash` in `/app/workspace`, output to `logs/agent_env_setup.log`. Must be idempotent (it re-runs often), must not edit the three files or need credentials or plugins; the building agent is told to start it with `set -euo pipefail`
 
 The three workspace files sit at the top of `/app/workspace/` and are applied in this order: apt packages, then pip packages, then the script. The script is skipped when the apt or pip step failed. They run on every new container (create, rebuild, bundle install) and, on an existing container, on the next start or resume after any of the three files changed (see [Workspace setup](#workspace-setup-on-start-and-resume)). The auth token is delivered as a read-only file rather than compose env, so a plain stop → start or suspend → activate keeps the container and the marker: an unchanged start costs one exec. The container is recreated only on rebuild, image change, or other compose/env changes (AI keys, models), and setup then runs again (reason `new_container`). Rebuild always re-runs setup.
@@ -192,7 +192,7 @@ Each agent has a configurable inactivity threshold (agent-level setting, not per
 - Environment configuration and agent prompts
 
 **Replaced on apply-update** (bundle-owned folders):
-- `scripts/`, `docs/`, `knowledge/`, `files/`, `workspace_requirements.txt`, `workspace_system_packages.txt` — replaced from the new bundle revision snapshot; `app-data/` and `credentials/` are never touched
+- `scripts/`, `docs/`, `knowledge/`, `files/`, `workspace_requirements.txt`, `workspace_system_packages.txt`, `agent_env_setup.sh` (pruned when the new snapshot lacks it) — replaced from the new bundle revision snapshot; `app-data/` and `credentials/` are never touched
 
 **Updated during rebuild**:
 - Docker compose template (overwritten from template dir)

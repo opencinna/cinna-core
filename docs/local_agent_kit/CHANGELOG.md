@@ -22,8 +22,8 @@ Additive. Every 1.x folder stays valid; no manifest key, schema rule, agent temp
 or helper changes. Existing agents need no action.
 
 The cloud container now reads two more optional files at the agent root, beside
-`workspace_requirements.txt`: `workspace_system_packages.txt` (apt packages, one per
-line) and `agent_env_setup.sh` (post-install steps pip and apt cannot express, e.g.
+`workspace_requirements.txt`: `workspace_system_packages.txt` (apt package names,
+whitespace-separated, `#` comments allowed) and `agent_env_setup.sh` (post-install steps pip and apt cannot express, e.g.
 `python -m playwright install --with-deps chromium`). The cloud installs apt, then
 pip, then runs the script as root with `bash` in `/app/workspace` (output in
 `logs/agent_env_setup.log`), on every new container and on the next start after any
@@ -35,8 +35,8 @@ The kit never runs either file on your machine.
 - **`layout.json`** `agent.roles` — `workspace_requirements.txt`
   (`python_dependencies`), `workspace_system_packages.txt` (`system_packages`) and
   `agent_env_setup.sh` (`environment_setup`): optional files that survive an update.
-- **`tools/kit.py validate`** — two advisory warnings when `agent_env_setup.sh`
-  exists: CRLF line endings, and no `set -e` line.
+- **`tools/kit.py validate`** — three advisory warnings on `agent_env_setup.sh`:
+  it is a symlink (the cloud ignores it), CRLF line endings, and no `set -e` line.
 
 ### Changed
 

@@ -124,7 +124,7 @@ Prefer the standard library. Every dependency you add must also appear in
 `workspace_requirements.txt`, which is the list the cloud installs —
 `kit.py validate --fix` regenerates it from `pyproject.toml`.
 
-**Cloud-only setup.** `workspace_system_packages.txt` (apt packages, one per line)
+**Cloud-only setup.** `workspace_system_packages.txt` (apt package names, whitespace-separated; `#` comments allowed)
 and `agent_env_setup.sh` (post-install steps pip and apt cannot express, e.g.
 `python -m playwright install --with-deps chromium`) are read only by the cloud
 container (Debian, root); the kit never runs them on your machine. The cloud
