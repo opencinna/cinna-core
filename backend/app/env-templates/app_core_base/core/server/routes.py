@@ -3,6 +3,7 @@ import re
 import logging
 import json
 import asyncio
+import hmac
 import mimetypes
 import subprocess
 from email.utils import formatdate
@@ -20,6 +21,7 @@ except ImportError:
 
 from pydantic import BaseModel as _BaseModel
 
+from ..agent_token import current_agent_token, export_to_environ, token_required
 from .models import (
     HealthCheckResponse,
     ChatRequest,
@@ -149,7 +151,8 @@ async def _redacted_event_stream(source_generator, session_id: str | None = None
 ENV_ID = os.getenv("ENV_ID", "unknown")
 AGENT_ID = os.getenv("AGENT_ID", "unknown")
 ENV_NAME = os.getenv("ENV_NAME", "unknown")
-AGENT_AUTH_TOKEN = os.getenv("AGENT_AUTH_TOKEN")
+# The agent auth token is read per request via core.agent_token (it rotates
+# in a kept container when delivered as a file); never cache it here.
 WORKSPACE_DIR = os.getenv("CLAUDE_CODE_WORKSPACE", "/app/workspace")
 
 # Initialize agent environment service
@@ -242,10 +245,18 @@ async def verify_auth_token(authorization: Annotated[str | None, Header()] = Non
         authorization: Authorization header value (e.g., "Bearer <token>")
 
     Raises:
-        HTTPException: If token is missing or invalid
+        HTTPException: 401 if the token is missing or invalid; 503
+            ``agent_token_unavailable`` if auth is configured but the token
+            can't be read (fail closed, a container fault, not a bad caller)
     """
-    if not AGENT_AUTH_TOKEN:
-        # If no auth token is configured, allow all requests (backward compatibility)
+    expected = current_agent_token()
+    if not expected:
+        if token_required():
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail="agent_token_unavailable",
+            )
+        # No auth configured at all: allow all requests (backward compatibility)
         return
 
     if not authorization:
@@ -263,7 +274,7 @@ async def verify_auth_token(authorization: Annotated[str | None, Header()] = Non
                 detail="Invalid authentication scheme. Expected 'Bearer'"
             )
 
-        if token != AGENT_AUTH_TOKEN:
+        if not hmac.compare_digest(token.encode("utf-8"), expected.encode("utf-8")):
             raise HTTPException(
                 status_code=status.HTTP_401_UNAUTHORIZED,
                 detail="Invalid authentication token"
@@ -273,6 +284,27 @@ async def verify_auth_token(authorization: Annotated[str | None, Header()] = Non
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Invalid Authorization header format. Expected 'Bearer <token>'"
         )
+
+
+def _websocket_auth_close_code(websocket: WebSocket) -> int | None:
+    """None when the WS upgrade is authorised, else the close code to send.
+
+    Mirrors ``verify_auth_token``: 1008 for a missing or wrong bearer, 1011
+    when auth is configured but the token can't be read, and no check at all
+    in legacy no-token mode. The handlers close before ``accept()``, so the
+    ASGI server rejects the upgrade and clients see HTTP 403 for both cases;
+    the code only distinguishes them in server logs and tests.
+    """
+    expected = current_agent_token()
+    if not expected:
+        return 1011 if token_required() else None
+    auth_header = websocket.headers.get("authorization", "")
+    token = ""
+    if auth_header.lower().startswith("bearer "):
+        token = auth_header.split(" ", 1)[1]
+    if not hmac.compare_digest(token.encode("utf-8"), expected.encode("utf-8")):
+        return 1008
+    return None
 
 
 @router.get("/health")
@@ -312,10 +344,15 @@ async def proxy_security_event(event: _SecurityEventReport) -> _SecurityEventRes
         return _SecurityEventResponse(action="allow")
 
     backend_url = os.getenv("BACKEND_URL", "http://host.docker.internal:8000")
-    auth_token = AGENT_AUTH_TOKEN
+    auth_token = current_agent_token()
 
     if not auth_token:
-        logger.warning("AGENT_AUTH_TOKEN not set — security event proxy returning allow")
+        if token_required():
+            # Fail-open policy unchanged (plan §12 Q2); a missing token while
+            # auth is configured is a container fault, so it logs at error.
+            logger.error("Agent auth token unavailable — security event proxy returning allow")
+        else:
+            logger.warning("AGENT_AUTH_TOKEN not set — security event proxy returning allow")
         return _SecurityEventResponse(action="allow")
 
     try:
@@ -356,6 +393,10 @@ async def chat(request: ChatRequest) -> ChatResponse:
     Uses Claude SDK for both building and conversation modes.
     SDK configuration (Anthropic vs MiniMax) is determined by settings files in the environment.
     """
+    # Mirror a rotated file token into os.environ before SDK subprocesses
+    # (and the workspace scripts they run) are spawned or reused.
+    export_to_environ()
+
     await _store_session_context(request)
 
     # Assemble one-time extra instructions block (if requested by backend)
@@ -415,6 +456,10 @@ async def chat_stream(request: ChatRequest):
     SDK configuration (Anthropic vs MiniMax) is determined by settings files in the environment.
     """
     logger.info(f"Starting stream for mode={request.mode}, sdk_session_id={request.session_id}, backend_session_id={request.backend_session_id}, message={request.message[:50]}...")
+
+    # Mirror a rotated file token into os.environ before SDK subprocesses
+    # (and the workspace scripts they run) are spawned or reused.
+    export_to_environ()
 
     await _store_session_context(request)
 
@@ -2205,15 +2250,15 @@ async def sync_exec_ws(websocket: WebSocket) -> None:
 
     WORKSPACE_ROOT = os.environ.get("WORKSPACE_ROOT", "/app/workspace")
 
-    # ── Auth: verify AGENT_AUTH_TOKEN before accepting ───────────────────────
-    if AGENT_AUTH_TOKEN:
-        auth_header = websocket.headers.get("authorization", "")
-        token = ""
-        if auth_header.lower().startswith("bearer "):
-            token = auth_header.split(" ", 1)[1]
-        if token != AGENT_AUTH_TOKEN:
-            await websocket.close(code=1008)
-            return
+    # Children spawned below inherit os.environ: give them the current token.
+    export_to_environ()
+
+    # ── Auth: verify AGENT_AUTH_TOKEN before accepting; a rejection closes
+    # before accept(), so the client sees the upgrade refused with HTTP 403.
+    close_code = _websocket_auth_close_code(websocket)
+    if close_code is not None:
+        await websocket.close(code=close_code)
+        return
 
     await websocket.accept()
     logger.info("sync/exec: WebSocket accepted")
@@ -2406,15 +2451,15 @@ async def shell_pty_ws(websocket: WebSocket) -> None:
     import json as _json
     import pty
 
-    # ── Auth: verify AGENT_AUTH_TOKEN before accepting ───────────────────────
-    if AGENT_AUTH_TOKEN:
-        auth_header = websocket.headers.get("authorization", "")
-        token = ""
-        if auth_header.lower().startswith("bearer "):
-            token = auth_header.split(" ", 1)[1]
-        if token != AGENT_AUTH_TOKEN:
-            await websocket.close(code=1008)
-            return
+    # Children spawned below inherit os.environ: give them the current token.
+    export_to_environ()
+
+    # ── Auth: verify AGENT_AUTH_TOKEN before accepting; a rejection closes
+    # before accept(), so the client sees the upgrade refused with HTTP 403.
+    close_code = _websocket_auth_close_code(websocket)
+    if close_code is not None:
+        await websocket.close(code=close_code)
+        return
 
     await websocket.accept()
     logger.info("shell/pty: WebSocket accepted")

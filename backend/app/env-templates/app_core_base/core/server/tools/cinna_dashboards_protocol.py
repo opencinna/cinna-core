@@ -38,6 +38,8 @@ from typing import Any
 
 import httpx
 
+from core.agent_token import current_agent_token
+
 try:  # package import (core.server.tools.*)
     from .cinna_tasks_protocol import _error_detail, load_tool_specs
 except ImportError:  # plain module beside the stdio bridge
@@ -107,7 +109,7 @@ def verified_session_context(
         return None
     context = session_state.get("session_context")
     signature = session_state.get("session_context_signature")
-    key = signing_key if signing_key is not None else os.getenv("AGENT_AUTH_TOKEN", "")
+    key = signing_key if signing_key is not None else current_agent_token()
     if not isinstance(context, dict) or not isinstance(signature, str) or not signature or not key:
         return None
     canonical = json.dumps(context, sort_keys=True, separators=(",", ":")).encode("utf-8")
@@ -170,7 +172,9 @@ class CinnaDashboardsClient:
         timeout: float = 30.0,
     ) -> None:
         self.backend_url = backend_url if backend_url is not None else os.getenv("BACKEND_URL", "http://backend:8000")
-        self.auth_token = auth_token if auth_token is not None else os.getenv("AGENT_AUTH_TOKEN", "")
+        # None → read the agent token per request (it rotates in a kept container);
+        # an explicit value (tests, callers) pins it.
+        self._auth_token_override = auth_token
         self.env_id = env_id if env_id is not None else os.getenv("ENV_ID", "")
         self._tool_names = tool_names
         self.timeout = timeout
@@ -180,6 +184,16 @@ class CinnaDashboardsClient:
         if self._tool_names is None:
             self._tool_names = frozenset(load_dashboard_specs())
         return self._tool_names
+
+    @property
+    def auth_token(self) -> str:
+        if self._auth_token_override is not None:
+            return self._auth_token_override
+        return current_agent_token()
+
+    @auth_token.setter
+    def auth_token(self, value: str | None) -> None:
+        self._auth_token_override = value
 
     def _headers(self) -> dict[str, str]:
         return {

@@ -65,7 +65,7 @@ write that ends the token's life.
 
 | Token | Feature | Carried by | Scope | Lifetime | Storage | Revocation |
 |---|---|---|---|---|---|---|
-| `AGENT_AUTH_TOKEN` (env token) | [agent_environments](../agents/agent_environments/agent_environments.md) | `backend/app/services/environments/environment_lifecycle.py` `_generate_auth_token` | one `(env, agent, owner)` triple | `AGENT_ENV_TOKEN_EXPIRE_DAYS` = 365 | **plaintext** in `AgentEnvironment.config["auth_token"]` + SHA-256 `auth_token_hash` | rotate by reconfigure — the hash is the anchor |
+| `AGENT_AUTH_TOKEN` (env token) | [agent_environments](../agents/agent_environments/agent_environments.md) | `backend/app/services/environments/environment_lifecycle.py` `_generate_auth_token` | one `(env, agent, owner)` triple | `AGENT_ENV_TOKEN_EXPIRE_DAYS` = 365 | **plaintext** in `AgentEnvironment.config["auth_token"]` (and the mounted token file) + SHA-256 `auth_token_hash` | rotate by reconfigure — the hash is the anchor |
 | A2A access token | [a2a_access_tokens](../application/a2a_integration/a2a_access_tokens/a2a_access_tokens.md) | `backend/app/services/a2a/access_token_service.py` `_create_a2a_jwt` | one agent, one `mode` × `scope` | 1825 days | SHA-256 + 8-char prefix in `agent_access_tokens` | `is_revoked = True`, or row delete |
 | `agent_api` connection token | [agent_api](../agents/agent_api/agent_api.md) | `backend/app/services/agent_api/agent_api_token_service.py` `create_token` | proxy calls to one producer agent | none | SHA-256 + prefix; raw value Fernet-encrypted inside the paired credential | delete the credential → `ON DELETE CASCADE` |
 | `agent_api` issued key | [agent_api](../agents/agent_api/agent_api.md) | `backend/app/services/agent_api/agent_api_key_service.py` `create_key` | same proxy, identity pinned to the recipient (`subject_user_id`) | optional `expires_at` | SHA-256 + prefix (raw value Fernet-encrypted in the recipient's credential); previous hash kept 5 min after a rotate | issuer: soft revoke (`is_active = False`, `revoked_at`); recipient: delete the credential |
@@ -223,8 +223,8 @@ write that ends the token's life.
     `EnvironmentLifecycle._generate_auth_token`, which mints a JWT with `sub = owner_id` **plus**
     `aud = "agent_env"`, `token_type = "agent_env"`, `env_id`, `agent_id`, 365 days. The same pass
     writes the raw value into `AgentEnvironment.config["auth_token"]`, rotates
-    `auth_token_hash = sha256(token)`, and injects the value as the `AGENT_AUTH_TOKEN` line of the
-    container's `.env`. `settings.AGENT_AUTH_TOKEN` in `backend/app/core/config.py` is a legacy
+    `auth_token_hash = sha256(token)`, and writes the value to the mounted token file
+    (`runtime_secrets/agent_auth_token`, read-only at `/run/cinna-secrets`; no longer in compose env or `.env`). `settings.AGENT_AUTH_TOKEN` in `backend/app/core/config.py` is a legacy
     process-wide default with the same name — nothing verifies against it.
 
 15. **Env token verify.** `_resolve_agent_env_context` decodes with `audience="agent_env"`, requires

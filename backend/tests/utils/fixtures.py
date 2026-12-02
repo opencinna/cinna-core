@@ -467,6 +467,9 @@ def setup_environment_adapter(tmp_path_factory, *, persistent_adapter=False, ext
     # Create shared app_core_base/core directory (used during rebuild)
     app_core_base_dir = templates_dir / APP_CORE_BASE_DIR_NAME / "core"
     app_core_base_dir.mkdir(parents=True)
+    # Mirror the real core's token-file reader: an instance core without it is
+    # treated as outdated, and start/activate would replace it every time.
+    (app_core_base_dir / "agent_token.py").write_text("")
 
     if extra_template_dirs:
         for d in extra_template_dirs:

@@ -1,14 +1,17 @@
 {
   "general-env": [
     {"version": "1.0.0", "hash": "a848258f0239"},
-    {"version": "2.0.0", "hash": "be404233f2a6"}
+    {"version": "2.0.0", "hash": "be404233f2a6"},
+    {"version": "2.1.0", "hash": "01a1c76ff971"}
   ],
   "python-env-advanced": [
     {"version": "1.0.0", "hash": "dce086e5377c"},
-    {"version": "2.0.0", "hash": "38eac20b9e48"}
+    {"version": "2.0.0", "hash": "38eac20b9e48"},
+    {"version": "2.1.0", "hash": "2d9fc3b62971"}
   ],
   "platform-knowledge-env": [
     {"version": "1.0.0", "hash": "3400ada420e4"},
-    {"version": "2.0.0", "hash": "adcac8fc045e"}
+    {"version": "2.0.0", "hash": "adcac8fc045e"},
+    {"version": "2.1.0", "hash": "a1c14d6e5294"}
   ]
 }

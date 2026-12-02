@@ -207,7 +207,8 @@ No dedicated frontend components - the environment core is a backend/container-s
 | `CLAUDE_CODE_WORKSPACE` | Yes | `/app/workspace` | Workspace root path |
 | `ENV_ID` | Yes | - | Environment UUID |
 | `AGENT_ID` | Yes | - | Agent UUID |
-| `AGENT_AUTH_TOKEN` | Yes | - | JWT bearer token for authentication |
+| `AGENT_AUTH_TOKEN_FILE` | Yes (current templates) | - | Path of the read-only mounted token file (`/run/cinna-secrets/agent_auth_token`) |
+| `AGENT_AUTH_TOKEN` | Legacy | - | Set by the core from the file at boot and before `/chat` and `/chat/stream` (`core/agent_token.py` `export_to_environ`) so child processes and workspace scripts keep working; only a legacy env-delivered token sets it externally |
 | `ANTHROPIC_API_KEY` | One of | - | API key (prefix `sk-ant-api*`) |
 | `CLAUDE_CODE_OAUTH_TOKEN` | these | - | OAuth token (prefix `sk-ant-oat*`) |
 | `SDK_ADAPTER_BUILDING` | No | `claude-code/anthropic` | Adapter ID for building mode |
@@ -242,13 +243,14 @@ No dedicated frontend components - the environment core is a backend/container-s
 
 The env token is a **scoped, audience-restricted JWT** (HS256) — NOT a general owner credential. Hardened from a former plain owner JWT that any compromised container could replay against every `CurrentUser` route.
 
-- Minted by `EnvironmentLifecycleManager._generate_auth_token(user_id, env_id, agent_id)` with claims `token_type="agent_env"`, `aud="agent_env"`, `env_id`, `agent_id`, `sub`=owner id; TTL `settings.AGENT_ENV_TOKEN_EXPIRE_DAYS` (default 365). Stored in `environment.config["auth_token"]` and the container `.env`; rotated on every configure (create/start/wake/rebuild).
+- Minted by `EnvironmentLifecycleManager._generate_auth_token(user_id, env_id, agent_id)` with claims `token_type="agent_env"`, `aud="agent_env"`, `env_id`, `agent_id`, `sub`=owner id; TTL `settings.AGENT_ENV_TOKEN_EXPIRE_DAYS` (default 365). Stored in `environment.config["auth_token"]` and written to the mounted token file `runtime_secrets/agent_auth_token` (not compose env or `.env`); rotated on every configure (create/start/wake/rebuild).
 - **Rejected by `get_current_user()`** (`backend/app/api/deps.py`): the `aud` claim fails the audience-less `jwt.decode` (→ 403), plus an explicit `token_type == "agent_env"` secondary gate (→ 401). So the env token cannot reach credential / agent / session / file owner routes.
 - Container→backend callbacks authenticate ONLY via the scoped dependency `AgentEnvContextDep` → `_resolve_agent_env_context()` (`deps.py`), which decodes with `audience="agent_env"`, matches `env_id`/`agent_id` claims, enforces any `X-Agent-Env-Id` header / path `{id}`, and resolves `AgentEnvContext{environment, agent, owner}`. Status mapping: scope mismatch → 403, missing env/owner → 404, else → 401. Replaces the two former duplicate scoped deps (`verify_agent_auth_token`, `_verify_env_agent_auth`).
 - Routes using it: all of `backend/app/api/routes/task_agent_api.py`, `POST /security-events/report`, knowledge query, and the `environments.py` env callbacks. Handlers add per-call scope asserts (e.g. task/session must belong to `ctx.owner` + `ctx.agent`).
 - **Revocation:** `sha256(token)` is stored on `agent_environment.auth_token_hash`; the scoped dep verifies the presented token against it, so rotating/mutating the hash instantly invalidates prior tokens. Falls back to verbatim `config["auth_token"]` compare while the hash is NULL (pre-rotation grace).
 - **Back-compat:** `settings.AGENT_ENV_TOKEN_ACCEPT_LEGACY` (default True) lets the scoped dep also accept old-format opaque tokens that present `X-Agent-Env-Id`, until a deploy-time bulk rebuild rotates every env; set False afterward to harden fully.
-- Inbound (backend→container) HTTP still verifies `Authorization: Bearer {token}` by string match against the container's own `AGENT_AUTH_TOKEN`; the token also doubles as the `session_context` HMAC signing key (rotated together with it).
+- Token reads go through `core/agent_token.py` (`file_mode`, `current_agent_token`, `token_required`, `export_to_environ`), per use, so rotation needs no container restart. **Fail closed in file mode**: inbound HTTP 503 `{"detail":"agent_token_unavailable"}` (the backend shows a generic "Environment returned error: 503"), the WebSocket upgrade is rejected (clients see HTTP 403; also for a bad bearer), HMAC verify false, outbound callbacks skipped with an error log; the security-event proxy still answers "allow" (logs an error). Legacy allow-all applies only when neither the file nor the env var is configured.
+- Inbound (backend→container) HTTP verifies `Authorization: Bearer {token}` by string match against the current token from that reader; the token also doubles as the `session_context` HMAC signing key (rotated together with it).
 
 ### Session Context HMAC
 

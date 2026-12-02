@@ -28,6 +28,8 @@ import sys
 import time
 from pathlib import Path
 
+from core.agent_token import current_agent_token
+
 logger = logging.getLogger(__name__)
 
 # Internal port the child binds to (localhost-only). Distinct from env-core's
@@ -64,7 +66,6 @@ _VENV_REQ_HASH_FILE = AGENT_API_VENV / ".cinna_req_sha256"
 
 # Backend re-cache notification (after a reload / boot-error change).
 _BACKEND_URL = os.getenv("BACKEND_URL", "http://host.docker.internal:8000")
-_AUTH_TOKEN = os.getenv("AGENT_AUTH_TOKEN", "")
 _ENV_ID = os.getenv("ENV_ID", "")
 
 
@@ -540,11 +541,12 @@ class AgentApiSupervisor:
         + ENV_ID that the security-event proxy / file watcher use.
         """
         httpx = _import_httpx()
-        if httpx is None or not _AUTH_TOKEN or not _ENV_ID:
+        auth_token = current_agent_token()  # per call: it rotates in a kept container
+        if httpx is None or not auth_token or not _ENV_ID:
             return
         url = f"{_BACKEND_URL}/api/v1/environments/{_ENV_ID}/agent-api-reloaded"
         headers = {
-            "Authorization": f"Bearer {_AUTH_TOKEN}",
+            "Authorization": f"Bearer {auth_token}",
             "X-Agent-Env-Id": _ENV_ID,
         }
         try:

@@ -114,6 +114,25 @@ def test_409_raises_actionable_reauthorization_error(tmp_path, monkeypatch, plat
     assert LOCAL not in str(exc)
 
 
+def test_file_mode_sends_rotated_token_from_file(tmp_path, monkeypatch, platform_env):
+    """AGENT_AUTH_TOKEN_FILE wins over the env var and is re-read per refresh call."""
+    token_path = tmp_path / "agent_token"
+    token_path.write_text("file-jwt-1\n")
+    monkeypatch.setenv("AGENT_AUTH_TOKEN_FILE", str(token_path))
+    _write(tmp_path, monkeypatch, expires_in=30)
+    seen = []
+
+    def fake_urlopen(req, timeout=None):
+        seen.append(req.get_header("Authorization"))
+        return _Resp(json.dumps({"access_token": REMOTE}).encode())
+
+    monkeypatch.setattr(credentials_module.urllib.request, "urlopen", fake_urlopen)
+    assert creds.access_token(CID) == REMOTE
+    token_path.write_text("file-jwt-2")
+    assert creds.access_token(CID) == REMOTE
+    assert seen == ["Bearer file-jwt-1", "Bearer file-jwt-2"]
+
+
 def test_env_vars_missing_unexpired_local_token_is_returned(tmp_path, monkeypatch):
     for v in ("BACKEND_URL", "AGENT_AUTH_TOKEN", "ENV_ID"):
         monkeypatch.delenv(v, raising=False)

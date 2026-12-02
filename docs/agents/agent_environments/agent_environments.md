@@ -46,7 +46,7 @@ The platform supports multiple Docker base images for different agent use cases.
 - **Workspace system packages** (`workspace_system_packages.txt`) - OS-level packages (e.g., ffmpeg, imagemagick) installed via `apt-get`. Persist across rebuilds and auto-install on new container startup. Available in both templates but most useful with the `general-env` template which has the full Debian package ecosystem
 - **Workspace setup script** (`agent_env_setup.sh`) - Post-install steps pip and apt cannot express (e.g. `python -m playwright install --with-deps chromium`). Runs as root with `bash` in `/app/workspace`, output to `logs/agent_env_setup.log`. Must be idempotent (it re-runs often), must not edit the three files or need credentials or plugins; the building agent is told to start it with `set -euo pipefail`
 
-The three workspace files sit at the top of `/app/workspace/` and are applied in this order: apt packages, then pip packages, then the script. The script is skipped when the apt or pip step failed. They run on every new container (create, rebuild, bundle install) and, on an existing container, on the next start or resume after any of the three files changed (see [Workspace setup](#workspace-setup-on-start-and-resume)). Because every start and resume rewrites the auth token into the compose env, `docker compose up` currently replaces the container each time, so an agent with setup files pays the full apt → pip → script on every start and resume (reason `new_container`); the unchanged-files shortcut applies only when the container survives. Rebuild always re-runs setup.
+The three workspace files sit at the top of `/app/workspace/` and are applied in this order: apt packages, then pip packages, then the script. The script is skipped when the apt or pip step failed. They run on every new container (create, rebuild, bundle install) and, on an existing container, on the next start or resume after any of the three files changed (see [Workspace setup](#workspace-setup-on-start-and-resume)). The auth token is delivered as a read-only file rather than compose env, so a plain stop → start or suspend → activate keeps the container and the marker: an unchanged start costs one exec. The container is recreated only on rebuild, image change, or other compose/env changes (AI keys, models), and setup then runs again (reason `new_container`). Rebuild always re-runs setup.
 
 ## User Stories / Flows
 
@@ -62,9 +62,9 @@ The three workspace files sit at the top of `/app/workspace/` and are applied in
 
 1. User opens a session or sends a message
 2. System checks if a Docker container already exists
-3. Configuration files regenerated (fresh auth token, AI credentials resolved)
+3. Configuration files regenerated (fresh auth token written to a read-only mounted token file, AI credentials resolved). The token is not in the compose file, so the existing container is kept; it is recreated only when the image or its env config changes (rebuild, new image version, AI keys/models)
 4. Docker container started (`docker-compose up`)
-5. If **new container**: run the workspace setup (apt → pip → `agent_env_setup.sh`). If the container id is unchanged across `up`: re-run only when the setup fingerprint differs from the marker. If `up` replaced the container (id changed or unknown; the normal case today): forced setup, reason `new_container`, no marker read
+5. If **new container**: run the workspace setup (apt → pip → `agent_env_setup.sh`). If the container id is unchanged across `up`: re-run only when the setup fingerprint differs from the marker. If `up` replaced the container (id changed or unknown; rebuild, image or env-config change): forced setup, reason `new_container`, no marker read
 6. **Always**: Sync dynamic data (agent prompts to `workspace/docs/`, credentials)
 7. Environment status set to `running`
 8. `ENVIRONMENT_ACTIVATED` event emitted to process any pending sessions
@@ -95,7 +95,7 @@ The three workspace files sit at the top of `/app/workspace/` and are applied in
 2. `ENVIRONMENT_ACTIVATING` event emitted, status set to `activating`
 3. Configuration files regenerated (fresh auth token)
 4. Existing stopped container started (`docker-compose up`) - no rebuild
-5. Same container id before and after `up`: re-run only when the setup fingerprint differs from the marker (one `cat` exec when unchanged). Container replaced by `up` (auth token rewritten each start): forced setup, reason `new_container`
+5. Same container id before and after `up`: re-run only when the setup fingerprint differs from the marker (one `cat` exec when unchanged). Container replaced by `up` (image or env-config change; the rotated token alone does not replace it): forced setup, reason `new_container`
 6. **Only sync** dynamic data (prompts and credentials)
 7. Status set to `running`, `ENVIRONMENT_ACTIVATED` event emitted
 8. Typical activation time: < 10 seconds
@@ -120,8 +120,8 @@ The three workspace files sit at the top of `/app/workspace/` and are applied in
 ### Workspace Setup on Start and Resume
 
 - **Fingerprint**: sha256 over the byte content of `workspace_system_packages.txt`, `workspace_requirements.txt` and `agent_env_setup.sh` plus a protocol version. Any byte edit (including a comment) changes it. A missing file counts as absent; so does a top-level symlink, directory or FIFO (the workspace is agent-controlled, the backend must not read host files through it).
-- **Replacement detection**: the lifecycle reads the container id before and after `up` (`get_container_id`); a changed or unknown id forces setup (`new_container`) and skips plugin and prompt reconcile (plugins live under the workspace, nothing is lost). Keeping the container across start is planned, not implemented.
-- **Marker**: `/var/lib/cinna/workspace_setup.fingerprint` inside the container. It dies with the container, so a recreated container always runs setup. It means "the last run with exactly these inputs fully succeeded": it is cleared before an existing container's setup re-run starts installing, and written only after every step succeeded or had nothing to do.
+- **Replacement detection**: the lifecycle reads the container id before and after `up` (`get_container_id`); a changed or unknown id forces setup (`new_container`) and skips plugin and prompt reconcile (plugins live under the workspace, nothing is lost). Replacement is the safety net for real recreations; a plain start or resume keeps the container because the rotated token lives in a mounted file (see [tech](./agent_environments_tech.md)).
+- **Marker**: `/var/lib/cinna/workspace_setup.fingerprint` inside the container. It dies with the container, so a recreated container always runs setup. It survives plain stop/start and suspend/resume, because those keep the container. It means "the last run with exactly these inputs fully succeeded": it is cleared before an existing container's setup re-run starts installing, and written only after every step succeeded or had nothing to do.
 - **Failure**: apt and pip each run regardless of the other; a failed step on a live container puts the environment in [critical state](./agent_env_critical_state.md) (cause per step) and the next start retries. A failed re-run leaves the previously installed packages in place (`uv` resolves all-or-nothing).
 - **First start after deploy**: containers created before this feature have no marker, so each runs one full install on its first start.
 - **Script context**: root, cwd `/app/workspace`, env `CINNA_SETUP_REASON=new_container|files_changed`, `CINNA_WORKSPACE=/app/workspace`, `DEBIAN_FRONTEND=noninteractive`. Each step is capped at `WORKSPACE_SETUP_STEP_TIMEOUT_SECONDS` (480 s).
@@ -204,7 +204,7 @@ Each agent has a configurable inactivity threshold (agent-level setting, not per
 
 | Operation | Docker Command | Container Effect |
 |-----------|---------------|-----------------|
-| **Start/Activate** (UP) | `docker-compose up` | Creates or starts the container; replaces it when its compose config changed (the auth token does on every start) |
+| **Start/Activate** (UP) | `docker-compose up` | Creates or starts the container; replaces it only when its compose config changed (image, AI keys/models); the rotated auth token lives in a mounted file and does not |
 | **Stop/Suspend** (STOP) | `docker-compose stop` | Stops container, keeps it intact |
 | **Rebuild** (DOWN → UP) | `docker-compose down` then `up` | Removes container completely, new one created; image built/reused by `TemplateImageService` before compose runs |
 | **Delete** (DOWN -v) | `docker-compose down -v` | Removes container and volumes |

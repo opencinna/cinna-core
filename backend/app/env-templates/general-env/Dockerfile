@@ -2,12 +2,12 @@ FROM python:3.11-bookworm
 
 LABEL maintainer="cinna"
 LABEL env.name="general-env"
-LABEL env.version="2.0.0"
+LABEL env.version="2.1.0"
 
 # Template name and image version for /etc/cinna/image-manifest.json.
 # CINNA_IMAGE_VERSION must equal LABEL env.version above.
 ARG CINNA_TEMPLATE=general-env
-ARG CINNA_IMAGE_VERSION=2.0.0
+ARG CINNA_IMAGE_VERSION=2.1.0
 
 ENV PYTHONUNBUFFERED=1
 

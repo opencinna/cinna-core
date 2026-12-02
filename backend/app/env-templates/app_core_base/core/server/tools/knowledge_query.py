@@ -12,6 +12,8 @@ import httpx
 
 from claude_agent_sdk import tool
 
+from ...agent_token import current_agent_token
+
 logger = logging.getLogger(__name__)
 
 # UUID validation pattern
@@ -25,7 +27,6 @@ EMPTY_ARRAY_PATTERN = re.compile(r'^\[\s*\]$')
 
 # Environment variables for backend connection
 BACKEND_URL = os.getenv("BACKEND_URL", "http://backend:8000")
-AGENT_AUTH_TOKEN = os.getenv("AGENT_AUTH_TOKEN")
 ENV_ID = os.getenv("ENV_ID")
 
 
@@ -172,8 +173,9 @@ async def query_integration_knowledge(args: dict[str, Any]) -> dict[str, Any]:
             "is_error": True
         }
 
-    # Validate auth token is configured
-    if not AGENT_AUTH_TOKEN:
+    # Validate auth token is configured (read now: it rotates in a kept container)
+    auth_token = current_agent_token()
+    if not auth_token:
         logger.error("AGENT_AUTH_TOKEN not configured")
         return {
             "content": [{
@@ -200,7 +202,7 @@ async def query_integration_knowledge(args: dict[str, Any]) -> dict[str, Any]:
         # Prepare request
         url = f"{BACKEND_URL}/api/v1/knowledge/query"
         headers = {
-            "Authorization": f"Bearer {AGENT_AUTH_TOKEN}",
+            "Authorization": f"Bearer {auth_token}",
             "X-Agent-Env-Id": ENV_ID,
             "Content-Type": "application/json"
         }

@@ -64,6 +64,13 @@ def _manager(tmp_path) -> EnvironmentLifecycleManager:
     return mgr
 
 
+def _install_current_core(mgr: EnvironmentLifecycleManager, env: AgentEnvironment) -> None:
+    """Give the instance a core that already has the token-file reader."""
+    core_dir = mgr.instances_dir / str(env.id) / "app" / "core"
+    core_dir.mkdir(parents=True)
+    (core_dir / "agent_token.py").write_text("")
+
+
 @contextmanager
 def _image(tag: str):
     with (
@@ -102,6 +109,7 @@ class TestStartReplacesCoreOnANewImage:
 
     def test_unchanged_tag_keeps_the_core(self, tmp_path):
         mgr, env = _manager(tmp_path), _environment("stopped", NEW_TAG)
+        _install_current_core(mgr, env)
 
         with _image(NEW_TAG):
             asyncio.run(mgr.start_environment(MagicMock(), env, _agent()))
@@ -110,6 +118,20 @@ class TestStartReplacesCoreOnANewImage:
         mgr._overwrite_infra_files.assert_not_awaited()
         # The existing container is reused, so no new-container setup.
         mgr._setup_new_container.assert_not_awaited()
+        assert env.status == "running"
+
+    def test_unchanged_tag_with_an_outdated_core_replaces_it(self, tmp_path):
+        # A failed _replace_core after the tag was stamped leaves the old core
+        # (no agent_token.py) under an unchanged tag; the next start replaces it.
+        mgr, env = _manager(tmp_path), _environment("stopped", NEW_TAG)
+        (mgr.instances_dir / str(env.id) / "app" / "core").mkdir(parents=True)
+
+        with _image(NEW_TAG):
+            asyncio.run(mgr.start_environment(MagicMock(), env, _agent()))
+
+        mgr._overwrite_infra_files.assert_awaited_once()
+        mgr._replace_core.assert_awaited_once()
+        mgr._setup_new_container.assert_awaited_once()
         assert env.status == "running"
 
 
@@ -127,6 +149,7 @@ class TestActivateReplacesCoreOnANewImage:
 
     def test_unchanged_tag_only_resumes(self, tmp_path):
         mgr, env = _manager(tmp_path), _environment("suspended", NEW_TAG)
+        _install_current_core(mgr, env)
 
         with _image(NEW_TAG):
             asyncio.run(mgr.activate_suspended_environment(MagicMock(), env, _agent()))
@@ -134,4 +157,15 @@ class TestActivateReplacesCoreOnANewImage:
         mgr._replace_core.assert_not_awaited()
         mgr._setup_new_container.assert_not_awaited()
         mgr._sync_dynamic_data.assert_awaited_once()
+        assert env.status == "running"
+
+    def test_unchanged_tag_with_an_outdated_core_replaces_it(self, tmp_path):
+        mgr, env = _manager(tmp_path), _environment("suspended", NEW_TAG)
+
+        with _image(NEW_TAG):
+            asyncio.run(mgr.activate_suspended_environment(MagicMock(), env, _agent()))
+
+        mgr._overwrite_infra_files.assert_awaited_once()
+        mgr._replace_core.assert_awaited_once()
+        mgr._setup_new_container.assert_awaited_once()
         assert env.status == "running"

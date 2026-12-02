@@ -7,6 +7,7 @@ from pathlib import Path
 from fastapi import FastAPI
 from fastapi.routing import APIRoute
 
+from core.agent_token import current_agent_token, export_to_environ, token_required
 from core.server.routes import router
 
 # Configure logging
@@ -92,18 +93,13 @@ async def _workspace_files_watcher() -> None:
 
     workspace_root = Path(os.getenv("WORKSPACE_ROOT", "/app/workspace"))
     backend_url = os.getenv("BACKEND_URL", "http://host.docker.internal:8000")
-    auth_token = os.getenv("AGENT_AUTH_TOKEN", "")
     env_id = os.getenv("ENV_ID", "")
 
-    if not auth_token or not env_id:
+    if not token_required() or not env_id:
         logger.warning("AGENT_AUTH_TOKEN or ENV_ID not set — workspace file watcher disabled")
         return
 
     callback_url = f"{backend_url}/api/v1/environments/{env_id}/workspace-files-changed"
-    headers = {
-        "Authorization": f"Bearer {auth_token}",
-        "X-Agent-Env-Id": env_id,
-    }
 
     # snapshot: path → change token at last known state (mtime for a file,
     # tree hash for a directory entry — both are just "did this move?" values)
@@ -181,6 +177,15 @@ async def _workspace_files_watcher() -> None:
                 stable_count.pop(rel, None)
 
         if changed_files:
+            # Read per POST: the token rotates in a kept container.
+            auth_token = current_agent_token()
+            if not auth_token:
+                logger.debug("Agent auth token unavailable — skipping workspace-files-changed callback")
+                continue
+            headers = {
+                "Authorization": f"Bearer {auth_token}",
+                "X-Agent-Env-Id": env_id,
+            }
             try:
                 async with _httpx.AsyncClient(timeout=10.0) as client:
                     resp = await client.post(
@@ -260,6 +265,9 @@ async def _agent_api_reload_watcher() -> None:
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     """Start background tasks on startup; cancel them on shutdown."""
+    # A file-delivered token reaches os.environ before the SDK and the
+    # watchers start, so child processes that read the env var see it.
+    export_to_environ()
     watcher_task = asyncio.create_task(_workspace_files_watcher())
     agent_api_watcher_task = asyncio.create_task(_agent_api_reload_watcher())
     try:

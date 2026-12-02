@@ -27,6 +27,8 @@ from typing import Any
 
 import httpx
 
+from core.agent_token import current_agent_token
+
 logger = logging.getLogger(__name__)
 
 SERVER_NAME = "cinna"
@@ -137,10 +139,22 @@ class CinnaTasksClient:
         timeout: float = 30.0,
     ) -> None:
         self.backend_url = backend_url if backend_url is not None else os.getenv("BACKEND_URL", "http://backend:8000")
-        self.auth_token = auth_token if auth_token is not None else os.getenv("AGENT_AUTH_TOKEN", "")
+        # None → read the agent token per request (it rotates in a kept container);
+        # an explicit value (tests, callers) pins it.
+        self._auth_token_override = auth_token
         self.env_id = env_id if env_id is not None else os.getenv("ENV_ID", "")
         self.workspace_dir = workspace_dir
         self.timeout = timeout
+
+    @property
+    def auth_token(self) -> str:
+        if self._auth_token_override is not None:
+            return self._auth_token_override
+        return current_agent_token()
+
+    @auth_token.setter
+    def auth_token(self, value: str | None) -> None:
+        self._auth_token_override = value
 
     def _headers(self) -> dict[str, str]:
         return {

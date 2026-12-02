@@ -11,7 +11,9 @@ services:
       - ENV_VERSION=${ENV_VERSION}
       - DATABASE_URL=${DATABASE_URL}
       - PYTHONPATH=/app
-      - AGENT_AUTH_TOKEN=${AGENT_AUTH_TOKEN}
+      # Auth token is read from the mounted runtime_secrets file at use time,
+      # so its rotation on every start does not change this config.
+      - AGENT_AUTH_TOKEN_FILE=/run/cinna-secrets/agent_auth_token
       - AGENT_PORT=${AGENT_PORT}
       - LOG_LEVEL=${LOG_LEVEL}
       - CLAUDE_CODE_WORKSPACE=/app/workspace
@@ -35,12 +37,14 @@ services:
     # App-data: per-(user, bundle) persistent volume - survives uninstall, reattaches on reinstall
     # Claude sessions: SDK session data - persisted across rebuilds for session resumption
     # OpenCode sessions: SQLite DB + storage - persisted across rebuilds for session resumption
+    # Runtime secrets: env auth token file (rotated every start), read-only; the dir is mounted so atomic replaces show through
     volumes:
       - ${HOST_INSTANCE_DIR}/app/core:/app/core:ro
       - ${HOST_INSTANCE_DIR}/app/workspace:/app/workspace
       - ${APP_DATA_HOST_PATH}:/app/workspace/app-data:rw
       - ${HOST_INSTANCE_DIR}/claude_sessions:/root/.claude
       - ${HOST_INSTANCE_DIR}/opencode_sessions:/root/.local/share/opencode
+      - ${HOST_INSTANCE_DIR}/runtime_secrets:/run/cinna-secrets:ro
 
     # Networks: agent-bridge (shared with backend and other agents)
     networks:

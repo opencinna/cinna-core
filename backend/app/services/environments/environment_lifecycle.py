@@ -116,6 +116,18 @@ def _clip_version(value: object) -> str | None:
     return None
 
 
+def _core_outdated(instance_dir: Path) -> bool:
+    """True when the instance's ``/app/core`` predates the token-file reader.
+
+    A start or rebuild that stamped ``current_image_tag`` and then failed in
+    ``_replace_core`` leaves the new compose template (token file only) with
+    the old core, which reads ``AGENT_AUTH_TOKEN`` from env and allows every
+    request when it is unset. Treating this like an image change makes the
+    next start or activate replace the core.
+    """
+    return not (instance_dir / "app" / "core" / "agent_token.py").exists()
+
+
 def _touch_progress(environment: AgentEnvironment, message: str) -> None:
     """Central writer for a progress message *within* the current status.
 
@@ -161,6 +173,13 @@ APP_CORE_BASE_DIR_NAME = "app_core_base"
 # builds a shared image from the template dir directly; per-env dirs only
 # need the generated docker-compose.yml (derived from docker-compose.template.yml).
 TEMPLATE_ONLY_FILES = {"Dockerfile", "pyproject.toml", "uv.lock"}
+
+# Host-side holder of the env auth token, bind-mounted read-only into the
+# container at /run/cinna-secrets (the compose templates set
+# AGENT_AUTH_TOKEN_FILE=/run/cinna-secrets/agent_auth_token). Lives in the
+# instance dir, outside app/workspace, so no workspace copy picks it up.
+RUNTIME_SECRETS_DIRNAME = "runtime_secrets"
+AUTH_TOKEN_FILENAME = "agent_auth_token"
 
 # OpenCode per-mode runtime dir + system-prompt filename, used to bake the
 # absolute AGENTS.md path into opencode.json's ``instructions`` (so the prompt
@@ -1210,10 +1229,13 @@ class EnvironmentLifecycleManager:
     ) -> bool:
         """True when ``adapter.start()`` did not keep the container it found.
 
-        ``docker compose up`` recreates a container whose config changed (the
-        auth token is rewritten into the compose env on every start), so an
-        "existing" container can come back as a new one without the state
-        installed in it. An unknown id on either side counts as replaced.
+        ``docker compose up`` recreates a container whose image or compose
+        config changed (rebuild, image-tag change, AI key or model change), so
+        an "existing" container can come back as a new one without the state
+        installed in it. The rotated auth token no longer forces this: it is
+        delivered through the mounted ``runtime_secrets`` file, and the
+        compose file stays byte-identical across a plain stop/start. An
+        unknown id on either side counts as replaced.
         """
         if id_before is not None and id_before == id_after:
             return False
@@ -1344,6 +1366,12 @@ class EnvironmentLifecycleManager:
             image_tag = await template_image_service.ensure_template_image(environment.env_name)
             # Read before _update_environment_config stamps the new tag.
             image_changed = image_tag != environment.current_image_tag
+            if not image_changed and _core_outdated(instance_dir):
+                logger.info(
+                    f"Environment {environment.id}: instance core lacks agent_token.py; "
+                    "replacing core as for an image change"
+                )
+                image_changed = True
             template_dir = self.templates_dir / environment.env_name
             if image_changed:
                 await self._overwrite_infra_files(template_dir, instance_dir)
@@ -1619,6 +1647,12 @@ class EnvironmentLifecycleManager:
             image_tag = await template_image_service.ensure_template_image(environment.env_name)
             # Read before _update_environment_config stamps the new tag.
             image_changed = image_tag != environment.current_image_tag
+            if not image_changed and _core_outdated(instance_dir):
+                logger.info(
+                    f"Environment {environment.id}: instance core lacks agent_token.py; "
+                    "replacing core as for an image change"
+                )
+                image_changed = True
             template_dir = self.templates_dir / environment.env_name
             if image_changed:
                 await self._overwrite_infra_files(template_dir, instance_dir)
@@ -2427,7 +2461,7 @@ class EnvironmentLifecycleManager:
         Update environment configuration files.
 
         This method regenerates:
-        1. Auth token (JWT)
+        1. Auth token (JWT), written to ``runtime_secrets/agent_auth_token``
         2. docker-compose.yml  (substitutes ${TEMPLATE_IMAGE_TAG} with image_tag)
         3. .env file
         4. SDK-specific settings files (for MiniMax, OpenAI Compatible)
@@ -2465,6 +2499,10 @@ class EnvironmentLifecycleManager:
             auth_token.encode("utf-8")
         ).hexdigest()
         flag_modified(environment, "config")
+        # The container reads the token from this file at use time, so a
+        # rotation never changes the compose config (and never recreates the
+        # container). Written before the DB commit done by the callers.
+        self._write_auth_token_file(instance_dir, auth_token)
         logger.debug(f"Generated new auth token for environment {environment.id}")
 
         # Persist the image tag so the admin console can detect stale environments.
@@ -2564,7 +2602,7 @@ class EnvironmentLifecycleManager:
 
         # 5. Generate .env file and SDK settings files
         self._generate_env_file(
-            instance_dir, environment, agent, port, auth_token,
+            instance_dir, environment, agent, port,
             anthropic_api_key, minimax_api_key,
             openai_compatible_api_key, openai_compatible_base_url, openai_compatible_model,
             openai_api_key=openai_api_key, google_api_key=google_api_key,
@@ -2757,6 +2795,32 @@ class EnvironmentLifecycleManager:
             bag["openai_compatible_base_url"] = ai_credentials.openai_compatible_base_url
             bag["openai_compatible_model"] = ai_credentials.openai_compatible_model
 
+    @staticmethod
+    def _write_auth_token_file(instance_dir: Path, auth_token: str) -> None:
+        """Write the env auth token to ``<instance_dir>/runtime_secrets/agent_auth_token``.
+
+        The directory (not the file) is bind-mounted read-only at
+        ``/run/cinna-secrets``: a single-file mount pins the inode and would
+        keep serving the old token after a rename. The write is atomic (tmp
+        file in the same dir + ``os.replace``) so the container never reads a
+        partial token. The dir sits outside ``app/workspace``, so workspace
+        copy / clone / export paths never pick it up. Dir 0700, file 0600.
+        """
+        secrets_dir = instance_dir / RUNTIME_SECRETS_DIRNAME
+        secrets_dir.mkdir(parents=True, exist_ok=True)
+        os.chmod(secrets_dir, 0o700)
+        token_path = secrets_dir / AUTH_TOKEN_FILENAME
+        tmp_path = secrets_dir / f"{AUTH_TOKEN_FILENAME}.tmp"
+        fd = os.open(tmp_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as f:
+                f.write(auth_token)
+            os.chmod(tmp_path, 0o600)
+            os.replace(tmp_path, token_path)
+        except BaseException:
+            tmp_path.unlink(missing_ok=True)
+            raise
+
     def _generate_compose_file(
         self,
         db_session: Session,
@@ -2808,6 +2872,10 @@ class EnvironmentLifecycleManager:
         content = content.replace("${ENV_NAME}", environment.env_name)
         content = content.replace("${ENV_VERSION}", environment.env_version)
         content = content.replace("${AGENT_PORT}", str(port))
+        # Legacy path: instance templates copied before the token-file rollout
+        # still carry ``AGENT_AUTH_TOKEN=${AGENT_AUTH_TOKEN}`` (and run a core
+        # that reads only the env var). A no-op on the current templates,
+        # which deliver the token via ``runtime_secrets`` instead.
         content = content.replace("${AGENT_AUTH_TOKEN}", auth_token)
         content = content.replace("${HOST_INSTANCE_DIR}", host_instance_dir)
         content = content.replace("${APP_DATA_HOST_PATH}", app_data_host_path)
@@ -2886,7 +2954,6 @@ class EnvironmentLifecycleManager:
         environment: AgentEnvironment,
         agent: Agent,
         port: int,
-        auth_token: str,
         anthropic_api_key: str | None = None,
         minimax_api_key: str | None = None,
         openai_compatible_api_key: str | None = None,
@@ -2975,9 +3042,6 @@ AGENT_PORT={port}
 
 # Backend API Configuration
 BACKEND_URL={settings.AGENT_ENV_BACKEND_URL}
-
-# Security
-AGENT_AUTH_TOKEN={auth_token}
 
 # Database (private database for the agent)
 DATABASE_URL={agent_personal_database_url}

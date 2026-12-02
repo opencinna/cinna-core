@@ -220,7 +220,7 @@ Located in `backend/app/env-templates/app_core_base/core/server/routes.py`.
 
 | Phase | Detail |
 |-------|--------|
-| **Auth** | Checks `Authorization: Bearer {AGENT_AUTH_TOKEN}` before `accept()`. Close `1008` on mismatch. |
+| **Auth** | Checks `Authorization: Bearer {AGENT_AUTH_TOKEN}` before `accept()`. On mismatch the WebSocket upgrade is rejected (clients see HTTP 403). |
 | **Preamble** | Awaits first frame with 5 s timeout. Text JSON `{"cols":N,"rows":M,"shell":"bash"}` sets initial PTY size and shell. Binary first frame or timeout: uses defaults (80×24, bash). |
 | **Shell resolution** | `shutil.which(requested_shell)` → `bash` fallback → `sh` fallback. If none available: send `{"type":"error","message":"no shell available"}` + close `1011`. |
 | **PTY spawn** | `pty.openpty()` → master/slave fds. `_set_pty_winsize(master_fd, rows, cols)` via `TIOCSWINSZ`. `asyncio.create_subprocess_exec(shell, "-i", stdin=slave_fd, stdout=slave_fd, stderr=slave_fd, cwd="/app/workspace", start_new_session=True)`. |

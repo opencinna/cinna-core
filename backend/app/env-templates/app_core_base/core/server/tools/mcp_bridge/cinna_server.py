@@ -46,6 +46,9 @@ from typing import Any
 
 # The shared implementation sits one directory up; this file runs as a script.
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+# The env-core root (/app), for core.agent_token imported by the protocol modules.
+if str(Path(__file__).resolve().parents[4]) not in sys.path:
+    sys.path.append(str(Path(__file__).resolve().parents[4]))
 
 import jsonschema  # noqa: E402
 import mcp.types as types  # noqa: E402

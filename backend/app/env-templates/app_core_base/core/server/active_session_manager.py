@@ -3,11 +3,12 @@ import hashlib
 import hmac
 import json
 import logging
-import os
 import time
 from typing import Dict, Optional, Any
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
+
+from ..agent_token import current_agent_token, token_required
 
 logger = logging.getLogger(__name__)
 
@@ -133,9 +134,16 @@ class ActiveSessionManager:
 
     @staticmethod
     def _verify_hmac(context: dict, signature: str) -> bool:
-        """Verify HMAC-SHA256 signature of session context using AGENT_AUTH_TOKEN."""
-        signing_key = os.getenv("AGENT_AUTH_TOKEN")
+        """Verify HMAC-SHA256 signature of session context with the agent auth token.
+
+        Fails closed (False) when auth is configured but the token can't be
+        read; only the legacy no-token mode skips verification.
+        """
+        signing_key = current_agent_token()
         if not signing_key:
+            if token_required():
+                logger.error("Agent auth token unavailable, HMAC verification fails closed")
+                return False
             logger.warning("AGENT_AUTH_TOKEN not set, skipping HMAC verification")
             return True  # Allow in dev/test environments without auth
 

@@ -34,6 +34,8 @@ from typing import Any
 
 import httpx
 
+from core.agent_token import current_agent_token
+
 try:  # package import (core.server.tools.*)
     from .cinna_tasks_protocol import _error_detail, load_tool_specs
 except ImportError:  # plain module beside the stdio bridge
@@ -117,7 +119,9 @@ class CinnaApiRequestsClient:
         timeout: float = 30.0,
     ) -> None:
         self.backend_url = backend_url if backend_url is not None else os.getenv("BACKEND_URL", "http://backend:8000")
-        self.auth_token = auth_token if auth_token is not None else os.getenv("AGENT_AUTH_TOKEN", "")
+        # None → read the agent token per request (it rotates in a kept container);
+        # an explicit value (tests, callers) pins it.
+        self._auth_token_override = auth_token
         self.env_id = env_id if env_id is not None else os.getenv("ENV_ID", "")
         self._tool_names = tool_names
         self.timeout = timeout
@@ -127,6 +131,16 @@ class CinnaApiRequestsClient:
         if self._tool_names is None:
             self._tool_names = frozenset(load_api_request_specs())
         return self._tool_names
+
+    @property
+    def auth_token(self) -> str:
+        if self._auth_token_override is not None:
+            return self._auth_token_override
+        return current_agent_token()
+
+    @auth_token.setter
+    def auth_token(self, value: str | None) -> None:
+        self._auth_token_override = value
 
     def _headers(self) -> dict[str, str]:
         return {

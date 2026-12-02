@@ -152,15 +152,16 @@ An optional mixin interface for adapters that can provide direct local filesyste
 - `start_environment()` - UP operation with smart container detection (new vs existing); calls `ensure_template_image()` before compose regeneration
 - `stop_environment(update_status=True)` - STOP operation, keep container. Persists `status="stopped"` by default; callers that own their own in-progress status (the rebuild path) pass `update_status=False` so the stop does not clobber it. The error path still stamps `status="error"` regardless of the flag
 - `suspend_environment()` - STOP operation with `suspended` status
-- `_container_replaced(environment, id_before, id_after)` - True unless both ids are known and equal; `start_environment` and `activate_suspended_environment` read `adapter.get_container_id()` around `adapter.start()` and call `_ensure_workspace_setup(force=replaced, reason=new_container if replaced else files_changed)`. `DockerEnvironmentAdapter.get_container_id()` returns the container id or None (missing / Docker unreachable). Compose env carries a fresh auth token each start, so `up` normally replaces the container; plugin and prompt reconcile are not run for a replaced container
+- `_container_replaced(environment, id_before, id_after)` - True unless both ids are known and equal; `start_environment` and `activate_suspended_environment` read `adapter.get_container_id()` around `adapter.start()` and call `_ensure_workspace_setup(force=replaced, reason=new_container if replaced else files_changed)`. `DockerEnvironmentAdapter.get_container_id()` returns the container id or None (missing / Docker unreachable). The token is delivered as a mounted file, so `up` keeps the container on a plain start/resume and replaces it only on image or env-config changes (image 2.1.0 delivered the new template + core on the next start); plugin and prompt reconcile are not run for a replaced container
 - `activate_suspended_environment()` - UP operation optimized for existing containers; calls `ensure_template_image()` before compose regeneration
+- Start and activate overwrite infra files and call `_replace_core` (then set the container up as new) when the image tag changed or the instance core lacks `app/core/agent_token.py` (`_core_outdated`), so a core replacement that failed after the tag was stamped is retried on the next start
 - `rebuild_environment()` - DOWN → UP with full setup; calls `ensure_template_image()` before compose regeneration; core replaced from shared `app_core_base` plus the platform protocol files (and `task_protocol_version` raised to 1 when the schema landed); no `docker-compose build` step. Holds `status="rebuilding"` for the whole operation: emits `ENVIRONMENT_STATUS_CHANGED{rebuilding}` up front, stops the old container via `stop_environment(update_status=False)` then re-asserts `rebuilding`, and only writes the terminal status (`running` + `ENVIRONMENT_ACTIVATED`, or `stopped`) at the end — preventing a mid-rebuild status poll from surfacing a transient `stopped`
 - `delete_environment_instance()` - DOWN operation with volume cleanup
 - `_container_exists()` - Check if Docker container exists (stopped or running)
 - `_sync_dynamic_data()` - Sync prompts and credentials to running environment
 - `_setup_new_container()` - New containers only: forced `_ensure_workspace_setup(force=True, reason="new_container")`, then plugins and prompt-sync baseline
 - `_ensure_workspace_setup(force, reason)` - Apply the workspace setup inputs. `force=False` (existing container that survived `up`; called by `start_environment` and `activate_suspended_environment`): compute the fingerprint (`workspace_setup.compute_setup_fingerprint`, off-loop), `adapter.read_setup_marker()`, return when equal, otherwise `adapter.clear_setup_marker()` and install. Steps apt → pip (each via `_run_setup_install_step`, cause `system_package_install_failed` / `package_install_failed`) → `_run_setup_script_step` (cause `setup_script_failed`; skipped, with a `skipped` action-log row, when apt or pip failed). `adapter.write_setup_marker(fingerprint)` only when all steps succeeded, then a `workspace_setup` success row
-- `_update_environment_config(image_tag)` - Regenerate auth token, docker-compose.yml (with `${TEMPLATE_IMAGE_TAG}` substituted), .env
+- `_update_environment_config(image_tag)` - Regenerate auth token (rotates `auth_token_hash`), write it atomically (tmp + `os.replace`) to `<instance_dir>/runtime_secrets/agent_auth_token` (dir 0700, file 0600), regenerate docker-compose.yml (with `${TEMPLATE_IMAGE_TAG}` substituted) and .env. The compose file mounts `runtime_secrets/` read-only at `/run/cinna-secrets` and sets `AGENT_AUTH_TOKEN_FILE`; the token is in neither compose env nor `.env`. Rootless Docker or userns-remap needs the agent container's user to be able to read the 0700 runtime_secrets directory.
 - `_generate_compose_file(image_tag)` - Produce docker-compose.yml; substitutes `${TEMPLATE_IMAGE_TAG}` with the tag from `TemplateImageService`
 - `_generate_auth_token(user_id, env_id, agent_id)` - Mint the scoped env JWT (`aud`/`token_type == "agent_env"`, `env_id`/`agent_id` claims, `sub` = owner id, TTL `AGENT_ENV_TOKEN_EXPIRE_DAYS`); caller stores `sha256(token)` on `auth_token_hash`
 - Build vs delete: the build tail re-reads the environment row; if it was deleted mid-build, it runs compose down and removes the instance folder. An aborted build releases its port. Known limit: a delete during a *rebuild* is not covered.
@@ -281,7 +282,7 @@ Manages one shared Docker image per template, tagged by a content hash of the bu
 - `ENV_ID` - Environment UUID
 - `AGENT_ID` - Agent UUID
 - `CLAUDE_CODE_WORKSPACE` - Path to workspace (`/app/workspace`)
-- `AGENT_AUTH_TOKEN` - JWT bearer token for backend API authentication
+- `AGENT_AUTH_TOKEN_FILE` - path of the mounted token file (`/run/cinna-secrets/agent_auth_token`); the core reads the JWT from it at use time
 
 **AI Credentials** (one set, auto-detected by prefix):
 - `ANTHROPIC_API_KEY` - Set when credential prefix is `sk-ant-api*`
@@ -314,7 +315,7 @@ Each template has its own Dockerfile and docker-compose template. Both share the
 - No `build:` block — image is pre-built by `TemplateImageService` and referenced by tag
 - Volume mounts: `core:/app/core:ro` (read-only), `workspace:/app/workspace` (read-write)
 - Networks: `agent-bridge` (shared with backend), `agent-env-${ENV_ID}` (isolated)
-- Variables substituted: `${ENV_ID}`, `${AGENT_ID}`, `${AGENT_PORT}`, `${AGENT_AUTH_TOKEN}`, `${TEMPLATE_IMAGE_TAG}`
+- Variables substituted: `${ENV_ID}`, `${AGENT_ID}`, `${AGENT_PORT}`, `${TEMPLATE_IMAGE_TAG}`
 
 ### Rebuild Overwrite Files
 

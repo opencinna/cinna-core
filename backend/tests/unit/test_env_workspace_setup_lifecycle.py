@@ -36,6 +36,17 @@ RECORD = (
 )
 
 
+@pytest.fixture(autouse=True)
+def _current_core():
+    """The instance core is current here; core replacement is covered in
+    ``test_env_start_replaces_core.py``."""
+    with patch(
+        "app.services.environments.environment_lifecycle._core_outdated",
+        return_value=False,
+    ):
+        yield
+
+
 def _environment(status: str = "stopped", critical: bool = False) -> AgentEnvironment:
     env = AgentEnvironment(
         id=uuid.uuid4(), agent_id=uuid.uuid4(), env_name="general-env",

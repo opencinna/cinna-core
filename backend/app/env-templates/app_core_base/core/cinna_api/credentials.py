@@ -54,6 +54,22 @@ from urllib.parse import urlsplit
 
 logger = logging.getLogger(__name__)
 
+
+def _agent_token() -> str:
+    """The agent auth token now (file-delivered tokens rotate in a kept container).
+
+    This SDK also loads as the top-level ``cinna_api`` package in the agent_api
+    child and in workspace scripts; both get ``PYTHONPATH=/app`` from the image,
+    so ``core.agent_token`` resolves there. Without it, fall back to the env
+    var, which env-core mirrors from the file before spawning children.
+    """
+    try:
+        from core.agent_token import current_agent_token
+    except ImportError:
+        return os.getenv("AGENT_AUTH_TOKEN", "")
+    return current_agent_token()
+
+
 _CREDENTIALS_PATH = Path(
     os.getenv("CINNA_CREDENTIALS_PATH", "/app/workspace/credentials/credentials.json")
 )
@@ -540,7 +556,7 @@ class _Credentials:
     ) -> str:
         """POST to the platform's access-token endpoint (env vars read now)."""
         backend_url = os.getenv("BACKEND_URL")
-        auth_token = os.getenv("AGENT_AUTH_TOKEN")
+        auth_token = _agent_token()
         env_id = os.getenv("ENV_ID")
         if not (backend_url and auth_token and env_id):
             raise _PlatformUnavailable("platform connection settings are missing")

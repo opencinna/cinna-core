@@ -63,6 +63,32 @@ class TestKnowledgeServer:
         spec.loader.exec_module(mod)
         return mod
 
+    def test_file_mode_sends_token_read_per_call(self, tmp_path, monkeypatch):
+        """AGENT_AUTH_TOKEN_FILE is re-read on every call (rotation in a kept container)."""
+        token_path = tmp_path / "agent_token"
+        token_path.write_text("file-tok-1\n")
+        monkeypatch.setenv("AGENT_AUTH_TOKEN_FILE", str(token_path))
+        mod = self._import_tool()
+        mock_resp = _make_httpx_response(200, {"type": "article_list", "articles": []})
+        with patch("httpx.Client") as mock_client_cls:
+            mock_client = MagicMock()
+            mock_client.__enter__ = MagicMock(return_value=mock_client)
+            mock_client.__exit__ = MagicMock(return_value=False)
+            mock_client.post.return_value = mock_resp
+            mock_client_cls.return_value = mock_client
+
+            mod.query_integration_knowledge(query="odoo")
+            token_path.write_text("file-tok-2")
+            mod.query_integration_knowledge(query="odoo")
+
+            auth = [c.kwargs["headers"]["Authorization"] for c in mock_client.post.call_args_list]
+        assert auth == ["Bearer file-tok-1", "Bearer file-tok-2"]
+
+        token_path.unlink()
+        with patch("httpx.Client"):
+            result = mod.query_integration_knowledge(query="odoo")
+        assert "Authentication token not configured" in result
+
     def test_discovery_returns_article_list(self):
         """query_integration_knowledge returns formatted article list on discovery call."""
         mod = self._import_tool()

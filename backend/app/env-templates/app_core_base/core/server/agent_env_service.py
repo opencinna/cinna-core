@@ -19,6 +19,7 @@ from pathlib import Path, PurePosixPath
 from typing import NamedTuple, Optional, Tuple
 from datetime import datetime
 
+from ..agent_token import current_agent_token
 from .models import FileNode, FolderSummary, WorkspaceTreeResponse
 
 
@@ -2298,7 +2299,7 @@ class AgentEnvService:
                     return "failed", manifest_error
                 return "skipped", None
 
-        token = os.getenv("AGENT_AUTH_TOKEN")
+        token = current_agent_token()
         env_id = os.getenv("ENV_ID")
         if not token or not env_id:
             return "failed", "Environment is not configured to reach the backend"

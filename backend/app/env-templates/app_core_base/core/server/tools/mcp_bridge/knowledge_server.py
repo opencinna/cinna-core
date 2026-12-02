@@ -16,10 +16,19 @@ import json
 import logging
 import os
 import re
+import sys
+from pathlib import Path
 from typing import Any
 
-import httpx
-from mcp.server.fastmcp import FastMCP
+# Runs as a script: put the env-core root (/app) on sys.path for core.agent_token.
+_CORE_ROOT = str(Path(__file__).resolve().parents[4])
+if _CORE_ROOT not in sys.path:
+    sys.path.append(_CORE_ROOT)
+
+import httpx  # noqa: E402
+from mcp.server.fastmcp import FastMCP  # noqa: E402
+
+from core.agent_token import current_agent_token  # noqa: E402
 
 logger = logging.getLogger(__name__)
 
@@ -28,7 +37,6 @@ logger = logging.getLogger(__name__)
 # ---------------------------------------------------------------------------
 
 BACKEND_URL = os.getenv("BACKEND_URL", "http://backend:8000")
-AGENT_AUTH_TOKEN = os.getenv("AGENT_AUTH_TOKEN", "")
 ENV_ID = os.getenv("ENV_ID", "")
 
 # UUID validation pattern
@@ -142,7 +150,9 @@ def query_integration_knowledge(query: str, article_ids: str = "") -> str:
     if not BACKEND_URL:
         return "Error: Backend URL not configured. Cannot query knowledge base."
 
-    if not AGENT_AUTH_TOKEN:
+    # Read per call: the token rotates in a kept container.
+    auth_token = current_agent_token()
+    if not auth_token:
         return "Error: Authentication token not configured. Cannot query knowledge base."
 
     if not ENV_ID:
@@ -161,7 +171,7 @@ def query_integration_knowledge(query: str, article_ids: str = "") -> str:
         payload["article_ids"] = normalized_ids
 
     headers = {
-        "Authorization": f"Bearer {AGENT_AUTH_TOKEN}",
+        "Authorization": f"Bearer {auth_token}",
         "X-Agent-Env-Id": ENV_ID,
         "Content-Type": "application/json",
     }
