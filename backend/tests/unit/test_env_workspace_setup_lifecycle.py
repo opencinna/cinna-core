@@ -23,6 +23,7 @@ import pytest
 
 from app.core.config import settings
 from app.models import AgentEnvironment
+from app.services.environments import environment_lifecycle as lifecycle_module
 from app.services.environments.adapters.base import CommandResult
 from app.services.environments.environment_lifecycle import EnvironmentLifecycleManager
 from app.services.environments.template_image_service import template_image_service
@@ -557,8 +558,10 @@ class TestContainerReplacementDetection:
 
     @pytest.mark.parametrize("runner", ["start", "activate"])
     def test_changed_id_forces_full_setup_without_new_container_steps(
-        self, tmp_path, runner, caplog
+        self, tmp_path, runner, caplog, monkeypatch
     ):
+        # Alembic's fileConfig (session setup_db) can leave this logger disabled.
+        monkeypatch.setattr(lifecycle_module.logger, "disabled", False)
         mgr, adapter = _manager(tmp_path)
         self._spy(mgr)
         self._ids(adapter, "c-1", "c-2")

@@ -70,6 +70,8 @@ def test_empty_file_returns_empty_and_token_required(tmp_path, monkeypatch):
 
 
 def test_failure_logged_once_per_distinct_failure(tmp_path, monkeypatch, caplog):
+    # Alembic's fileConfig (session setup_db) can leave this logger disabled.
+    monkeypatch.setattr(at.logger, "disabled", False)
     path = _file(tmp_path, monkeypatch, None)
     with caplog.at_level(logging.ERROR, logger=at.logger.name):
         at.current_agent_token()
