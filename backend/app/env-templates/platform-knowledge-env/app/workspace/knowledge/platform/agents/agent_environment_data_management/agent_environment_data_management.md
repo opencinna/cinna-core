@@ -22,7 +22,7 @@ Define how data flows between agents, environments, and installs, ensuring consi
 
 | Ownership Level | Description | Examples |
 |-----------------|-------------|----------|
-| **Bundle-owned** | Snapshotted into the bundle revision at publish time; replaced on apply-update | Workflow prompt, scripts, docs, knowledge, files, workspace_requirements.txt |
+| **Bundle-owned** | Snapshotted into the bundle revision at publish time; replaced on apply-update | Workflow prompt, scripts, docs, knowledge, files, workspace_requirements.txt, workspace_system_packages.txt, agent_env_setup.sh |
 | **App Data (persistent)** | Per-user, per-bundle persistent volume; survives uninstall/reinstall; never overwritten by updates | `/app/workspace/app-data/storage/`, `uploads/`, `cache/` |
 | **Credentials (synced)** | Linked to the install via `AgentCredentialLink`; synced into `workspace/credentials/` on every start | Integration credentials, service API keys, secret files under `credentials/files/` (reconciled on every sync, never bundle content) |
 | **User** | Data owned by user, shared across their agents | AI credentials |
@@ -55,6 +55,7 @@ Bundle-owned data is everything under `app/workspace/` **except** the per-user/r
 | Any custom top-level dir/file | environment | On-Demand (install/update) | Any path the agent creates at `app/workspace/<name>` that is not in the denylist is bundle-owned and snapshotted |
 | `workspace_requirements.txt` | environment | On-Demand (install/update) | Replaced from bundle snapshot |
 | `workspace_system_packages.txt` | environment | On-Demand (install/update) | Replaced from bundle snapshot |
+| `agent_env_setup.sh` | environment | On-Demand (install/update) | Replaced from bundle snapshot |
 | Plugins (LLM tools) | agent_config | Dynamic | Synced via plugin sync operation; `plugins/` is merged on install/update (consumer marketplace plugins survive) |
 
 ### App Data (Persistent per user × bundle)

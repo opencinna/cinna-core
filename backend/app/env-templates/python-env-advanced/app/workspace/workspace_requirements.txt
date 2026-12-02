@@ -1,8 +1,11 @@
 # Workspace Python Packages
 #
 # This file contains Python packages installed by the agent for specific integrations
-# or workflows. These packages are automatically installed on container startup and
-# persist across environment rebuilds.
+# or workflows. They are installed on every new container (create, rebuild, bundle
+# install) and re-applied on the next start after this file changes.
+#
+# OS packages go in workspace_system_packages.txt; other install steps (e.g. playwright
+# browsers) in agent_env_setup.sh.
 #
 # Base template dependencies (fastapi, httpx, requests, etc.) are managed in the
 # template's pyproject.toml and are baked into the Docker image.
@@ -25,7 +28,8 @@
 #   with open("/app/workspace/workspace_requirements.txt", "a") as f:
 #       f.write("package-name\n")
 #
-# Or manually edit this file and restart the environment.
+# After editing by hand, run `uv pip install -r /app/workspace/workspace_requirements.txt`
+# to use it now; the platform re-applies it on the next start.
 #
 # -------------------------------------------------------------------------------
 # Add your workspace packages below this line:

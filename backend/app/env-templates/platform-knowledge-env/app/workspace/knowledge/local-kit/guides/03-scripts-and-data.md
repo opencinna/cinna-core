@@ -124,6 +124,16 @@ Prefer the standard library. Every dependency you add must also appear in
 `workspace_requirements.txt`, which is the list the cloud installs —
 `kit.py validate --fix` regenerates it from `pyproject.toml`.
 
+**Cloud-only setup.** `workspace_system_packages.txt` (apt packages, one per line)
+and `agent_env_setup.sh` (post-install steps pip and apt cannot express, e.g.
+`python -m playwright install --with-deps chromium`) are read only by the cloud
+container (Debian, root); the kit never runs them on your machine. The cloud
+installs apt, then pip, then runs the script (as root, `bash` in `/app/workspace`,
+output to `logs/agent_env_setup.log`) on every new container and on the next start
+after any of the three files changes. The script must be idempotent, start with
+`set -euo pipefail`, must not edit the three files or need credentials or plugins; a failure
+shows the environment as "Action required". Each step is stopped after 8 minutes (480 s).
+
 ## Caching large data sets
 
 Add `app-data/cache/` usage only when fetching is slow or expensive, the same data
@@ -180,6 +190,8 @@ that do not exist.
 - Nothing the agent produces at runtime is written to `files/` or `docs/`.
 - Tunable values live in `config/` and are read at startup.
 - Every new dependency is in both `pyproject.toml` and `workspace_requirements.txt`.
+- Anything a dependency needs beyond pip (a browser, OS libraries) is in
+  `workspace_system_packages.txt` or `agent_env_setup.sh`.
 - Every paginated fetch specifies an explicit sort order.
 - If a cache exists: it is fully rebuildable, has a `.last_updated` file, and
   `docs/WORKFLOW_PROMPT.md` states the freshness rule.

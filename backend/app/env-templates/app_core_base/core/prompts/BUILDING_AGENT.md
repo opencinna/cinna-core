@@ -275,11 +275,20 @@ You MUST use the `uv` utility for all Python package management:
 - These are baked into the Docker image and available immediately
 - Updated when the environment is rebuilt by administrators
 
-**Workspace Dependencies** (integration-specific, persists across rebuilds):
-- Integration packages like `odoo-rpc-client`, `salesforce-api`, `stripe`, etc.
-- Stored in `/app/workspace/workspace_requirements.txt`
-- Automatically installed when container starts
-- **CRITICAL**: Add packages here to make them persist across environment rebuilds
+**Workspace Dependencies** (integration-specific, persists across rebuilds), three optional files at the top of `/app/workspace/`:
+- **System packages**: `workspace_system_packages.txt`, one apt package per line (several per line allowed; `#` comments allowed, also inline after a space); each package is a plain name, optionally with `=version`, `:arch` or `/release`
+- **Python packages**: `workspace_requirements.txt`, integration packages like `odoo-rpc-client`, `salesforce-api`, `stripe`, etc.
+- **Setup script**: `agent_env_setup.sh`, post-install steps pip and apt cannot express
+- The platform installs `workspace_system_packages.txt` (apt), then `workspace_requirements.txt` (pip), then runs `agent_env_setup.sh`, on every new container (create, rebuild, bundle install) and on the next start or resume after any of the three files changes. When you edit one during a session, also run the step by hand so it works now.
+- **CRITICAL**: Add dependencies here to make them persist across environment rebuilds
+
+`agent_env_setup.sh` holds post-install steps pip and apt cannot express, e.g. `python -m playwright install --with-deps chromium`. It runs as root in `/app/workspace` with bash after apt and pip, must be idempotent (it re-runs often), must not edit the three files or need credentials or plugins, and writes its output to `logs/agent_env_setup.log`. A failure shows the environment as "Action required". The script is skipped when the apt or pip step failed. Each step is stopped after 8 minutes (480 s).
+
+```bash
+#!/usr/bin/env bash
+set -euo pipefail
+python -m playwright install --with-deps chromium
+```
 
 #### Installing Packages
 
@@ -306,9 +315,10 @@ uv pip install odoo-rpc-client
 echo "odoo-rpc-client>=0.8.0" >> /app/workspace/workspace_requirements.txt
 ```
 
-**Installing from workspace_requirements.txt:**
+**Installing from workspace_requirements.txt and running the setup script by hand:**
 ```bash
 uv pip install -r /app/workspace/workspace_requirements.txt
+bash /app/workspace/agent_env_setup.sh
 ```
 
 **Running scripts with uv:**
@@ -319,8 +329,8 @@ uv run python /app/workspace/scripts/your_script.py
 **IMPORTANT**:
 - Always use `workspace_requirements.txt` for integration-specific dependencies
 - Template dependencies (fastapi, httpx, requests, etc.) are already installed
-- Workspace dependencies will be reinstalled automatically when environment restarts
-- This ensures your custom packages survive environment rebuilds
+- The platform re-applies the three files on every new container and on the next start or resume after one of them changes, and it may re-run them on any start or resume; keep `agent_env_setup.sh` idempotent and never rely on a step being skipped
+- Browser and media stacks (playwright, selenium, opencv) need OS libraries or downloads outside the venv; put them in `agent_env_setup.sh`, never rely on a one-off manual install.
 
 ### Script Development Best Practices
 

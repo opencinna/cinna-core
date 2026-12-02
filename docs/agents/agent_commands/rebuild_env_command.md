@@ -29,7 +29,7 @@ The actual rebuild (stop → update core → rebuild image → start) runs async
 - The rebuild performs: stop container → remove container → update core files → rebuild Docker image → start new container
 - Workspace data is always preserved (scripts, files, docs, credentials, databases)
 - If the environment was running before rebuild, it will be started again automatically
-- After rebuild, workspace dependencies (`workspace_requirements.txt`, `workspace_system_packages.txt`) are reinstalled in the new container
+- After rebuild, workspace dependencies (`workspace_system_packages.txt`, `workspace_requirements.txt`) are reinstalled and `agent_env_setup.sh` is re-run in the new container (apt → pip → script)
 
 ## Realtime Events During Rebuild
 

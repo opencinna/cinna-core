@@ -43,7 +43,7 @@ Both templates support `workspace_system_packages.txt` — a file in the workspa
 - Lives at `workspace/workspace_system_packages.txt`
 - Contains one package name per line (lines starting with `#` are comments)
 - Is read and installed via `apt-get install -y` on every new container startup (after rebuild or first creation)
-- Is **not** re-installed when restarting/activating an existing container (packages already present)
+- Is not re-installed when `up` keeps the container; a replaced container is set up again (see [Workspace setup](./agent_environments.md#workspace-setup-on-start-and-resume))
 - Is preserved across rebuilds (lives in workspace volume)
 - Is included in environment cloning and workspace sync operations
 

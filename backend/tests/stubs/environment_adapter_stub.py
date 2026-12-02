@@ -51,6 +51,26 @@ class EnvironmentTestAdapter(EnvironmentAdapter):
         # with a different remedy — see tests/unit/
         # test_adapter_endpoint_unsupported.py).
         self.unsupported_endpoints: set[str] = set()
+        # Opt-in: when True, get_container() reports a container after the
+        # first start() until delete()/rebuild(), so a second start takes the
+        # existing-container path (fingerprint check instead of forced setup).
+        self.persistent_container = False
+        self._container_created = False
+        # Container id reported by get_container_id(). Stable by default, so
+        # start/activate see the same container before and after start();
+        # None after delete()/rebuild() until the next start() creates one.
+        self._container_seq = 1
+        self._container_id: str | None = "stub-container-1"
+        # Opt-in: when True, every start() replaces the container (new id,
+        # in-container setup marker lost), like ``docker compose up``
+        # recreating a container whose config changed.
+        self.replace_container_on_start = False
+        # In-container workspace setup marker; cleared with the container.
+        self.setup_marker: str | None = None
+        # Order of setup steps run: "apt", "pip", "script".
+        self.install_calls: list[str] = []
+        # Returned by run_workspace_setup_script; None = no script present.
+        self.setup_script_result: CommandResult | None = None
 
     def _require_endpoint(self, endpoint: str) -> None:
         if endpoint in getattr(self, "unsupported_endpoints", ()):
@@ -65,6 +85,12 @@ class EnvironmentTestAdapter(EnvironmentAdapter):
     async def start(self) -> bool:
         self._status = "running"
         self.start_calls += 1
+        if self.replace_container_on_start:
+            self._remove_container()
+        if self._container_id is None:
+            self._container_seq += 1
+            self._container_id = f"stub-container-{self._container_seq}"
+        self._container_created = True
         return True
 
     async def stop(self) -> bool:
@@ -80,7 +106,14 @@ class EnvironmentTestAdapter(EnvironmentAdapter):
     async def delete(self) -> bool:
         self._status = "stopped"
         self.delete_calls += 1
+        self._remove_container()
         return True
+
+    def _remove_container(self) -> None:
+        """Mirror container removal: the in-container marker goes with it."""
+        self._container_created = False
+        self._container_id = None
+        self.setup_marker = None
 
     async def health_check(self) -> HealthResponse:
         return HealthResponse(
@@ -103,6 +136,7 @@ class EnvironmentTestAdapter(EnvironmentAdapter):
             "rebuild_overwrite_files": rebuild_overwrite_files,
             "was_running": was_running,
         })
+        self._remove_container()
         # Mirror the real DockerEnvironmentAdapter: when the container was
         # running before the rebuild, it is started again afterwards. Without
         # this, get_status() stays "stopped" through the post-rebuild
@@ -305,14 +339,38 @@ class EnvironmentTestAdapter(EnvironmentAdapter):
     # --- Docker-specific (used by lifecycle manager) ---
 
     def get_container(self):
-        """Used by _container_exists. Returns None = no container."""
+        """Used by _container_exists. Returns None = no container, unless
+        ``persistent_container`` is set and start() has run since the last
+        delete()/rebuild()."""
+        if self.persistent_container and self._container_created:
+            return object()
         return None
 
-    async def install_custom_packages(self) -> bool:
+    async def get_container_id(self) -> str | None:
+        return self._container_id
+
+    async def install_custom_packages(self, timeout: int | None = None) -> bool:
+        self.install_calls.append("pip")
         return True
 
-    async def install_system_packages(self) -> bool:
+    async def install_system_packages(self, timeout: int | None = None) -> bool:
+        self.install_calls.append("apt")
         return True
+
+    async def read_setup_marker(self) -> str | None:
+        return self.setup_marker
+
+    async def clear_setup_marker(self) -> None:
+        self.setup_marker = None
+
+    async def write_setup_marker(self, fingerprint: str) -> None:
+        self.setup_marker = fingerprint
+
+    async def run_workspace_setup_script(
+        self, *, reason: str, timeout: int
+    ) -> CommandResult | None:
+        self.install_calls.append("script")
+        return self.setup_script_result
 
     # --- Webapp ---
 

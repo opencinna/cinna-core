@@ -88,6 +88,12 @@ def test_custom_agent_dir_is_bundle_owned() -> None:
         assert is_bundle_owned_toplevel(name) is True, name
 
 
+def test_agent_env_setup_script_is_bundle_owned_and_env_migrated() -> None:
+    assert is_bundle_owned_toplevel("agent_env_setup.sh") is True
+    assert is_env_migration_toplevel("agent_env_setup.sh") is True
+    assert is_runtime_denylisted("agent_env_setup.sh") is False
+
+
 def test_plugins_is_bundle_owned() -> None:
     assert is_bundle_owned_toplevel(PLUGINS_DIRNAME) is True
 

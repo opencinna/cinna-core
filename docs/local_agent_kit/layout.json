@@ -1,5 +1,5 @@
 {
-  "contract_version": "1.31.0",
+  "contract_version": "1.32.0",
   "description": "The folder model as data. Every host that creates, refreshes, exports or validates an agent folder reads its rules from here instead of hard-coding them.",
   "workshop": {
     "kit_dir": ".cinna-kit",
@@ -212,6 +212,27 @@
         "kind": "directory",
         "role": "skills",
         "description": "One folder per skill, `skills/<name>/SKILL.md`, shaped like the open Agent Skills standard, with optional `scripts/`, `references/` and `assets/` beside it. A skill is one standalone capability the engine loads only when it is invoked, which is why it is a folder here and not a doc under docs/. Travels to the cloud with the agent; the frontmatter contract is in guides/08 and the CHANGELOG entry for 1.1.0.",
+        "survives_update": true
+      },
+      {
+        "path": "workspace_requirements.txt",
+        "kind": "file",
+        "role": "python_dependencies",
+        "description": "Optional (contract 1.32.0). The Python packages the cloud container installs with pip, one requirement per line; `kit.py validate --fix` regenerates it from pyproject.toml. The cloud installs it on every new container (create, rebuild, bundle install) and on the next start or resume after it, workspace_system_packages.txt or agent_env_setup.sh changes. Travels to the cloud with the agent.",
+        "survives_update": true
+      },
+      {
+        "path": "workspace_system_packages.txt",
+        "kind": "file",
+        "role": "system_packages",
+        "description": "Optional (contract 1.32.0). Debian apt packages for the cloud container, one per line; `#` comments allowed, also inline; each package a plain name, optionally with `=version`, `:arch` or `/release`. Installed before workspace_requirements.txt, at the same moments. Cloud-only: the kit never installs it on the author's machine. Travels to the cloud with the agent.",
+        "survives_update": true
+      },
+      {
+        "path": "agent_env_setup.sh",
+        "kind": "file",
+        "role": "environment_setup",
+        "description": "Optional (contract 1.32.0). Post-install steps pip and apt cannot express, e.g. `python -m playwright install --with-deps chromium`. The cloud runs it as root with `bash agent_env_setup.sh` in /app/workspace after apt and pip (skipped when either failed), at the same moments, with output in logs/agent_env_setup.log; a failure shows the environment as 'Action required'. Must be idempotent, start with `set -euo pipefail`, never edit the three dependency files and need no credentials. Cloud-only: the kit never runs it; `kit.py validate` warns about CRLF endings and a missing `set -e`. Travels to the cloud with the agent.",
         "survives_update": true
       }
     ],

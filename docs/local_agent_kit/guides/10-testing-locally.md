@@ -87,6 +87,9 @@ silently ignore them.
 
 `--json` gives you a machine-readable report; `--fix` regenerates
 `workspace_requirements.txt` from `pyproject.toml`.
+`agent_env_setup.sh` and `workspace_system_packages.txt` are not tested locally;
+validate only warns about CRLF endings and a missing `set -e`. Test them in the
+cloud environment (see guide 03).
 
 ## 5. Conversation test (optional)
 

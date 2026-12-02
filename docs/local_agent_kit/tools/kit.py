@@ -2567,6 +2567,40 @@ def _validate_requirements(agent_dir: Path, report: Report, fix: bool) -> None:
     )
 
 
+SETUP_SCRIPT_NAME = "agent_env_setup.sh"
+# `set -e`, `set -euo pipefail`, `set -o errexit` — any form that turns errexit on.
+_ERREXIT_LINE = re.compile(r"^\s*set\s+(?:-[A-Za-z]*e[A-Za-z]*|-o\s+errexit)\b", re.MULTILINE)
+
+
+def _validate_setup_script(agent_dir: Path, report: Report) -> None:
+    """Advisory checks on the optional cloud setup script. Warnings only.
+
+    The kit never runs `agent_env_setup.sh`: the cloud container runs it with
+    bash as root after apt and pip. Only the two faults that are invisible on
+    the author's machine and fatal in the container are reported.
+    """
+    script = agent_dir / SETUP_SCRIPT_NAME
+    if script.is_symlink():
+        report.warn(
+            f"{SETUP_SCRIPT_NAME} is a symlink; the cloud ignores it; "
+            "replace it with a regular file."
+        )
+        return
+    if not script.is_file():
+        return
+    content = script.read_bytes()
+    if b"\r\n" in content:
+        report.warn(
+            f"{SETUP_SCRIPT_NAME} has Windows (CRLF) line endings — bash in the cloud "
+            "container will fail on them. Save it with LF endings."
+        )
+    if not _ERREXIT_LINE.search(content.decode("utf-8", errors="replace")):
+        report.warn(
+            f"{SETUP_SCRIPT_NAME} has no `set -e` line — a failing step would go "
+            "unnoticed. Start it with `set -euo pipefail`."
+        )
+
+
 def _validate_commands(agent_dir: Path, manifest: dict, report: Report) -> None:
     catalog_relative = agent_command_catalog()
     cli_commands = agent_dir / catalog_relative
@@ -3802,6 +3836,7 @@ def validate_agent(agent_dir: Path, fix: bool, cloud_ready: bool = False) -> Rep
         lambda: _validate_files(agent_dir, manifest, report),
         lambda: _validate_secrets(agent_dir, report),
         lambda: _validate_requirements(agent_dir, report, fix),
+        lambda: _validate_setup_script(agent_dir, report),
         lambda: _validate_commands(agent_dir, manifest, report),
         lambda: _validate_scripts_catalog(agent_dir, report),
         lambda: _validate_status_file(agent_dir, report),

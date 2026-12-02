@@ -16,6 +16,34 @@ folder role moved, or a manifest field changed meaning; a tool whose major is
 older than the folder's must refuse to operate it and ask to be updated.
 **Minor** bumps are additive and safe to ignore. See "Compatibility" below.
 
+## 1.32.0 — cloud dependency files: system packages and a setup script
+
+Additive. Every 1.x folder stays valid; no manifest key, schema rule, agent template
+or helper changes. Existing agents need no action.
+
+The cloud container now reads two more optional files at the agent root, beside
+`workspace_requirements.txt`: `workspace_system_packages.txt` (apt packages, one per
+line) and `agent_env_setup.sh` (post-install steps pip and apt cannot express, e.g.
+`python -m playwright install --with-deps chromium`). The cloud installs apt, then
+pip, then runs the script as root with `bash` in `/app/workspace` (output in
+`logs/agent_env_setup.log`), on every new container and on the next start after any
+of the three files changes; a failure shows the environment as "Action required".
+The kit never runs either file on your machine.
+
+### Added
+
+- **`layout.json`** `agent.roles` — `workspace_requirements.txt`
+  (`python_dependencies`), `workspace_system_packages.txt` (`system_packages`) and
+  `agent_env_setup.sh` (`environment_setup`): optional files that survive an update.
+- **`tools/kit.py validate`** — two advisory warnings when `agent_env_setup.sh`
+  exists: CRLF line endings, and no `set -e` line.
+
+### Changed
+
+- **`guides/03-scripts-and-data.md`** "Dependencies" — a "Cloud-only setup"
+  paragraph, and a "Done when" bullet for dependencies that need more than pip.
+- **`guides/10-testing-locally.md`** — states that neither file is tested locally.
+
 ## 1.31.0 — one cloud workspace per account
 
 Additive. Every 1.x folder stays valid; no manifest key, schema rule, agent template

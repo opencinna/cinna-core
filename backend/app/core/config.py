@@ -1365,6 +1365,13 @@ class Settings(BaseSettings):
     # Pass D — channel turn deliveries left as unsealed drafts by a dead stream.
     STATUS_REPAIR_CHANNEL_DRAFT_MAX_AGE_MINUTES: int = Field(default=60, ge=1)
 
+    # Per-step timeout for workspace setup on a container (apt packages, pip
+    # packages, agent_env_setup.sh). Must stay under
+    # STATUS_REPAIR_ENV_ACTIVATING_MAX_AGE_MINUTES * 60: progress is touched
+    # between steps, so a single step longer than that window would be reaped
+    # back to "running" by the status repair pass mid-setup.
+    WORKSPACE_SETUP_STEP_TIMEOUT_SECONDS: int = Field(default=480, ge=30)
+
     # Notification digest (services/notifications/notification_digest_*).
     # Digest-mode notification types are written to the ``pending_notification``
     # outbox and a leader-locked sweep sends one combined email per user. A user

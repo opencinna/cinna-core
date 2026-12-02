@@ -43,7 +43,8 @@ class AgentEnvActionLog(SQLModel, table=True):
     agent_id: uuid.UUID = Field(foreign_key="agent.id", ondelete="CASCADE")
 
     # "rebuild" | "setup_after_rebuild" | "package_install" |
-    # "system_package_install" | "credential_sync" | "file_sync" | "cron_skipped"
+    # "system_package_install" | "workspace_setup_script" | "workspace_setup" |
+    # "credential_sync" | "file_sync" | "cron_skipped"
     action: str = Field(sa_column=Column(String(48), nullable=False))
     # "success" | "error" | "skipped"
     status: str = Field(sa_column=Column(String(24), nullable=False))

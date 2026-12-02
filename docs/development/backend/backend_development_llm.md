@@ -197,6 +197,8 @@ bash scripts/generate-client.sh
 
 Always get it from `EnvironmentService.get_lifecycle_manager()` (a process-wide singleton); never construct `EnvironmentLifecycleManager()` in app code. The singleton is the one place the configured adapter and its per-environment instances live, so a second instance silently runs with a different adapter and loses instance state. Tests must patch `EnvironmentService.get_lifecycle_manager` (target `app.services.environments.environment_service.EnvironmentService.get_lifecycle_manager`) or use the `patch_environment_adapter` fixture, not a module-level `EnvironmentLifecycleManager` name. Test side: `backend/tests/README.md`.
 
+- `DockerEnvironmentAdapter.execute_command` runs off the event loop and enforces `timeout` inside the container; never call `container.exec_run` directly from async code.
+
 ### Environment template changes
 
 Any change to a template's hashed files (`Dockerfile`, `pyproject.toml`, `uv.lock` under `backend/app/env-templates/<template>/`) needs a bump of `LABEL env.version` in that Dockerfile and a new `{version, hash}` entry in `backend/app/env-templates/image_versions.lock.json`. `backend/tests/unit/test_template_image_versions.py` fails otherwise. Engine pins and the manifest block are identical in all three templates; see [Admin Agent Environments](../../application/admin_agent_environments/admin_agent_environments_tech.md).

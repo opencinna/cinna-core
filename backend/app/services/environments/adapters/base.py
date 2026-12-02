@@ -157,6 +157,11 @@ class CommandResult(BaseModel):
     exit_code: int
     stdout: str
     stderr: str
+    # True when the exec itself could not run (container missing, Docker API
+    # error, exec did not return in time), as opposed to the command running
+    # and exiting non-zero. Exit code 124 with ``exec_failed=False`` means the
+    # in-container ``timeout`` killed the command.
+    exec_failed: bool = False
 
 
 class EnvironmentAdapter(ABC):
@@ -282,6 +287,34 @@ class EnvironmentAdapter(ABC):
         container is gone". Adapters may override for a cheaper probe.
         """
         return await self.get_status() in {"running", "starting"}
+
+    # --- Workspace setup (see services/environments/workspace_setup.py) ---
+    # Not abstract so adapters without a container keep loading; the lifecycle
+    # calls these on every start, so a container adapter must implement them.
+
+    async def get_container_id(self) -> str | None:
+        """Id of the environment's container, or None when there is none.
+
+        The lifecycle compares it before and after ``start()`` to detect a
+        container that ``start()`` replaced (its in-container state is gone).
+        """
+        raise NotImplementedError
+
+    async def read_setup_marker(self) -> str | None:
+        """Fingerprint stored in the container by the last fully successful setup, or None."""
+        raise NotImplementedError
+
+    async def clear_setup_marker(self) -> None:
+        """Remove the setup marker from the container; best-effort, log and don't raise."""
+        raise NotImplementedError
+
+    async def write_setup_marker(self, fingerprint: str) -> None:
+        """Store the setup fingerprint inside the container; raise on failure."""
+        raise NotImplementedError
+
+    async def run_workspace_setup_script(self, *, reason: str, timeout: int) -> CommandResult | None:
+        """Run ``agent_env_setup.sh`` in the container; None when the script is absent."""
+        raise NotImplementedError
 
     @abstractmethod
     async def rebuild(

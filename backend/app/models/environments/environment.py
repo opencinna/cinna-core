@@ -66,7 +66,8 @@ class AgentEnvironment(SQLModel, table=True):
     )
     critical_cause: str | None = Field(
         default=None, sa_column=Column(sa.String(64), nullable=True)
-    )  # "package_install_failed" | "credential_sync_failed" | "file_sync_failed" | "provisioning_failed"
+    )  # "package_install_failed" | "system_package_install_failed" | "setup_script_failed"
+    # | "credential_sync_failed" | "file_sync_failed" | "provisioning_failed"
     critical_since: datetime | None = Field(
         default=None, sa_column=Column(DateTime(timezone=True), nullable=True)
     )  # When critical state was entered (onset; stamped only on the False→True transition)

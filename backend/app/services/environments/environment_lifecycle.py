@@ -2,11 +2,13 @@ import os
 import shutil
 import hashlib
 import logging
+import time
 import asyncio
 from pathlib import Path
 from uuid import UUID
 from sqlmodel import Session, select
 from sqlalchemy.orm.attributes import flag_modified
+from collections.abc import Awaitable, Callable
 from typing import NamedTuple, Optional
 from datetime import UTC, datetime, timedelta
 
@@ -33,6 +35,14 @@ from .sdk_constants import (
 )
 from .model_catalog import resolve_model
 from .platform_protocol_files import install_platform_protocol, protocol_installed
+from .workspace_setup import (
+    AGENT_ENV_SETUP_SCRIPT,
+    SETUP_REASON_FILES_CHANGED,
+    SETUP_REASON_NEW_CONTAINER,
+    compute_setup_fingerprint,
+    setup_input_present,
+    tail_output,
+)
 from app.models.tasks.task_protocol import PROTOCOL_VERSION as TASK_PROTOCOL_VERSION
 
 logger = logging.getLogger(__name__)
@@ -928,6 +938,291 @@ class EnvironmentLifecycleManager:
             summary=summary,
         )
 
+    async def _record_setup_action_log(
+        self,
+        db_session: Session,
+        environment: AgentEnvironment,
+        agent: Agent,
+        *,
+        action: str,
+        status: str,
+        summary: str,
+        detail: str | None = None,
+    ) -> None:
+        """Record a non-error workspace-setup action-log row (best-effort)."""
+        try:
+            from app.services.environments.agent_env_action_log_service import (
+                AgentEnvActionLogService,
+            )
+
+            AgentEnvActionLogService.record(
+                db_session,
+                environment_id=environment.id,
+                agent_id=agent.id,
+                action=action,
+                status=status,
+                summary=summary,
+                detail=detail,
+            )
+        except Exception as e:
+            logger.warning(
+                f"Failed to record {action} action-log for env {environment.id}: {e}"
+            )
+            db_session.rollback()
+
+    async def _run_setup_install_step(
+        self,
+        db_session: Session,
+        environment: AgentEnvironment,
+        agent: Agent,
+        adapter: EnvironmentAdapter,
+        *,
+        progress: str,
+        install: Callable[..., Awaitable[bool]],
+        cause: str,
+        summary: str,
+        action: str,
+    ) -> bool:
+        """Run one package install step; return whether it succeeded.
+
+        A failure while the container is alive enters critical state (the env
+        stays usable); a failure with the container gone re-raises to the
+        offline ``status="error"`` path.
+        """
+        _touch_progress(environment, progress)
+        db_session.add(environment)
+        db_session.commit()
+
+        try:
+            await install(timeout=settings.WORKSPACE_SETUP_STEP_TIMEOUT_SECONDS)
+            return True
+        except Exception as e:
+            if await self._container_alive_else_raise(adapter, e):
+                await self._enter_critical_state(
+                    db_session,
+                    environment,
+                    agent,
+                    cause=cause,
+                    summary=summary,
+                    detail=str(e),
+                    action=action,
+                )
+            return False
+
+    async def _run_setup_script_step(
+        self,
+        db_session: Session,
+        environment: AgentEnvironment,
+        agent: Agent,
+        adapter: EnvironmentAdapter,
+        *,
+        reason: str,
+    ) -> bool | None:
+        """Run ``agent_env_setup.sh``; True/False for success/failure, None if absent."""
+        step_timeout = settings.WORKSPACE_SETUP_STEP_TIMEOUT_SECONDS
+        _touch_progress(environment, f"Running {AGENT_ENV_SETUP_SCRIPT}...")
+        db_session.add(environment)
+        db_session.commit()
+
+        started = time.monotonic()
+        try:
+            result = await adapter.run_workspace_setup_script(
+                reason=reason, timeout=step_timeout
+            )
+        except Exception as e:
+            exec_error: Exception | None = e
+            result = None
+        else:
+            if result is None:
+                return None
+            exec_error = (
+                Exception(f"Could not run {AGENT_ENV_SETUP_SCRIPT} in container: {result.stderr}")
+                if result.exec_failed
+                else None
+            )
+        elapsed = time.monotonic() - started
+
+        if exec_error is not None:
+            if await self._container_alive_else_raise(adapter, exec_error):
+                await self._enter_critical_state(
+                    db_session,
+                    environment,
+                    agent,
+                    cause="setup_script_failed",
+                    summary=f"Could not run {AGENT_ENV_SETUP_SCRIPT}",
+                    detail=str(exec_error),
+                    action="workspace_setup_script",
+                )
+            return False
+
+        detail = tail_output(result.stdout, script=True)
+        if result.exit_code != 0:
+            if result.exit_code == 124:
+                summary = f"{AGENT_ENV_SETUP_SCRIPT} timed out after {step_timeout} s"
+            elif result.exit_code == 137:
+                summary = (
+                    f"{AGENT_ENV_SETUP_SCRIPT} timed out or was killed (exit 137) "
+                    f"after {step_timeout} s"
+                )
+            else:
+                summary = f"{AGENT_ENV_SETUP_SCRIPT} exited with code {result.exit_code}"
+            await self._enter_critical_state(
+                db_session,
+                environment,
+                agent,
+                cause="setup_script_failed",
+                summary=summary,
+                detail=detail,
+                action="workspace_setup_script",
+            )
+            return False
+
+        await self._record_setup_action_log(
+            db_session,
+            environment,
+            agent,
+            action="workspace_setup_script",
+            status="success",
+            summary=f"{AGENT_ENV_SETUP_SCRIPT} completed in {round(elapsed)}s",
+            detail=detail,
+        )
+        return True
+
+    async def _ensure_workspace_setup(
+        self,
+        db_session: Session,
+        environment: AgentEnvironment,
+        agent: Agent,
+        *,
+        force: bool,
+        reason: str,
+    ) -> None:
+        """Apply the workspace setup inputs to the container when needed.
+
+        Steps, in order: system packages (apt), custom packages (pip), then
+        ``agent_env_setup.sh``. apt and pip each run regardless of the other;
+        the script is skipped when either failed. A step failure on a live
+        container enters critical state (through ``self._enter_critical_state``,
+        so the start/activate tracking wrappers see it); a failure with the
+        container gone re-raises.
+
+        ``force=False`` (existing container) first compares the fingerprint of
+        the three input files with the marker stored in the container and
+        returns after that single exec when they match; on a mismatch it clears
+        the marker before installing. The marker is written only when every
+        step succeeded, so a failed run retries on next start.
+
+        ``force=True`` skips the comparison: a new container (from
+        ``_setup_new_container``) or an existing one that ``adapter.start()``
+        replaced (start/activate compare the container id across ``start()``;
+        reason ``new_container``).
+        """
+        from app.services.environments.workspace_classification import WORKSPACE_ROOT_REL
+
+        adapter = self.get_adapter(environment)
+        workspace_dir = self.instances_dir / str(environment.id) / WORKSPACE_ROOT_REL
+        fingerprint = await asyncio.to_thread(compute_setup_fingerprint, workspace_dir)
+
+        if not force:
+            marker = await adapter.read_setup_marker()
+            if marker == fingerprint:
+                logger.info(f"Workspace setup up to date for environment {environment.id}")
+                return
+            logger.info(
+                f"Workspace setup inputs changed for environment {environment.id} "
+                f"(marker={marker or 'none'}); re-running installs"
+            )
+            # The marker means "the last run with these inputs fully
+            # succeeded"; a run that starts installs invalidates it first, so a
+            # failed run followed by reverting the inputs cannot match a stale
+            # marker and skip setup. Unconditional: a None read may also be a
+            # failed exec with a valid marker still in place.
+            await adapter.clear_setup_marker()
+
+        ok_apt = await self._run_setup_install_step(
+            db_session,
+            environment,
+            agent,
+            adapter,
+            progress="Installing system packages...",
+            install=adapter.install_system_packages,
+            cause="system_package_install_failed",
+            summary="Failed to install system packages",
+            action="system_package_install",
+        )
+        ok_pip = await self._run_setup_install_step(
+            db_session,
+            environment,
+            agent,
+            adapter,
+            progress="Installing custom packages...",
+            install=adapter.install_custom_packages,
+            cause="package_install_failed",
+            summary="Failed to install custom packages",
+            action="package_install",
+        )
+
+        if ok_apt and ok_pip:
+            script_outcome = await self._run_setup_script_step(
+                db_session, environment, agent, adapter, reason=reason
+            )
+        else:
+            script_outcome = False
+            script_present = await asyncio.to_thread(
+                setup_input_present, workspace_dir, AGENT_ENV_SETUP_SCRIPT
+            )
+            if script_present:
+                await self._record_setup_action_log(
+                    db_session,
+                    environment,
+                    agent,
+                    action="workspace_setup_script",
+                    status="skipped",
+                    summary="Skipped: an earlier install step failed",
+                )
+
+        if not (ok_apt and ok_pip and script_outcome is not False):
+            return
+
+        try:
+            await adapter.write_setup_marker(fingerprint)
+        except Exception as e:
+            logger.warning(
+                f"Failed to write workspace setup marker for environment "
+                f"{environment.id}; setup will re-run on next start: {e}"
+            )
+
+        script_label = "script ok" if script_outcome else "no script"
+        await self._record_setup_action_log(
+            db_session,
+            environment,
+            agent,
+            action="workspace_setup",
+            status="success",
+            summary=f"Workspace setup ran ({reason}): apt ok, pip ok, {script_label}",
+        )
+
+    @staticmethod
+    def _container_replaced(
+        environment: AgentEnvironment,
+        id_before: str | None,
+        id_after: str | None,
+    ) -> bool:
+        """True when ``adapter.start()`` did not keep the container it found.
+
+        ``docker compose up`` recreates a container whose config changed (the
+        auth token is rewritten into the compose env on every start), so an
+        "existing" container can come back as a new one without the state
+        installed in it. An unknown id on either side counts as replaced.
+        """
+        if id_before is not None and id_before == id_after:
+            return False
+        logger.info(
+            f"Container replaced on start for environment {environment.id} "
+            f"({id_before} -> {id_after}); running full workspace setup"
+        )
+        return True
+
     async def _setup_new_container(
         self,
         db_session: Session,
@@ -938,62 +1233,29 @@ class EnvironmentLifecycleManager:
         Setup operations for NEW container only.
 
         CONTAINER SETUP (only when container is newly created):
-        - Installing custom Python dependencies from workspace_requirements.txt
-        - Installing system packages from workspace_system_packages.txt
-        - Any other one-time setup for new containers
+        - Workspace setup, forced: system packages (workspace_system_packages.txt),
+          custom Python packages (workspace_requirements.txt), then
+          agent_env_setup.sh (see ``_ensure_workspace_setup``)
+        - Plugins and the prompt-sync baseline
 
-        This should NOT be called when:
-        - Restarting an existing stopped container
-        - Container already exists and is just being started
+        Existing containers do not come here; start/activate call
+        ``_ensure_workspace_setup(force=False)``, which re-runs the workspace
+        setup only when its input files changed, or ``force=True`` (reason
+        ``new_container``) when ``adapter.start()`` replaced the container.
+        Plugins and the prompt reconcile are not re-run in that case.
 
         Args:
             db_session: Database session
             environment: Environment instance
             agent: Agent instance
         """
-        adapter = self.get_adapter(environment)
-
-        # Install custom packages (only needed for new containers).
-        # If the install fails while the container is still alive, the env is
-        # running-but-degraded: enter critical state and continue (the env stays
-        # usable). Only re-raise (→ status="error" offline path) if the container
-        # is gone. Probe errors default to re-raise (fail safe toward offline).
-        _touch_progress(environment, "Installing custom packages...")
-        db_session.add(environment)
-        db_session.commit()
-
-        try:
-            await adapter.install_custom_packages()
-        except Exception as e:
-            if await self._container_alive_else_raise(adapter, e):
-                await self._enter_critical_state(
-                    db_session,
-                    environment,
-                    agent,
-                    cause="package_install_failed",
-                    summary="Failed to install custom packages",
-                    detail=str(e),
-                    action="package_install",
-                )
-
-        # Install system packages (only needed for new containers).
-        _touch_progress(environment, "Installing system packages...")
-        db_session.add(environment)
-        db_session.commit()
-
-        try:
-            await adapter.install_system_packages()
-        except Exception as e:
-            if await self._container_alive_else_raise(adapter, e):
-                await self._enter_critical_state(
-                    db_session,
-                    environment,
-                    agent,
-                    cause="package_install_failed",
-                    summary="Failed to install system packages",
-                    detail=str(e),
-                    action="system_package_install",
-                )
+        await self._ensure_workspace_setup(
+            db_session,
+            environment,
+            agent,
+            force=True,
+            reason=SETUP_REASON_NEW_CONTAINER,
+        )
 
         # Install plugins the same way libraries are installed: declaratively,
         # from the workspace manifest, by the container itself. For a rebuilt
@@ -1033,7 +1295,9 @@ class EnvironmentLifecycleManager:
         1. Check if container exists
         2. Update configuration files (regenerate auth token, docker-compose.yml, .env)
         3. Start/create container (docker up)
-        4. Setup new container if it was just created
+        4. Setup new container if it was just created; for an existing one,
+           ``_ensure_workspace_setup``: fingerprint check, or forced
+           (reason ``new_container``) when its id changed across ``up``
         5. Sync dynamic data (always)
         6. Update status to 'running'
 
@@ -1110,7 +1374,10 @@ class EnvironmentLifecycleManager:
             db_session.add(environment)
             db_session.commit()
 
+            # Compared after start() to detect a container that `up` replaced.
+            container_id_before = await adapter.get_container_id()
             await adapter.start()
+            container_id_after = await adapter.get_container_id()
 
             # Snapshot critical state before setup so we can auto-recover a
             # previously-critical env when this bring-up fully succeeds.
@@ -1141,6 +1408,19 @@ class EnvironmentLifecycleManager:
                 if not container_existed:
                     logger.info(f"Setting up new container for environment {environment.id}")
                     await self._setup_new_container(db_session, environment, agent)
+                else:
+                    # Existing container: fingerprint check, unless start()
+                    # replaced it (its installs are gone) -> forced setup.
+                    replaced = self._container_replaced(
+                        environment, container_id_before, container_id_after
+                    )
+                    await self._ensure_workspace_setup(
+                        db_session,
+                        environment,
+                        agent,
+                        force=replaced,
+                        reason=SETUP_REASON_NEW_CONTAINER if replaced else SETUP_REASON_FILES_CHANGED,
+                    )
 
                 # Always sync dynamic data
                 await self._sync_dynamic_data(db_session, environment, agent)
@@ -1290,9 +1570,10 @@ class EnvironmentLifecycleManager:
 
         When a container is suspended, it exists but is stopped. We just need to:
         1. Start the existing container (docker-compose up)
-        2. Sync dynamic data (prompts and credentials)
+        2. Workspace setup check (fingerprint; forced when ``up`` replaced the container)
+        3. Sync dynamic data (prompts and credentials)
 
-        NO container setup needed since container already exists and was previously configured.
+        No new-container setup (plugins, prompt baseline) unless the image changed.
 
         Args:
             db_session: Database session
@@ -1366,10 +1647,14 @@ class EnvironmentLifecycleManager:
             db_session.add(environment)
             db_session.commit()
 
+            container_id_before = await adapter.get_container_id()
             await adapter.start()
+            container_id_after = await adapter.get_container_id()
 
-            # Container already exists and was previously set up, so skip container setup
-            # Only sync dynamic data (prompts and credentials)
+            # Container already exists: re-run the workspace setup only if its
+            # input files changed (fingerprint vs. in-container marker), or in
+            # full when start() replaced the container; then sync dynamic data
+            # (prompts and credentials).
             logger.info(f"Syncing dynamic data for suspended environment {environment.id}")
             # Snapshot critical state so a previously-critical env (e.g. from a
             # credential-sync failure) recovers automatically when this
@@ -1390,6 +1675,17 @@ class EnvironmentLifecycleManager:
                 if image_changed:
                     logger.info(f"Setting up recreated container for environment {environment.id}")
                     await self._setup_new_container(db_session, environment, agent)
+                else:
+                    replaced = self._container_replaced(
+                        environment, container_id_before, container_id_after
+                    )
+                    await self._ensure_workspace_setup(
+                        db_session,
+                        environment,
+                        agent,
+                        force=replaced,
+                        reason=SETUP_REASON_NEW_CONTAINER if replaced else SETUP_REASON_FILES_CHANGED,
+                    )
                 await self._sync_dynamic_data(db_session, environment, agent)
             finally:
                 self._enter_critical_state = _orig_enter_rst

@@ -334,6 +334,48 @@ def test_replace_bundle_content_prunes_stale_bundle_owned_dirs(tmp_path: Path) -
         "bundle plugin must be updated to rev2 version"
 
 
+def test_replace_bundle_content_prunes_agent_env_setup_script_dropped_from_snapshot(
+    tmp_path: Path,
+) -> None:
+    """A snapshot lacking agent_env_setup.sh removes it from the install env."""
+    from app.services.environments.workspace_copy import replace_bundle_content as _replace
+
+    snap = tmp_path / "snap"
+    _make_v2_snapshot(snap, {"scripts": {"run.sh": "new"}})
+
+    fake_env_id = uuid.UUID("bbbbbbbb-bbbb-cccc-dddd-eeeeeeeeeeee")
+    env_dir = tmp_path / str(fake_env_id)
+    _make_install_workspace(
+        env_dir,
+        {
+            "agent_env_setup.sh": "apt-get install -y jq\n",
+            "scripts": {"run.sh": "old"},
+        },
+    )
+
+    with patch.object(settings, "ENV_INSTANCES_DIR", str(tmp_path)):
+        _replace(snap, fake_env_id)
+
+    ws = env_dir / WORKSPACE_ROOT_REL
+    assert not (ws / "agent_env_setup.sh").exists()
+    assert (ws / "scripts" / "run.sh").read_text() == "new"
+
+
+def test_replace_bundle_content_delivers_agent_env_setup_script(tmp_path: Path) -> None:
+    from app.services.environments.workspace_copy import replace_bundle_content as _replace
+
+    snap = tmp_path / "snap"
+    _make_v2_snapshot(snap, {"agent_env_setup.sh": "echo new\n"})
+    fake_env_id = uuid.UUID("cccccccc-bbbb-cccc-dddd-eeeeeeeeeeee")
+    env_dir = tmp_path / str(fake_env_id)
+    _make_install_workspace(env_dir, {"scripts": {"run.sh": "old"}})
+
+    with patch.object(settings, "ENV_INSTANCES_DIR", str(tmp_path)):
+        _replace(snap, fake_env_id)
+
+    assert (env_dir / WORKSPACE_ROOT_REL / "agent_env_setup.sh").read_text() == "echo new\n"
+
+
 def test_replace_bundle_content_prunes_stale_symlink_without_touching_target(
     tmp_path: Path,
 ) -> None:

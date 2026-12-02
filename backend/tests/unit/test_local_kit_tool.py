@@ -688,6 +688,40 @@ def test_validate_fix_regenerates_workspace_requirements(scaffolded_agent: Path)
     assert "requests>=2.31" in requirements.read_text(encoding="utf-8")
 
 
+def _setup_script_warnings(agent_dir: Path) -> list[str]:
+    result = run_kit("validate", str(agent_dir), "--json")
+    assert result.returncode == 0, "the setup-script check is advisory and must never fail the run"
+    payload = json.loads(result.stdout)
+    assert not any("agent_env_setup.sh" in error for error in payload["errors"]), payload["errors"]
+    return [warning for warning in payload["warnings"] if "agent_env_setup.sh" in warning]
+
+
+def test_validate_warns_on_a_crlf_setup_script_without_set_e(scaffolded_agent: Path) -> None:
+    assert _setup_script_warnings(scaffolded_agent) == [], "an absent script is not a finding"
+
+    script = scaffolded_agent / "agent_env_setup.sh"
+    script.write_bytes(b"#!/usr/bin/env bash\r\npython -m playwright install chromium\r\n")
+    warnings = _setup_script_warnings(scaffolded_agent)
+    assert any("CRLF" in warning for warning in warnings), warnings
+    assert any("set -e" in warning for warning in warnings), warnings
+
+
+def test_validate_accepts_an_lf_setup_script_with_set_e(scaffolded_agent: Path) -> None:
+    script = scaffolded_agent / "agent_env_setup.sh"
+    script.write_bytes(
+        b"#!/usr/bin/env bash\nset -euo pipefail\npython -m playwright install --with-deps chromium\n"
+    )
+    assert _setup_script_warnings(scaffolded_agent) == []
+
+
+def test_validate_warns_on_a_symlinked_setup_script(scaffolded_agent: Path) -> None:
+    target = scaffolded_agent / "real_setup.sh"
+    target.write_bytes(b"#!/usr/bin/env bash\nset -euo pipefail\n")
+    (scaffolded_agent / "agent_env_setup.sh").symlink_to(target)
+    warnings = _setup_script_warnings(scaffolded_agent)
+    assert any("symlink" in warning for warning in warnings), warnings
+
+
 # --------------------------------------------------------------------------- #
 # export
 # --------------------------------------------------------------------------- #

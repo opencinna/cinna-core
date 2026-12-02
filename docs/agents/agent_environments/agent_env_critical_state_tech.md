@@ -53,7 +53,7 @@ Three columns added to the existing table:
 | Column | Type | Constraint | Description |
 |--------|------|-----------|-------------|
 | `critical_state` | `BOOLEAN` | `NOT NULL`, `server_default=false` | `true` when container is running but a provisioning step failed |
-| `critical_cause` | `VARCHAR(64)` | nullable | Cause code: `package_install_failed` / `credential_sync_failed` / `file_sync_failed` / `provisioning_failed` |
+| `critical_cause` | `VARCHAR(64)` | nullable | Cause code: `package_install_failed` / `system_package_install_failed` / `setup_script_failed` / `credential_sync_failed` / `file_sync_failed` / `provisioning_failed` |
 | `critical_since` | `TIMESTAMPTZ` | nullable | When critical state was entered; stamped only on the `false → true` transition |
 
 Partial index: `ix_agent_environment_critical_state` on `(critical_state)` WHERE `critical_state = true`. Used by the scheduler's hot-path check.
@@ -71,7 +71,7 @@ Append-only. Mirrors `AgentScheduleLog`'s shape (free-string `status`, indexed b
 | `id` | `UUID` | PK | Row identifier |
 | `environment_id` | `UUID` | FK → `agent_environment.id` (CASCADE), indexed | Parent environment |
 | `agent_id` | `UUID` | FK → `agent.id` (CASCADE), indexed | Denormalized agent ref for owner lookups |
-| `action` | `VARCHAR(48)` | NOT NULL | One of: `rebuild`, `setup_after_rebuild`, `package_install`, `system_package_install`, `credential_sync`, `file_sync`, `cron_skipped`, `provisioning` |
+| `action` | `VARCHAR(48)` | NOT NULL | One of: `rebuild`, `setup_after_rebuild`, `package_install`, `system_package_install`, `workspace_setup_script`, `workspace_setup`, `credential_sync`, `file_sync`, `cron_skipped`, `provisioning` |
 | `status` | `VARCHAR(24)` | NOT NULL | `success` / `error` / `skipped` (free string, same convention as `AgentScheduleLog`) |
 | `cause` | `VARCHAR(64)` | nullable | The `critical_cause` code when `status="error"` — links the action-log row to the env flag |
 | `summary` | `VARCHAR(512)` | nullable | Short human-readable cause line; safe to surface in lists; seeds the email brief |
@@ -152,7 +152,7 @@ No-op if `not environment.critical_state`. Otherwise:
 
 **Wiring points in the lifecycle:**
 
-- `_setup_new_container`: wraps `install_custom_packages()` and `install_system_packages()` — each uses `_container_alive_else_raise` in the `except` branch; on `True`, calls `_enter_critical_state` with `cause="package_install_failed"` and the appropriate `action` tag
+- `_ensure_workspace_setup` (called by `_setup_new_container` with `force=True`, and by `start_environment` / `activate_suspended_environment` with `force=False`): runs apt, pip and `agent_env_setup.sh` through `_run_setup_install_step` / `_run_setup_script_step`; each failure uses `_container_alive_else_raise`, and on `True` calls `_enter_critical_state` with cause `system_package_install_failed` / `package_install_failed` / `setup_script_failed` and action `system_package_install` / `package_install` / `workspace_setup_script`. The script is skipped if apt or pip failed; the in-container marker is written only when all succeeded. Failures call `self._enter_critical_state`, so the start/activate tracking wrappers see them
 - `_sync_dynamic_data`: wraps `set_credentials()` — on alive container, calls `_enter_critical_state(cause="credential_sync_failed", action="credential_sync")`; the detail is a sanitized `f"{type(e).__name__}: {e}"` string
 - `start_environment`, `activate_suspended_environment`, `rebuild_environment`: before calling setup/sync, snapshot `was_critical_before`; after successful completion, call `_clear_critical_state` only if something actually entered critical during this run (tracked via a temporary `_tracked_enter` monkey-patch on the instance). This avoids clearing a pre-existing critical flag that was not touched by the current operation.
 
@@ -307,6 +307,7 @@ Cause labels:
 | `critical_cause` | Label |
 |-----------------|-------|
 | `package_install_failed` | "Custom package install failed." |
+| `setup_script_failed` | "Setup script (agent_env_setup.sh) failed." |
 | `system_package_install_failed` | "System package install failed." |
 | `file_sync_failed` | "Workspace file sync failed." |
 | `credential_sync_failed` | "Credential sync failed." |

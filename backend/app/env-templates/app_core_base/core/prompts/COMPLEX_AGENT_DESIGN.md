@@ -50,7 +50,9 @@ Everything lives under `/app/workspace/`. Keep the workspace root clean: only ad
 │   └── <name>/
 ├── credentials/                # See main prompt — access programmatically only
 ├── webapp/                     # Optional, see WEBAPP_BUILDING.md
-└── workspace_requirements.txt  # Persistent Python dependencies
+├── workspace_requirements.txt  # Persistent Python dependencies
+├── workspace_system_packages.txt  # Persistent apt packages (optional)
+└── agent_env_setup.sh  # Post-install steps pip/apt cannot express (optional)
 ```
 
 Rules:
@@ -58,7 +60,7 @@ Rules:
 - **Runtime output never goes into bundle-owned folders** (`docs/`, `skills/`, `scripts/`, `knowledge/`, `config/`, `files/`) — they are replaced whenever the publisher pushes an update. Durable results and state go to `./app-data/storage/<area>/`; anything rebuildable goes to `./app-data/cache/<area>/`.
 - **Never create `cache/` or `data/` at the workspace root**, or any other runtime-data folder beside `app-data/`. The one exception is `artifacts/<name>/`, where the agent builds what it publishes as a Cinna artifact.
 - **Do not create `.venv`, `node_modules`, or other tooling folders** — the platform manages the runtime.
-- **Do not create a `Makefile`, `pyproject.toml`, or `uv.lock`** in the workspace. Dependencies are declared in `./workspace_requirements.txt`; scripts run as `uv run --quiet python /app/workspace/scripts/...`.
+- **Do not create a `Makefile`, `pyproject.toml`, or `uv.lock`** in the workspace. Dependencies are declared in `./workspace_requirements.txt` (pip), `./workspace_system_packages.txt` (apt) and `./agent_env_setup.sh` (anything else); scripts run as `uv run --quiet python /app/workspace/scripts/...`.
 - Agents built earlier keep caches, config and results under `./files/cache/`, `./files/config/` and `./files/data/`. They still run. Move runtime output to `app-data/` when you next touch the script that writes it (an update would otherwise wipe it); shipped config may stay where it is.
 
 ## Skills — Structuring Multi-Capability Agents
@@ -501,7 +503,7 @@ For quick bash-only checks, a one-liner is fine too:
 [ -s /app/workspace/app-data/cache/inbox/inbox.json ] && echo "OK" || echo "inbox cache missing"
 ```
 
-Add `./workspace_requirements.txt` entries for any packages the script imports, so the dependency survives environment rebuilds (see the main building-mode prompt).
+Add `./workspace_requirements.txt` entries for any packages the script imports, so the dependency survives environment rebuilds (see the main building-mode prompt). If the script needs a browser, OS libraries or a downloaded model, add that step to `./agent_env_setup.sh` too.
 
 ### Document every scheduled script
 
@@ -726,14 +728,14 @@ Outdated docs make the agent give wrong instructions and users run stale command
 7. Move tunable parameters into `./config/` (per-install overrides under `./app-data/storage/config/`); reference them from `WORKFLOW_PROMPT.md`.
 8. Write preserved results to `./app-data/storage/<area>/` with descriptive, dated filenames.
 9. Put domain knowledge into `./docs/<topic>.md` (or `./knowledge/`) and reference it from the skills that need it.
-10. Persist every integration-specific Python package via `./workspace_requirements.txt`.
+10. Persist every integration-specific Python package via `./workspace_requirements.txt`, apt packages via `./workspace_system_packages.txt`, and every other install step via `./agent_env_setup.sh`.
 11. For scheduled monitoring, write OK-pattern scripts invoked as `uv run --quiet python /app/workspace/scripts/...`, at least 30 minutes apart, updating `STATUS.md` at the end of every run and escalating each condition once.
 12. Ship `./docs/AGENT_DEVELOPMENT.md` (decisions, invariants, defects log) and — before anyone else uses the agent — `./docs/test_scenarios/`, re-run after every prompt, skill, model or provider change.
 13. Keep all three prompt files (`WORKFLOW_PROMPT.md`, `ENTRYPOINT_PROMPT.md`, `REFINER_PROMPT.md`) in sync with the current capabilities.
 
 ## Pointers
 
-- Basic building-mode rules (scripts location, credentials handling, `uv`, `./workspace_requirements.txt`, prompt file formats, the `SKILL.md` contract) → main building-mode prompt.
+- Basic building-mode rules (scripts location, credentials handling, `uv`, `./workspace_requirements.txt`, `./workspace_system_packages.txt`, `./agent_env_setup.sh`, prompt file formats, the `SKILL.md` contract) → main building-mode prompt.
 - What to recommend to the user and why, one section per pattern → `/app/core/prompts/AGENT_DESIGN_PATTERNS.md`.
 - A narrow producer API in front of an external credential, and response design → `/app/core/prompts/REST_API_BUILDING.md`.
 - Web apps and dashboards → `/app/core/prompts/WEBAPP_BUILDING.md`.

@@ -152,12 +152,14 @@ An optional mixin interface for adapters that can provide direct local filesyste
 - `start_environment()` - UP operation with smart container detection (new vs existing); calls `ensure_template_image()` before compose regeneration
 - `stop_environment(update_status=True)` - STOP operation, keep container. Persists `status="stopped"` by default; callers that own their own in-progress status (the rebuild path) pass `update_status=False` so the stop does not clobber it. The error path still stamps `status="error"` regardless of the flag
 - `suspend_environment()` - STOP operation with `suspended` status
+- `_container_replaced(environment, id_before, id_after)` - True unless both ids are known and equal; `start_environment` and `activate_suspended_environment` read `adapter.get_container_id()` around `adapter.start()` and call `_ensure_workspace_setup(force=replaced, reason=new_container if replaced else files_changed)`. `DockerEnvironmentAdapter.get_container_id()` returns the container id or None (missing / Docker unreachable). Compose env carries a fresh auth token each start, so `up` normally replaces the container; plugin and prompt reconcile are not run for a replaced container
 - `activate_suspended_environment()` - UP operation optimized for existing containers; calls `ensure_template_image()` before compose regeneration
 - `rebuild_environment()` - DOWN → UP with full setup; calls `ensure_template_image()` before compose regeneration; core replaced from shared `app_core_base` plus the platform protocol files (and `task_protocol_version` raised to 1 when the schema landed); no `docker-compose build` step. Holds `status="rebuilding"` for the whole operation: emits `ENVIRONMENT_STATUS_CHANGED{rebuilding}` up front, stops the old container via `stop_environment(update_status=False)` then re-asserts `rebuilding`, and only writes the terminal status (`running` + `ENVIRONMENT_ACTIVATED`, or `stopped`) at the end — preventing a mid-rebuild status poll from surfacing a transient `stopped`
 - `delete_environment_instance()` - DOWN operation with volume cleanup
 - `_container_exists()` - Check if Docker container exists (stopped or running)
 - `_sync_dynamic_data()` - Sync prompts and credentials to running environment
-- `_setup_new_container()` - Install workspace Python packages and system packages (only for new containers)
+- `_setup_new_container()` - New containers only: forced `_ensure_workspace_setup(force=True, reason="new_container")`, then plugins and prompt-sync baseline
+- `_ensure_workspace_setup(force, reason)` - Apply the workspace setup inputs. `force=False` (existing container that survived `up`; called by `start_environment` and `activate_suspended_environment`): compute the fingerprint (`workspace_setup.compute_setup_fingerprint`, off-loop), `adapter.read_setup_marker()`, return when equal, otherwise `adapter.clear_setup_marker()` and install. Steps apt → pip (each via `_run_setup_install_step`, cause `system_package_install_failed` / `package_install_failed`) → `_run_setup_script_step` (cause `setup_script_failed`; skipped, with a `skipped` action-log row, when apt or pip failed). `adapter.write_setup_marker(fingerprint)` only when all steps succeeded, then a `workspace_setup` success row
 - `_update_environment_config(image_tag)` - Regenerate auth token, docker-compose.yml (with `${TEMPLATE_IMAGE_TAG}` substituted), .env
 - `_generate_compose_file(image_tag)` - Produce docker-compose.yml; substitutes `${TEMPLATE_IMAGE_TAG}` with the tag from `TemplateImageService`
 - `_generate_auth_token(user_id, env_id, agent_id)` - Mint the scoped env JWT (`aud`/`token_type == "agent_env"`, `env_id`/`agent_id` claims, `sub` = owner id, TTL `AGENT_ENV_TOKEN_EXPIRE_DAYS`); caller stores `sha256(token)` on `auth_token_hash`
@@ -191,7 +193,11 @@ Manages one shared Docker image per template, tagged by a content hash of the bu
 - `stop()` - STOP operation (`docker-compose stop`)
 - `rebuild()` - DOWN + optional UP; no `docker-compose build` step (image is pre-built by `TemplateImageService`)
 - `delete()` - DOWN with volumes (`docker-compose down -v --remove-orphans`); tolerates a missing `docker-compose.yml`
-- `install_custom_packages()` - Install workspace Python dependencies from `workspace_requirements.txt`
+- `install_custom_packages(timeout=None)` - `uv pip install -r /app/workspace/workspace_requirements.txt`; presence and content are read from the host bind mount (`workspace_setup.read_setup_input`), so no exec runs when there is nothing to install
+- `install_system_packages(timeout=None)` - `apt-get update && apt-get install -y --no-install-recommends <pkgs>` from `workspace_system_packages.txt`; one apt package per line (several per line allowed; `#` comments allowed, also inline after a space); each package is a plain name, optionally with `=version`, `:arch` or `/release`; any other token raises (the list is interpolated into `sh -c`)
+- `read_setup_marker()` / `clear_setup_marker()` / `write_setup_marker(fp)` - The in-container marker (`cat` / `rm -f` / `mkdir -p` + `printf`); read returns None on any failure or malformed value, clear never raises, write raises on failure
+- `run_workspace_setup_script(reason, timeout)` - `bash agent_env_setup.sh` under in-container `timeout --kill-after=10s`, output to `logs/agent_env_setup.log`, returns the tail as `CommandResult.stdout`; None when the script is absent
+- `execute_command(command, timeout)` - Runs `timeout --kill-after=10s <timeout> sh -c <command>` in the container inside a worker thread (`asyncio.to_thread`), abandoned after `timeout + 30` s. Exit 124 = the in-container timeout fired; `CommandResult.exec_failed=True` = the exec itself could not run (container missing, Docker error, backstop fired)
 - `install_system_packages()` - Install OS-level packages from `workspace_system_packages.txt` via `apt-get`
 - `set_agent_prompts()` - Sync prompts via HTTP API to agent-env
 - `set_credentials()` - Sync credentials via HTTP API to agent-env
@@ -382,3 +388,12 @@ Event types defined in `backend/app/models/events/event.py`
 
 Background activation runs in `ThreadPoolExecutor` (4 workers) in `event_service.py` to prevent blocking the Socket.IO event loop during Docker operations.
 
+## Workspace Setup (`workspace_setup.py`)
+
+`backend/app/services/environments/workspace_setup.py` is the only place the setup constants live (pure, no DB): file names `workspace_system_packages.txt`, `workspace_requirements.txt`, `agent_env_setup.sh` (`SETUP_INPUT_FILES`, in step order), `SETUP_PROTOCOL_VERSION` (bump whenever the install commands change meaning), `SETUP_MARKER_PATH` (`/var/lib/cinna/workspace_setup.fingerprint`, 64 lowercase hex, no newline), `SETUP_LOG_REL` (`logs/agent_env_setup.log`, written inside the container only), `SETUP_REASONS`, `OUTPUT_TAIL_BYTES` (64 KiB).
+
+- `compute_setup_fingerprint(workspace_dir)` - composite sha256 over the protocol version and each file's sha256 (or `absent`); the image tag is not an input (a new image recreates the container, which forces setup).
+- `setup_input_present()` / `read_setup_input(max_bytes)` - same presence rules: a top-level symlink, directory, FIFO or anything resolving outside the workspace counts as absent; opened `O_NOFOLLOW | O_NONBLOCK` and re-checked with `fstat`. Files over 1 MiB raise.
+- `tail_output(text, script=False)` - last 64 KiB with a truncation marker.
+
+Setting: `WORKSPACE_SETUP_STEP_TIMEOUT_SECONDS` (default 480, min 30, `core/config.py`) caps each step; it must stay under `STATUS_REPAIR_ENV_ACTIVATING_MAX_AGE_MINUTES` because progress is touched between steps. Script exit 124 summarises as "timed out after N s", exit 137 as "timed out or was killed (exit 137) after N s". Action-log actions: `system_package_install`, `package_install`, `workspace_setup_script`, `workspace_setup`. Classification needs no change: a new top-level file is bundle-owned and carried by ENV_MIGRATION through the denylist design. Frontend: one label in `EnvironmentCriticalBadge.tsx` `CAUSE_LABELS` (`setup_script_failed`).

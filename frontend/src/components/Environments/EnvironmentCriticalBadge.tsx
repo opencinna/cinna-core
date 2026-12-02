@@ -19,6 +19,7 @@ import type { AgentEnvironmentPublic } from "@/client"
 const CAUSE_LABELS: Record<string, string> = {
   package_install_failed: "Custom package install failed.",
   system_package_install_failed: "System package install failed.",
+  setup_script_failed: "Setup script (agent_env_setup.sh) failed.",
   file_sync_failed: "Workspace file sync failed.",
   credential_sync_failed: "Credential sync failed.",
   provisioning_failed: "A provisioning step failed.",

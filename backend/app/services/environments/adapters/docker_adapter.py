@@ -1,5 +1,6 @@
 import json
 import os
+import re
 import asyncio
 import httpx
 import logging
@@ -23,7 +24,32 @@ from .base import (
     CommandResult,
 )
 
+from app.core.config import settings
+from app.services.environments.workspace_setup import (
+    AGENT_ENV_SETUP_SCRIPT,
+    OUTPUT_TAIL_BYTES,
+    SETUP_LOG_REL,
+    SETUP_MARKER_PATH,
+    SETUP_REASONS,
+    WORKSPACE_REQUIREMENTS_FILE,
+    WORKSPACE_SYSTEM_PACKAGES_FILE,
+    read_setup_input,
+    setup_input_present,
+    tail_output,
+)
+
 logger = logging.getLogger(__name__)
+
+# A setup fingerprint: sha256 hex, as written by compute_setup_fingerprint.
+_FINGERPRINT_RE = re.compile(r"^[0-9a-f]{64}$")
+
+# One apt package token: name with optional =version / :arch. Allowlist, since
+# the list is interpolated into ``sh -c``; must not start with "-" (option).
+# "/" allows target-release syntax (``pkg/bookworm-backports``).
+_APT_PACKAGE_TOKEN_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9.+:=~_/-]*$")
+
+# Size cap for the workspace package list files read on the host.
+_MAX_LIST_FILE_BYTES = 1048576
 
 
 async def _empty_async_iter() -> AsyncIterator[str]:
@@ -869,26 +895,39 @@ class DockerEnvironmentAdapter(EnvironmentAdapter, LocalFilesAccessInterface):
                     yield chunk
 
     async def execute_command(self, command: str, timeout: int = 60) -> CommandResult:
-        """Execute command in container."""
-        try:
-            container = self.docker_client.containers.get(self.container_name)
-            result = container.exec_run(
-                cmd=["sh", "-c", command],
-                stdout=True,
-                stderr=True
-            )
+        """Execute command in container.
 
+        The command runs under coreutils ``timeout`` inside the container (exit
+        124 when it fires, a normal result). The blocking Docker exec runs in a
+        worker thread and is abandoned after ``timeout + 30`` s as a backstop.
+        """
+        cmd = ["timeout", "--kill-after=10s", str(timeout), "sh", "-c", command]
+        # Backstop only: if it fires, the worker thread stays blocked in
+        # exec_run (possible only when the Docker daemon hangs). The
+        # in-container ``timeout`` is what actually ends the process.
+        outer_timeout = timeout + 30
+
+        def _exec():
+            container = self.docker_client.containers.get(self.container_name)
+            return container.exec_run(cmd=cmd, stdout=True, stderr=True)
+
+        try:
+            result = await asyncio.wait_for(asyncio.to_thread(_exec), outer_timeout)
+        except TimeoutError:
             return CommandResult(
-                exit_code=result.exit_code,
-                stdout=result.output.decode() if result.output else "",
-                stderr=""
+                exit_code=124,
+                stdout="",
+                stderr=f"exec did not return within {outer_timeout} s",
+                exec_failed=True,
             )
         except Exception as e:
-            return CommandResult(
-                exit_code=1,
-                stdout="",
-                stderr=str(e)
-            )
+            return CommandResult(exit_code=1, stdout="", stderr=str(e), exec_failed=True)
+
+        return CommandResult(
+            exit_code=result.exit_code if result.exit_code is not None else 1,
+            stdout=result.output.decode("utf-8", errors="replace") if result.output else "",
+            stderr="",
+        )
 
     async def get_workspace_tree(self) -> dict:
         """
@@ -1028,49 +1067,70 @@ class DockerEnvironmentAdapter(EnvironmentAdapter, LocalFilesAccessInterface):
         async for chunk in stream:
             yield chunk
 
-    async def install_custom_packages(self) -> bool:
+    @property
+    def _workspace_dir(self) -> Path:
+        """Host path of the workspace bind mount."""
+        return self.env_dir / "app" / "workspace"
+
+    def _read_workspace_list_file(self, filename: str) -> list[str] | None:
+        """Non-empty, non-comment lines of a top-level workspace file, read on the host.
+
+        Returns None when the file is absent under the setup-input rules (a
+        top-level symlink, directory or FIFO counts as absent; see
+        ``workspace_setup.setup_input_present``).
+        """
+        try:
+            data = read_setup_input(self._workspace_dir, filename, max_bytes=_MAX_LIST_FILE_BYTES)
+        except ValueError as e:
+            raise Exception(str(e)) from e
+        if data is None:
+            return None
+        lines = data.decode("utf-8", errors="replace").splitlines()
+        return [line.strip() for line in lines if line.strip() and not line.strip().startswith("#")]
+
+    async def _run_install_step(self, label: str, command: str, timeout: int) -> None:
+        """Run an install command; raise with a readable reason on any failure."""
+        result = await self.execute_command(command, timeout=timeout)
+        if result.exec_failed:
+            raise Exception(f"Could not run install in container: {result.stderr}")
+        if result.exit_code == 124:
+            raise Exception(
+                f"Failed to install {label}: timed out after {timeout} s\n{tail_output(result.stdout)}"
+            )
+        if result.exit_code == 137:
+            raise Exception(
+                f"Failed to install {label}: timed out or was killed (exit 137) after {timeout} s\n"
+                f"{tail_output(result.stdout)}"
+            )
+        if result.exit_code != 0:
+            raise Exception(
+                f"Failed to install {label} (exit code {result.exit_code}):\n{tail_output(result.stdout)}"
+            )
+
+    async def install_custom_packages(self, timeout: int | None = None) -> bool:
         """
         Install custom Python packages from workspace/workspace_requirements.txt.
 
         This allows agents to install integration-specific packages (odoo-rpc, salesforce-api, etc.)
-        that persist across environment rebuilds.
+        that persist across environment rebuilds. Presence and content are read
+        from the host bind mount; no exec runs when there is nothing to install.
 
         Returns:
             True if successful or no packages to install, raises exception on failure
         """
-        custom_requirements_path = "/app/workspace/workspace_requirements.txt"
-
+        step_timeout = timeout if timeout is not None else settings.WORKSPACE_SETUP_STEP_TIMEOUT_SECONDS
         try:
-            # Check if custom requirements file exists
-            check_result = await self.execute_command(
-                f"test -f {custom_requirements_path} && echo 'exists' || echo 'missing'"
-            )
-
-            if "missing" in check_result.stdout:
-                logger.debug(f"No custom requirements file found in {self.container_name}")
-                return True
-
-            # Count non-empty, non-comment lines
-            count_result = await self.execute_command(
-                f"grep -v '^#' {custom_requirements_path} | grep -v '^[[:space:]]*$' | wc -l"
-            )
-
-            package_count = int(count_result.stdout.strip()) if count_result.stdout.strip().isdigit() else 0
-
-            if package_count == 0:
+            packages = self._read_workspace_list_file(WORKSPACE_REQUIREMENTS_FILE)
+            if not packages:
                 logger.debug(f"No custom packages to install in {self.container_name}")
                 return True
 
-            # Install packages
-            logger.info(f"Installing {package_count} custom package(s) in {self.container_name}")
-            install_result = await self.execute_command(
-                f"uv pip install -r {custom_requirements_path}"
+            logger.info(f"Installing {len(packages)} custom package(s) in {self.container_name}")
+            await self._run_install_step(
+                "custom packages",
+                f"uv pip install -r /app/workspace/{WORKSPACE_REQUIREMENTS_FILE}",
+                step_timeout,
             )
-
-            if install_result.exit_code != 0:
-                logger.error(f"Failed to install custom packages: {install_result.stdout}")
-                raise Exception(f"Failed to install custom packages: {install_result.stdout}")
-
             logger.info(f"Custom packages installed successfully in {self.container_name}")
             return True
 
@@ -1078,52 +1138,116 @@ class DockerEnvironmentAdapter(EnvironmentAdapter, LocalFilesAccessInterface):
             logger.error(f"Error installing custom packages in {self.container_name}: {e}")
             raise
 
-    async def install_system_packages(self) -> bool:
+    async def install_system_packages(self, timeout: int | None = None) -> bool:
         """
         Install system packages from workspace/workspace_system_packages.txt.
 
         This allows agents to install OS-level tools (ffmpeg, imagemagick, etc.)
-        that persist across environment rebuilds.
+        that persist across environment rebuilds. Each line may hold one or more
+        whitespace-separated package tokens; a token outside the apt name
+        allowlist is rejected, since the list is interpolated into ``sh -c``.
 
         Returns:
             True if successful or no packages to install, raises exception on failure
         """
-        system_packages_path = "/app/workspace/workspace_system_packages.txt"
-
+        step_timeout = timeout if timeout is not None else settings.WORKSPACE_SETUP_STEP_TIMEOUT_SECONDS
         try:
-            check_result = await self.execute_command(
-                f"test -f {system_packages_path} && echo 'exists' || echo 'missing'"
-            )
-
-            if "missing" in check_result.stdout:
-                logger.debug(f"No system packages file found in {self.container_name}")
-                return True
-
-            # Read non-empty, non-comment lines as package names
-            read_result = await self.execute_command(
-                f"grep -v '^#' {system_packages_path} | grep -v '^[[:space:]]*$' | tr '\\n' ' '"
-            )
-
-            packages = read_result.stdout.strip()
-            if not packages:
+            lines = self._read_workspace_list_file(WORKSPACE_SYSTEM_PACKAGES_FILE)
+            if not lines:
                 logger.debug(f"No system packages to install in {self.container_name}")
                 return True
 
-            logger.info(f"Installing system packages in {self.container_name}: {packages}")
-            install_result = await self.execute_command(
-                f"apt-get update && apt-get install -y {packages} && rm -rf /var/lib/apt/lists/*"
+            packages: list[str] = []
+            for raw_line in lines:
+                line = re.sub(r"\s+#.*$", "", raw_line).strip()
+                if not line:
+                    continue
+                tokens = line.split()
+                if not all(_APT_PACKAGE_TOKEN_RE.match(token) for token in tokens):
+                    raise Exception(
+                        f"Invalid line in {WORKSPACE_SYSTEM_PACKAGES_FILE}: {line!r} "
+                        "(only package names, optionally with =version, :arch or /release, are allowed)"
+                    )
+                packages.extend(tokens)
+
+            package_list = " ".join(packages)
+            logger.info(f"Installing system packages in {self.container_name}: {package_list}")
+            await self._run_install_step(
+                "system packages",
+                "DEBIAN_FRONTEND=noninteractive apt-get update"
+                " && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends "
+                f"{package_list} && rm -rf /var/lib/apt/lists/*",
+                step_timeout,
             )
-
-            if install_result.exit_code != 0:
-                logger.error(f"Failed to install system packages: {install_result.stdout}")
-                raise Exception(f"Failed to install system packages: {install_result.stdout}")
-
             logger.info(f"System packages installed successfully in {self.container_name}")
             return True
 
         except Exception as e:
             logger.error(f"Error installing system packages in {self.container_name}: {e}")
             raise
+
+    async def read_setup_marker(self) -> str | None:
+        """Fingerprint of the last fully successful workspace setup, or None.
+
+        None when the marker is missing, unreadable, malformed, or the exec
+        itself failed: every one of those means "run setup".
+        """
+        result = await self.execute_command(f"cat {SETUP_MARKER_PATH} 2>/dev/null")
+        if result.exec_failed or result.exit_code != 0:
+            return None
+        value = result.stdout.strip()
+        return value if _FINGERPRINT_RE.match(value) else None
+
+    async def clear_setup_marker(self) -> None:
+        """Remove the setup marker before a setup run; best-effort, never raises."""
+        result = await self.execute_command(f"rm -f {SETUP_MARKER_PATH}")
+        if result.exec_failed or result.exit_code != 0:
+            logger.warning(
+                f"Could not clear setup marker in {self.container_name} "
+                f"(exit code {result.exit_code}): {result.stderr or result.stdout}"
+            )
+
+    async def write_setup_marker(self, fingerprint: str) -> None:
+        """Store the setup fingerprint inside the container; raise on failure."""
+        if not _FINGERPRINT_RE.match(fingerprint):
+            raise ValueError("setup fingerprint must be 64 lowercase hex characters")
+        marker_dir = os.path.dirname(SETUP_MARKER_PATH)
+        result = await self.execute_command(
+            f"mkdir -p {marker_dir} && printf %s {fingerprint} > {SETUP_MARKER_PATH}"
+        )
+        if result.exec_failed or result.exit_code != 0:
+            raise Exception(
+                f"Could not write setup marker (exit code {result.exit_code}): "
+                f"{result.stderr or result.stdout}"
+            )
+
+    async def run_workspace_setup_script(self, *, reason: str, timeout: int) -> CommandResult | None:
+        """Run ``agent_env_setup.sh`` in the container as root, from the workspace.
+
+        Returns None when the script does not exist (checked on the host bind
+        mount). Otherwise returns the exec result for the caller to interpret:
+        ``exec_failed`` means the exec could not run; exit 124/137 means the
+        in-container timeout fired. ``stdout`` holds the tail of the full log,
+        which is written in the container to ``logs/agent_env_setup.log``; one
+        byte more than the tail limit is returned so ``tail_output`` can tell a
+        truncated log from one that fits exactly.
+        """
+        if reason not in SETUP_REASONS:
+            raise ValueError(f"Unknown workspace setup reason: {reason!r}")
+        step_timeout = int(timeout)
+        if not setup_input_present(self._workspace_dir, AGENT_ENV_SETUP_SCRIPT):
+            return None
+
+        command = (
+            "cd /app/workspace && mkdir -p logs"
+            f" && DEBIAN_FRONTEND=noninteractive CINNA_SETUP_REASON={reason}"
+            " CINNA_WORKSPACE=/app/workspace"
+            f" timeout --kill-after=10s {step_timeout} bash {AGENT_ENV_SETUP_SCRIPT}"
+            f" > {SETUP_LOG_REL} 2>&1"
+            f"; rc=$?; tail -c {OUTPUT_TAIL_BYTES + 1} {SETUP_LOG_REL} 2>/dev/null; exit $rc"
+        )
+        logger.info(f"Running {AGENT_ENV_SETUP_SCRIPT} in {self.container_name} (reason={reason})")
+        return await self.execute_command(command, timeout=step_timeout + 60)
 
     async def get_logs(self, lines: int = 100, follow: bool = False) -> list[str] | AsyncIterator[str]:
         """Get container logs.
@@ -1252,6 +1376,19 @@ class DockerEnvironmentAdapter(EnvironmentAdapter, LocalFilesAccessInterface):
             return self.docker_client.containers.get(self.container_name)
         except docker.errors.NotFound:
             return None
+
+    async def get_container_id(self) -> str | None:
+        """Id of the container, or None when it is missing or Docker can't be asked."""
+        def _get_id() -> str | None:
+            try:
+                return self.docker_client.containers.get(self.container_name).id
+            except docker.errors.NotFound:
+                return None
+            except Exception as e:
+                logger.warning(f"Could not read container id of {self.container_name}: {e}")
+                return None
+
+        return await asyncio.to_thread(_get_id)
 
     async def upload_file_to_agent_env(
         self,
