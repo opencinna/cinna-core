@@ -680,13 +680,17 @@ class EnvironmentAdapter(ABC):
     # === Command Execution ===
 
     @abstractmethod
-    async def execute_command(self, command: str, timeout: int = 60) -> CommandResult:
+    async def execute_command(
+        self, command: str, timeout: int = 60, with_agent_token: bool = False
+    ) -> CommandResult:
         """
         Execute a command in the environment.
 
         Args:
             command: Shell command to execute
             timeout: Command timeout in seconds
+            with_agent_token: Export AGENT_AUTH_TOKEN to the command (read
+                inside the environment from its token file; off by default)
 
         Returns:
             Command result with exit code, stdout, stderr

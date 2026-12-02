@@ -313,7 +313,9 @@ class EnvironmentTestAdapter(EnvironmentAdapter):
 
     # --- Commands ---
 
-    async def execute_command(self, command: str, timeout: int = 60) -> CommandResult:
+    async def execute_command(
+        self, command: str, timeout: int = 60, with_agent_token: bool = False
+    ) -> CommandResult:
         return CommandResult(exit_code=0, stdout="", stderr="")
 
     # --- Logs ---

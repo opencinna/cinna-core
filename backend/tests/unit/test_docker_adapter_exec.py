@@ -625,3 +625,84 @@ async def test_get_container_id_is_none_on_any_other_error(make_adapter, tmp_pat
     adapter.docker_client.containers.get.side_effect = RuntimeError("daemon down")
 
     assert await adapter.get_container_id() is None
+
+
+# --- execute_command(with_agent_token=True) ----------------------------------
+
+
+@pytest.mark.anyio
+async def test_execute_command_with_agent_token_passes_command_as_argv(
+    make_adapter, tmp_path
+):
+    adapter, container = make_adapter(tmp_path)
+
+    await adapter.execute_command("echo 'a b'\nexit 3", timeout=7, with_agent_token=True)
+
+    cmd = container.exec_run.call_args.kwargs["cmd"]
+    assert cmd[:5] == ["timeout", "--kill-after=10s", "7", "sh", "-c"]
+    script = cmd[5]
+    assert "AGENT_AUTH_TOKEN_FILE" in script  # only the path variable is referenced
+    assert cmd[6:] == ["sh", "echo 'a b'\nexit 3"]
+    assert "echo" not in script  # user command is not concatenated into the script
+
+
+@pytest.mark.anyio
+async def test_execute_command_default_has_no_token_prelude(make_adapter, tmp_path):
+    adapter, container = make_adapter(tmp_path)
+
+    await adapter.execute_command("echo hi")
+
+    cmd = container.exec_run.call_args.kwargs["cmd"]
+    assert "AGENT_AUTH_TOKEN" not in " ".join(cmd)
+
+
+@pytest.mark.anyio
+async def test_token_prelude_exports_token_and_keeps_exit_code(make_adapter, tmp_path):
+    """Run the real argv tail under a local ``sh`` against a temp token file."""
+    import os
+    import subprocess
+
+    adapter, container = make_adapter(tmp_path)
+    await adapter.execute_command(
+        'printf "%s|%s" "$AGENT_AUTH_TOKEN" "$#"\necho "q u"; exit 5',
+        with_agent_token=True,
+    )
+    argv = container.exec_run.call_args.kwargs["cmd"][3:]  # drop "timeout ..."
+
+    token_file = tmp_path / "token"
+    token_file.write_text("s3cret-token")
+    env = {**os.environ, "AGENT_AUTH_TOKEN_FILE": str(token_file)}
+    env.pop("AGENT_AUTH_TOKEN", None)
+    proc = subprocess.run(argv, env=env, capture_output=True, text=True)
+    assert proc.returncode == 5
+    assert proc.stdout.startswith("s3cret-token|0")
+    assert "q u" in proc.stdout
+
+    # No token file: the command still runs, without the variable.
+    env["AGENT_AUTH_TOKEN_FILE"] = str(tmp_path / "missing")
+    proc = subprocess.run(argv, env=env, capture_output=True, text=True)
+    assert proc.returncode == 5
+    assert proc.stdout.startswith("|0")
+
+
+@pytest.mark.anyio
+async def test_run_refresh_command_requests_agent_token(monkeypatch):
+    from app.services.dashboards.component_service import ComponentService
+
+    monkeypatch.setattr(
+        "app.services.agents.cli_commands_service.CLICommandsService.get_cached_commands",
+        staticmethod(lambda env: [SimpleNamespace(name="refresh", command="echo hi")]),
+    )
+    calls: list[dict] = []
+
+    class _Adapter:
+        async def execute_command(self, command, timeout=60, with_agent_token=False):
+            calls.append({"command": command, "with_agent_token": with_agent_token})
+            return SimpleNamespace(exit_code=0)
+
+    err = await ComponentService.run_refresh_command(
+        SimpleNamespace(id=uuid.uuid4()), _Adapter(), "/run:refresh"
+    )
+
+    assert err is None
+    assert calls == [{"command": "echo hi", "with_agent_token": True}]

@@ -416,7 +416,9 @@ class ComponentService:
         if command is None:
             return f"The refresh command {command_ref} is not defined in CLI_COMMANDS.yaml."
         try:
-            result = await adapter.execute_command(command, timeout=REFRESH_COMMAND_TIMEOUT_S)
+            result = await adapter.execute_command(
+                command, timeout=REFRESH_COMMAND_TIMEOUT_S, with_agent_token=True
+            )
         except Exception as e:
             logger.info("Dashboard refresh command failed on env %s: %s", environment.id, e)
             return f"The refresh command {command_ref} failed."

@@ -43,6 +43,16 @@ logger = logging.getLogger(__name__)
 # A setup fingerprint: sha256 hex, as written by compute_setup_fingerprint.
 _FINGERPRINT_RE = re.compile(r"^[0-9a-f]{64}$")
 
+# Shell prelude for ``execute_command(with_agent_token=True)``: takes the user
+# command from ``$1`` (then clears the positional args so the command sees none)
+# and exports the token from the mounted file. Only the file path variable is
+# referenced; the token value is never part of any argv.
+_AGENT_TOKEN_PRELUDE = (
+    '__cinna_cmd="$1"; shift; '
+    'if [ -n "$AGENT_AUTH_TOKEN_FILE" ] && [ -r "$AGENT_AUTH_TOKEN_FILE" ]; then '
+    'AGENT_AUTH_TOKEN="$(cat "$AGENT_AUTH_TOKEN_FILE")"; export AGENT_AUTH_TOKEN; fi'
+)
+
 # One apt package token: name with optional =version / :arch. Allowlist, since
 # the list is interpolated into ``sh -c``; must not start with "-" (option).
 # "/" allows target-release syntax (``pkg/bookworm-backports``).
@@ -894,14 +904,29 @@ class DockerEnvironmentAdapter(EnvironmentAdapter, LocalFilesAccessInterface):
                 async for chunk in response.aiter_text():
                     yield chunk
 
-    async def execute_command(self, command: str, timeout: int = 60) -> CommandResult:
+    async def execute_command(
+        self, command: str, timeout: int = 60, with_agent_token: bool = False
+    ) -> CommandResult:
         """Execute command in container.
+
+        ``with_agent_token`` exports ``AGENT_AUTH_TOKEN`` to the command, read
+        inside the container from the file named by ``AGENT_AUTH_TOKEN_FILE``;
+        the token value never passes through this process or the exec argv.
 
         The command runs under coreutils ``timeout`` inside the container (exit
         124 when it fires, a normal result). The blocking Docker exec runs in a
         worker thread and is abandoned after ``timeout + 30`` s as a backstop.
         """
-        cmd = ["timeout", "--kill-after=10s", str(timeout), "sh", "-c", command]
+        if with_agent_token:
+            # The user command is a separate argv element (``$1``), run via
+            # ``eval``, so quoting, multi-line text and the exit code are
+            # untouched by the prelude.
+            cmd = [
+                "timeout", "--kill-after=10s", str(timeout),
+                "sh", "-c", f"{_AGENT_TOKEN_PRELUDE}; eval \"$__cinna_cmd\"", "sh", command,
+            ]
+        else:
+            cmd = ["timeout", "--kill-after=10s", str(timeout), "sh", "-c", command]
         # Backstop only: if it fires, the worker thread stays blocked in
         # exec_run (possible only when the Docker daemon hangs). The
         # in-container ``timeout`` is what actually ends the process.

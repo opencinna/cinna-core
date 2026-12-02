@@ -208,7 +208,7 @@ No dedicated frontend components - the environment core is a backend/container-s
 | `ENV_ID` | Yes | - | Environment UUID |
 | `AGENT_ID` | Yes | - | Agent UUID |
 | `AGENT_AUTH_TOKEN_FILE` | Yes (current templates) | - | Path of the read-only mounted token file (`/run/cinna-secrets/agent_auth_token`) |
-| `AGENT_AUTH_TOKEN` | Legacy | - | Set by the core from the file at boot and before `/chat` and `/chat/stream` (`core/agent_token.py` `export_to_environ`) so child processes and workspace scripts keep working; only a legacy env-delivered token sets it externally |
+| `AGENT_AUTH_TOKEN` | Legacy | - | Set by the core from the file at boot and before `/chat` and `/chat/stream` (`core/agent_token.py` `export_to_environ`) so child processes and workspace scripts keep working; the backend's dashboard refresh exec (`execute_command(with_agent_token=True)`) exports it from the file inside the container; workspace setup execs do not get it; only a legacy env-delivered token sets it externally |
 | `ANTHROPIC_API_KEY` | One of | - | API key (prefix `sk-ant-api*`) |
 | `CLAUDE_CODE_OAUTH_TOKEN` | these | - | OAuth token (prefix `sk-ant-oat*`) |
 | `SDK_ADAPTER_BUILDING` | No | `claude-code/anthropic` | Adapter ID for building mode |
