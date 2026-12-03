@@ -59,9 +59,11 @@ PRE_ALLOWED_TOOLS = frozenset([
     "taskstop", "toolsearch",
     # OpenCode-only built-ins: Code Mode's `execute` (2.x)
     "execute",
-    # DEPRECATED: OpenCode 1.x built-ins, kept while environments on a 1.x
+    # OpenCode `patch` (apply_patch for GPT-family models, still emitted by 2.x).
+    "patch",
+    # DEPRECATED: OpenCode 1.x built-in `list`, kept while environments on a 1.x
     # image still run; drop once the fleet is on image 2.x.
-    "list", "patch",
+    "list",
     # MCP bridge tools (knowledge) — Claude Code form
     "mcp__knowledge__query_integration_knowledge",
     # MCP bridge tools (knowledge) — OpenCode form ({server}_{tool})

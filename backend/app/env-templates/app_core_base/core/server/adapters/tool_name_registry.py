@@ -70,10 +70,12 @@ OPENCODE_MCP_TOOL_NAME_MAP: dict[str, str] = {}
 # OpenCode 2 built-in tool names -> unified lowercase names
 #
 # OpenCode 2 offers: edit glob grep question read shell skill subagent
-# webfetch websearch write execute (probed on 2.2.5). `execute` is OpenCode's
+# webfetch websearch write execute patch todowrite (probed on 2.2.5; `patch`
+# takes {patchText}, `todowrite` takes {todos}). `execute` is OpenCode's
 # Code Mode tool (always offered; core's MCP servers run with codemode off, so
-# their tools stay direct `<server>_<tool>` tools). 1.x's `list`, `patch` and
-# `todowrite` no longer exist.
+# their tools stay direct `<server>_<tool>` tools). 1.x's `list`
+# no longer exists. `patch` is still emitted: OpenCode 2 offers apply_patch, under
+# the name `patch`, to GPT-family models in place of edit/write (seen on 2.2.5).
 # ---------------------------------------------------------------------------
 
 OPENCODE_TOOL_NAME_MAP: dict[str, str] = {
@@ -86,6 +88,7 @@ OPENCODE_TOOL_NAME_MAP: dict[str, str] = {
 OPENCODE_BUILTIN_TOOLS: tuple[str, ...] = (
     "bash", "read", "write", "edit", "glob", "grep",
     "webfetch", "websearch", "task", "skill", "execute",
+    "patch", "todowrite",
 )
 
 CINNA_TASKS_SERVER = "cinna"
@@ -162,9 +165,11 @@ PRE_APPROVED_TOOLS: frozenset[str] = frozenset([
     "taskstop", "toolsearch",
     # OpenCode-only built-ins: Code Mode's `execute` (2.x)
     "execute",
-    # DEPRECATED: OpenCode 1.x built-ins, kept while environments on a 1.x
+    # OpenCode `patch` (apply_patch for GPT-family models, still emitted by 2.x).
+    "patch",
+    # DEPRECATED: OpenCode 1.x built-in `list`, kept while environments on a 1.x
     # image still run; drop once the fleet is on image 2.x.
-    "list", "patch",
+    "list",
     # MCP bridge tools (knowledge) — Claude Code form
     "mcp__knowledge__query_integration_knowledge",
     # MCP bridge tools (knowledge) — OpenCode form ({server}_{tool})

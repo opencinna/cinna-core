@@ -122,6 +122,38 @@ def test_camel_case_inputs_resolve_like_snake_case() -> None:
     assert _lines(tool_only_summary(events)) == ["Edit file: x.py"]
 
 
+def test_opencode_2_path_key_resolves_for_read_write_and_edit() -> None:
+    # OpenCode 2.2.5 sends ``{"path": ...}`` instead of ``file_path``.
+    events = [
+        _tool("read", path="a/b.md"),
+        _tool("write", path="/app/workspace/out/c.md"),
+        _tool("edit", path="/app/workspace/src/d.py"),
+    ]
+    assert _lines(tool_only_summary(events)) == [
+        "Read file: a/b.md",
+        "Write file: out/c.md",
+        "Edit file: src/d.py",
+    ]
+
+
+def test_file_path_wins_over_path_when_both_are_present() -> None:
+    events = [_tool("read", file_path="/app/workspace/win.md", path="lose.md")]
+    assert _lines(tool_only_summary(events)) == ["Read file: win.md"]
+
+
+def test_empty_file_path_falls_back_to_path() -> None:
+    events = [_tool("read", file_path="", path="fallback.md")]
+    assert _lines(tool_only_summary(events)) == ["Read file: fallback.md"]
+
+
+def test_patch_alias_renders_without_the_patch_body() -> None:
+    # OpenCode 2 names its patch tool ``patch`` (input key ``patch_text``).
+    events = [_tool("patch", patch_text="*** Begin Patch\nsecret body")]
+    summary = tool_only_summary(events)
+    assert _lines(summary) == ["Apply patch"]
+    assert "secret body" not in summary
+
+
 def test_generic_fallback_names_the_tool_without_its_input() -> None:
     events = [_tool("mcp__custom__do_thing", payload="secret contents")]
     assert _lines(tool_only_summary(events)) == ["Tool: mcp__custom__do_thing"]

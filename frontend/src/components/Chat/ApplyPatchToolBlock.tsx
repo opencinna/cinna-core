@@ -2,7 +2,7 @@ import { FilePlus, FileEdit, FileMinus, FileText, ChevronDown, ChevronUp } from 
 import { useState, useMemo } from "react"
 
 /**
- * Renders the OpenCode `apply_patch` tool's `patch_text` parameter as a proper
+ * Renders the OpenCode `apply_patch` / `patch` tool's `patch_text` parameter as a proper
  * diff instead of letting the generic tool renderer markdown-flatten it (which
  * collapses newlines and mangles the `***`/`+`/`-` syntax).
  *
@@ -23,6 +23,7 @@ import { useState, useMemo } from "react"
 interface ApplyPatchToolBlockProps {
   patchText: string
   isCompact?: boolean
+  toolName?: string
 }
 
 type LineKind = "add" | "del" | "context" | "hunk"
@@ -207,7 +208,7 @@ function FileDiff({ file }: { file: PatchFile }) {
   )
 }
 
-export function ApplyPatchToolBlock({ patchText, isCompact = false }: ApplyPatchToolBlockProps) {
+export function ApplyPatchToolBlock({ patchText, isCompact = false, toolName = "apply_patch" }: ApplyPatchToolBlockProps) {
   const files = useMemo(() => parsePatch(patchText), [patchText])
 
   // Fallback: unparseable patch → raw monospace block (never markdown).
@@ -218,7 +219,7 @@ export function ApplyPatchToolBlock({ patchText, isCompact = false }: ApplyPatch
         <div className="flex-1 min-w-0">
           <div className="font-medium text-foreground/90 mb-1">
             Using tool:{" "}
-            <code className="font-mono bg-muted px-1.5 py-0.5 rounded text-xs">apply_patch</code>
+            <code className="font-mono bg-muted px-1.5 py-0.5 rounded text-xs">{toolName}</code>
           </div>
           <pre className="text-xs font-mono whitespace-pre-wrap break-words text-foreground/70 overflow-x-auto">
             {patchText}

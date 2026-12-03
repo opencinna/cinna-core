@@ -53,7 +53,8 @@ export function ToolCallBlock({
   }
 
   // Special rendering for Read tool
-  const filePath = getInput("file_path")
+  // OpenCode 2.x read (and possibly write/edit) sends `path` instead.
+  const filePath = getInput("file_path") || getInput("path")
   if (toolNameLower === "read" && filePath) {
     if (isCompact) {
       const fileName = filePath.split("/").pop() || filePath
@@ -78,15 +79,21 @@ export function ToolCallBlock({
     return <WriteToolBlock filePath={filePath} content={writeContent} />
   }
 
-  // Special rendering for OpenCode apply_patch tool — render patch_text as a
-  // proper diff instead of letting the default renderer markdown-flatten it.
+  // Special rendering for OpenCode apply_patch tool (named `apply_patch` or,
+  // on OpenCode 2.x, `patch`) — render patch_text as a proper diff instead of letting the default renderer markdown-flatten it.
   const patchText = getInput("patch_text")
   if (
-    toolNameLower === "apply_patch" &&
+    (toolNameLower === "apply_patch" || toolNameLower === "patch") &&
     typeof patchText === "string" &&
     patchText.trim()
   ) {
-    return <ApplyPatchToolBlock patchText={patchText} isCompact={isCompact} />
+    return (
+      <ApplyPatchToolBlock
+        patchText={patchText}
+        isCompact={isCompact}
+        toolName={toolNameLower}
+      />
+    )
   }
 
   // Special rendering for Edit tool
@@ -206,11 +213,14 @@ export function ToolCallBlock({
     )
   }
 
-  // Special rendering for the Skill tool. OpenCode sends {name}, Claude Code
+  // Special rendering for the Skill tool. OpenCode sends {name} (1.x) or {id} (2.x), Claude Code
   // sends {skill, args} — accept either shape.
   if (toolNameLower === "skill") {
     const skillName =
-      getInput("name") || getInput("skill") || getInput("skill_name")
+      getInput("name") ||
+      getInput("skill") ||
+      getInput("skill_name") ||
+      getInput("id")
     if (typeof skillName === "string" && skillName.trim()) {
       const skillArgs = getInput("args")
       return (

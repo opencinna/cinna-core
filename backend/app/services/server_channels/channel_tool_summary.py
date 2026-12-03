@@ -77,6 +77,11 @@ def _input_value(tool_input: dict[str, Any], snake_key: str) -> Any:
     return tool_input.get(camel_key)
 
 
+def _file_path(tool_input: dict[str, Any]) -> Any:
+    """The file a read/write/edit call targets: ``file_path``, else OpenCode 2's ``path``."""
+    return _input_value(tool_input, "file_path") or tool_input.get("path")
+
+
 def _clean(value: Any) -> str:
     """A value flattened to one safe line. Empty string when it has no text.
 
@@ -122,12 +127,12 @@ def _tool_line(tool_name: str, tool_input: dict[str, Any]) -> str:
     lowered = name.lower()
 
     if lowered == "read":
-        return _labelled("Read file", _short_path(_input_value(tool_input, "file_path")))
+        return _labelled("Read file", _short_path(_file_path(tool_input)))
     if lowered == "write":
-        return _labelled("Write file", _short_path(_input_value(tool_input, "file_path")))
+        return _labelled("Write file", _short_path(_file_path(tool_input)))
     if lowered == "edit":
-        return _labelled("Edit file", _short_path(_input_value(tool_input, "file_path")))
-    if lowered == "apply_patch":
+        return _labelled("Edit file", _short_path(_file_path(tool_input)))
+    if lowered in ("apply_patch", "patch"):
         return "Apply patch"
     if lowered == "bash":
         return _labelled("Run", _clean(_input_value(tool_input, "command")))
