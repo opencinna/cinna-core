@@ -16,6 +16,29 @@ folder role moved, or a manifest field changed meaning; a tool whose major is
 older than the folder's must refuse to operate it and ask to be updated.
 **Minor** bumps are additive and safe to ignore. See "Compatibility" below.
 
+## 1.33.0 — agent roles and the on-request review
+
+Additive, wording only. Every 1.x folder stays valid; no manifest key, schema
+rule, agent template file, helper or tool changes. Existing agents need no action.
+
+Guide 13 now asks, for every new agent, whether it is an **assistant** (works when
+someone talks to it, many copies) or an **autonomous** agent (works on a schedule
+or webhook with nobody present, one instance). A job that is both is built as two
+agents: the autonomous one owns the queue behind its agent API, the assistant adds
+work to it. When the user asks to "review my agent", the builder classifies the
+role, runs that role's checks and reports each finding as a recommendation, with
+no severity levels, and changes nothing until the user picks.
+
+### Added
+
+- **`guides/13-design-patterns.md`** — §12 "Who is this agent? Assistant or
+  autonomous" and §13 "Review an agent" (checks A1–A9 autonomous, B1–B7
+  assistant, C1–C5 both or a pair of agents); two §0 rows, one per section; one
+  "Done when" item.
+- **`START.md`**, **`README.md`**, **`kit.json`** (`design` rung trigger) and the
+  root template's **`AGENTS.md`** (Builder role) name the role step and "review my
+  agent".
+
 ## 1.32.0 — cloud dependency files: system packages and a setup script
 
 Additive. Every 1.x folder stays valid; no manifest key, schema rule, agent template

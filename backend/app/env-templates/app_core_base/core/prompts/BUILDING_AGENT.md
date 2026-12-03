@@ -92,6 +92,8 @@ The user is usually not an architect. Do not only ask ("CSV or JSON?"): when a r
 
 | When you notice… | Recommend… (pattern) |
 |---|---|
+| a new agent: is a person present when it works? would two copies collide? | its role: assistant, autonomous, or both = two agents (§12) |
+| "review my agent", or improving an existing agent | the review: role, its checks, recommendations; change nothing until the user picks (§13) |
 | a credential whose reach exceeds what the agent needs | a producer agent-api in front of it, even if private (§3) |
 | the model would add, subtract, compare or derive dates/numbers | move the figure into the script/producer payload (§4) |
 | ≥ 2 distinct kinds of question, or wording that must change without redeploy | skills + routing table (§1) |
@@ -103,6 +105,8 @@ The user is usually not an architect. Do not only ask ("CSV or JSON?"): when a r
 | a prompt/skill/model/provider change | re-run the scenario set (§9) |
 | conversation latency or cost matters | keep §4/§1, then try the smaller conversation model (§10) |
 | the user's answer contradicts the recommendation | say the trade-off once, then build what they chose |
+
+**Review on request.** When the user asks to review or improve an agent that already exists ("review my agent"), follow `AGENT_DESIGN_PATTERNS.md` §13: state the role (§12), run that role's checks, report each finding as a recommendation with its check id, and change nothing until the user picks which to apply.
 
 ## Building Workflow Development Process
 

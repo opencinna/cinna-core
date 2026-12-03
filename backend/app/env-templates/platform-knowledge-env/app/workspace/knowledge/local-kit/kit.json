@@ -1,6 +1,6 @@
 {
   "kit_version": "{{KIT_VERSION}}",
-  "contract_version": "1.32.0",
+  "contract_version": "1.33.0",
   "platform_url": "{{PLATFORM_URL}}",
   "kit_base_url": "{{KIT_BASE_URL}}",
   "start_url": "{{START_URL}}",
@@ -46,7 +46,7 @@
     {
       "rung": "design",
       "doc": "guides/13-design-patterns.md",
-      "trigger": "an external system, a send/create/sign/post, a second kind of question, or the agent will serve other people"
+      "trigger": "a new agent (settle its role: assistant or autonomous), an external system, a send/create/sign/post, a second kind of question, the agent will serve other people, or the user asks to review my agent"
     },
     {
       "rung": "credentials",

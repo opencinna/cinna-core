@@ -5,7 +5,8 @@
 The `design` rung fires: the agent reaches an external system; sends, creates,
 signs or posts something; answers more than one kind of question; or will be used
 by someone other than the person building it. Read §0 during the interview for
-every new agent, before the first script.
+every new agent, before the first script; it settles the role (§12). For "review
+my agent", follow §13.
 
 These patterns come from agents running in production. Each exists because its
 absence once produced a wrong number, an exposed field, a double send, or an
@@ -27,6 +28,8 @@ question and no external system needs none of this.
 
 | When you notice… | Recommend… (pattern) |
 |---|---|
+| a new agent: is a person present when it works? would two copies collide? | its role: assistant, autonomous, or both = two agents (§12) |
+| "review my agent", or improving an existing agent | the review: role, its checks, recommendations; change nothing until the user picks (§13) |
 | a credential whose reach exceeds what the agent needs | a producer agent-api in front of it, even if private (§3) |
 | the model would add, subtract, compare or derive dates/numbers | move the figure into the script/producer payload (§4) |
 | ≥ 2 distinct kinds of question, or wording that must change without redeploy | skills + routing table (§1) |
@@ -448,10 +451,96 @@ When the agent carries business rules someone could argue with, add
 the confirmed decision) mirrored one-to-one into constants in a single `rules.py`,
 and a "where the build deviates" log instead of silent edits.
 
+## 12. Who is this agent? Assistant or autonomous
+
+The agent is a person hired for the job, with a person's limits: one place, one
+job (ten given the same job without rules collide); it knows and reports only what
+it was told; it acts under somebody's name and keys; unwatched, its stopping goes
+unnoticed.
+
+| | Assistant (co-pilot) | Autonomous agent |
+|---|---|---|
+| Works when | someone talks to it | on a schedule or webhook, nobody present |
+| Needs | a channel to its users | a way to reach a human when something is wrong |
+| Copies | many, one per user (a bundle) | one instance |
+| Schedules | none, or on the user's own data | yes, on shared queues |
+| Acts as | the user in front of it | itself, with the narrowest access that does the job |
+| Risky actions | confirm with the user first (§6) | nobody to ask: limits and `--dry-run` in the script |
+
+Ask: *is a person present when it works?* and *would two copies of it get in each
+other's way?*
+
+**Both answers at once → two agents.** Sending a document for signature and
+archiving it once signed: the assistant takes recipient and message from the user
+and sends; the autonomous agent checks on a schedule for signed documents and
+archives them. The autonomous agent owns the queue and exposes it through its
+agent API (§3); the assistant holds a connection and adds work to it. One agent
+is enough when the whole job happens in the conversation, or entirely without one.
+Record the role and why in `docs/AGENT_DEVELOPMENT.md` (§11).
+
+*Locally:* classify before the first schedule or credential slot goes into the
+manifest. *In the cloud:* the same, before the first schedule or credential is
+configured.
+
+## 13. Review an agent
+
+On "review my agent", or a request to improve one:
+
+| Step | Do |
+|---|---|
+| 1. Read | prompts, manifest or configuration (schedules, webhooks, credential slots and their provider), scripts, `STATUS.md`, agent API policy, whether it is or will be a bundle |
+| 2. Classify | the role in one sentence and why (§12); if both, say so first |
+| 3. Check | that role's checks below; skip one whose trigger is absent |
+| 4. Report | per finding: check id, what was found (file or setting), the risk in one sentence using the person, recommendation, cost. No severity: the user decides |
+| 5. Wait | change nothing; ask which to apply |
+| 6. Record | role, findings, declined items with reasons in `docs/AGENT_DEVELOPMENT.md` |
+
+**Autonomous**
+
+| # | Look for | Why (the person) | Recommend |
+|---|---|---|---|
+| A1 | no path from "something is wrong" to a human | a night worker with no phone | a rarely used reach-out channel the builder picks for the job, saying why, and naming its reader: a failed check opens a session that declares an error (the platform emails its owner); `STATUS.md` with `status: error`; a message or summary email the agent sends |
+| A2 | status written only on failure, or never | nobody notices a worker who stops coming | stamp `STATUS.md` every run (§7); nothing on the platform alerts when `STATUS.md` stops changing, so add a watcher: second schedule, dashboard tile, status-endpoint monitor, summary email |
+| A3 | a schedule on a shared queue or mailbox in a bundle, or a future one | the same job given to ten people | bundle schedules run on every install: keep it in a single-instance agent; a bundle keeps only schedules on the user's own data |
+| A4 | runs can overlap or repeat an action | two shifts taking the same ticket | claim first, idempotency key, audit row per attempt (§5, §6) |
+| A5 | reads outside content (documents, mail, web, webhook payloads) with a credential broader than the job | a temp with the master key who opens every letter | it can be talked into things: the credential goes behind a producer agent API with only the needed operations (§3) |
+| A6 | an unattended prompt asks, waits for confirmation, or uses a tool needing approval | nobody is there to answer | self-contained prompt; decisions in the script; `--dry-run`; hard limits (max items, max amount per run) |
+| A7 | depends on an expiring login or one person's account | the job stops when the badge expires | the script detects the failed login and reports it through A1: what to renew, where |
+| A8 | a frequent schedule starting a model session each time | paying for a meeting every five minutes | `script_trigger` with the `OK` contract: the model runs only when there is work (§7) |
+| A9 | a webhook starts a prompt session with the raw payload | acting on an unsigned letter | a script webhook validates and queues; the model sees validated fields only |
+
+**Assistant**
+
+| # | Look for | Why (the person) | Recommend |
+|---|---|---|---|
+| B1 | no channel, or not shared with its intended users | a helper with no desk | a channel (chat, MCP, chat app or email channel, identity routing, desktop); grant access or publish a bundle |
+| B2 | every user acts through one credential provided by the publisher | all signing with the manager's name | users bring their own credential, or work goes through an agent API: the platform identifies the caller, the producer's owner assigns per-user scopes. A publisher credential, even a writing one, fits only when the agent acts as itself, like a bot, and its description says so |
+| B3 | per-user data in bundle-owned folders | personal notes in the shared binder | `app-data/`; an applied update replaces bundle-owned folders (§5) |
+| B4 | send, sign, post or delete without asking | signing for you without showing you the page | a gate showing exactly what goes out (§6) |
+| B5 | a schedule on shared data | see A3 | move it to an autonomous agent |
+| B6 | description says what it is, not when to call it; no Details page | a vague job title | a description for routing; `docs/AGENT_DETAILS.html` or `.md` (guide 16) |
+| B7 | used by others, no test scenarios | trained once, never checked | `docs/test_scenarios/` (§9) |
+
+**Both, and pairs of agents**
+
+| # | Look for | Why (the person) | Recommend |
+|---|---|---|---|
+| C1 | one agent that talks to users and works a queue | front desk and night shift in one person | split (§12) |
+| C2 | two agents handing work over by shared files or "remembering" | a hand-off with no ticket | the autonomous agent's agent API is the queue |
+| C3 | the user never hears how the background step ended | "I'll take care of it", then silence | the assistant asks the queue; on failure the autonomous agent reaches the owner (A1) |
+| C4 | nobody sees the queue grow while the autonomous agent is off | mail piling up behind a closed door | queue depth and oldest item in `STATUS.md`; the assistant mentions a backlog when asked |
+| C5 | the same agent prepares and approves | marking your own homework | approval stays with a person or a second agent |
+
+*Locally:* the manifest, `scripts/`, `docs/`, `app-data/storage/STATUS.md`. *In
+the cloud:* `/app/workspace/`; schedules, webhooks and credential providers are
+configuration: ask the user for what you cannot see.
+
 ## Done when
 
 - Every §0 row that fired was recommended with its reason, and the decision is in
   `docs/AGENT_DEVELOPMENT.md`.
+- The role is in `docs/AGENT_DEVELOPMENT.md`; a job that is both is two agents
+  (§12). A review applied only what the user picked (§13).
 - The workflow prompt is scope plus routing; every skill `description` names its
   triggers and what it is not for; every `SKILL.md` ends with a pre-answer reminder.
 - No conversational agent holds a credential with more reach than it needs.

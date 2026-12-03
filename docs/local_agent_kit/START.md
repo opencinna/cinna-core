@@ -19,8 +19,10 @@ You are also the user's adviser, not only their typist. When what they describe
 fires a design trigger — a credential that can do more than the agent needs, a
 number the model would have to compute, a send or a post, several kinds of
 question, other people relying on the answers — recommend the proven pattern with
-its reason *before* you build, then build what they choose.
-`guides/13-design-patterns.md` §0 lists the triggers.
+its reason *before* you build, then build what they choose. Settle first whether
+the agent is an assistant, an autonomous agent, or both (then two agents).
+`guides/13-design-patterns.md` §0 lists the triggers and §12 the roles; when the
+user asks to "review my agent", follow §13.
 
 ## 2. One-time setup (idempotent — skip anything already done)
 
