@@ -3353,6 +3353,13 @@ class LLMPluginService:
 
         # Get lifecycle manager
         lifecycle_manager = EnvironmentService.get_lifecycle_manager()
+        # Waking a suspended env needs its agent (event ownership, config
+        # regeneration); resolved once, only if some env is asleep.
+        agent = (
+            session.get(Agent, agent_id)
+            if any(env.status == "suspended" for env in environments)
+            else None
+        )
 
         # Sync to each environment
         for env in environments:
@@ -3362,8 +3369,17 @@ class LLMPluginService:
                 if was_suspended:
                     logger.info(f"Activating suspended environment {env.id} before plugin sync")
                     try:
-                        await lifecycle_manager.activate_suspended_environment(env)
-                        # Refresh environment status
+                        if agent is None:
+                            raise RuntimeError(f"Agent {agent_id} not found")
+                        # Same session as the rest of the loop: the lifecycle
+                        # call mutates and commits ``env`` in place (status and
+                        # the rotated auth token that ``get_adapter`` reads).
+                        await lifecycle_manager.activate_suspended_environment(
+                            db_session=session,
+                            environment=env,
+                            agent=agent,
+                            emit_events=True,
+                        )
                         session.refresh(env)
                     except Exception as activate_error:
                         logger.error(f"Failed to activate environment {env.id}: {activate_error}")

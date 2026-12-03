@@ -21,6 +21,10 @@ Scenarios:
      apart from ``failed_syncs``, the operation still reports ``success``
      (the link write genuinely happened), and the plugin is really installed.
      A transport failure on the same route is still a failure.
+  4. Plugin install into a *suspended* environment — the container is woken
+     before the push (``activated_and_synced``, ``was_suspended=True``) and is
+     left running; a suspended pre-feature container is woken, reported
+     ``unsupported`` and put back to sleep, since no retry can help it.
 
 Test seam:
   ``EnvironmentTestAdapter.unsupported_endpoints`` — naming an env-core route
@@ -40,7 +44,7 @@ from tests.stubs.environment_adapter_stub import EnvironmentTestAdapter
 from tests.utils.addons import addons_by_name, get_agent_addons
 from tests.utils.agent import create_agent_via_api, get_agent
 from tests.utils.background_tasks import drain_tasks
-from tests.utils.environment import stop_environment
+from tests.utils.environment import get_environment, stop_environment
 from tests.utils.llm_plugin import (
     create_marketplace,
     install_agent_plugin,
@@ -352,6 +356,116 @@ def test_an_unsupported_environment_is_counted_apart_from_a_failed_one(
     )
     assert resp["success"] is False, resp
     assert resp["environments_synced"][0]["status"] == "error", resp
+
+
+# ── Scenario 4: a sleeping container is woken for the push ─────────────────
+
+
+def _suspend(client: TestClient, headers: dict[str, str], env_id: str) -> None:
+    r = client.post(f"{API}/environments/{env_id}/suspend", headers=headers)
+    assert r.status_code == 200, r.text
+    assert get_environment(client, headers, env_id)["status"] == "suspended"
+
+
+def test_installing_into_a_suspended_environment_wakes_it_first(
+    client: TestClient,
+    superuser_token_headers: dict[str, str],
+    patch_environment_adapter,
+) -> None:
+    """
+    Plugin sync targets running *and* suspended environments; a suspended one
+    is activated before the manifest is pushed.
+
+    Phases:
+      1. Agent + marketplace plugin; the environment is suspended.
+      2. Install → the env entry is ``activated_and_synced`` with
+         ``was_suspended=True``; the manifest reached a container that was
+         running at the time; the environment stays running afterwards.
+      3. A second agent whose container predates ``/config/plugins`` is
+         suspended → install wakes it, reports ``unsupported``, and puts it
+         back to sleep: that branch is permanent, so staying awake buys nothing.
+    """
+    # ── Phase 1: a sleeping environment ──────────────────────────────────
+    adapter = _install_adapter(patch_environment_adapter)
+    agent = create_agent_via_api(client, superuser_token_headers, name="Asleep")
+    agent_id = agent["id"]
+    drain_tasks()
+    env_id = get_agent(client, superuser_token_headers, agent_id)[
+        "active_environment_id"
+    ]
+
+    marketplace = create_marketplace(client, superuser_token_headers)
+    plugin = seed_marketplace_plugin(
+        client, superuser_token_headers, marketplace["id"], name="reporting"
+    )
+
+    push_statuses: list[str] = []
+    push = adapter.set_plugins
+
+    async def _recording_push(manifest: dict) -> list[dict]:
+        push_statuses.append(await adapter.get_status())
+        return await push(manifest)
+
+    adapter.set_plugins = _recording_push
+
+    _suspend(client, superuser_token_headers, env_id)
+    starts = adapter.start_calls
+
+    # ── Phase 2: install wakes it, then syncs ────────────────────────────
+    resp = install_agent_plugin(
+        client, superuser_token_headers, agent_id, plugin["id"]
+    )
+
+    synced = resp["environments_synced"]
+    assert len(synced) == 1, synced
+    assert synced[0]["status"] == "activated_and_synced", (
+        f"a suspended environment must be woken, not reported as failed: {synced}"
+    )
+    assert synced[0]["was_suspended"] is True, synced
+    assert synced[0]["error_message"] is None, synced
+    assert resp["successful_syncs"] == 1, resp
+    assert resp["failed_syncs"] == 0, resp
+    assert resp["success"] is True, resp
+
+    assert adapter.start_calls == starts + 1, "the container was started once"
+    # Activation may push the manifest itself before the sync's own push; the
+    # contract is only that no push ever lands on a stopped container.
+    assert push_statuses and set(push_statuses) == {"running"}, (
+        f"the manifest must reach a running container: {push_statuses}"
+    )
+    assert [p["plugin_name"] for p in adapter.plugins_set["plugins"]] == [
+        "reporting"
+    ], adapter.plugins_set
+    assert get_environment(client, superuser_token_headers, env_id)[
+        "status"
+    ] == "running"
+
+    # ── Phase 3: a sleeping pre-feature container goes back to sleep ─────
+    old_adapter = _install_adapter(patch_environment_adapter)
+    old = create_agent_via_api(client, superuser_token_headers, name="Old-Asleep")
+    old_id = old["id"]
+    drain_tasks()
+    old_env_id = get_agent(client, superuser_token_headers, old_id)[
+        "active_environment_id"
+    ]
+    _suspend(client, superuser_token_headers, old_env_id)
+    old_starts = old_adapter.start_calls
+    old_adapter.unsupported_endpoints = {PLUGINS_ROUTE}
+
+    resp = install_agent_plugin(
+        client, superuser_token_headers, old_id, plugin["id"]
+    )
+
+    synced = resp["environments_synced"]
+    assert len(synced) == 1, synced
+    assert synced[0]["status"] == "unsupported", synced
+    assert synced[0]["was_suspended"] is True, synced
+    assert resp["unsupported_syncs"] == 1, resp
+    assert resp["failed_syncs"] == 0, resp
+    assert old_adapter.start_calls == old_starts + 1, "it was woken to find out"
+    assert get_environment(client, superuser_token_headers, old_env_id)[
+        "status"
+    ] == "suspended", "a permanent failure must not leave the container awake"
 
 
 # ── Guards ─────────────────────────────────────────────────────────────────
