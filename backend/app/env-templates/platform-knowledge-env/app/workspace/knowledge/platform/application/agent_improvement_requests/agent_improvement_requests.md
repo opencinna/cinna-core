@@ -136,7 +136,7 @@ There is no withdrawal path in v1. The only mutation surface after creation is t
 The same row, inbox, events and archive also carry a second kind of request: a **capability request** filed by a *caller of an agent's REST API* ([Agent REST API](../../agents/agent_api/agent_api.md#capability-requests)) who found the API lacks something. Instead of a frozen session it holds a typed payload: a title, the need, an optional proposed endpoint (method, path, parameters, response fields), example request/response and the API version the caller saw.
 
 - **Requester** is the identified API caller (the person behind the consumer agent or issued key). **Owner/recipient** is the producer agent's owner. The consumer agent, when the identity token names one the caller owns, is recorded as the source agent (attribution only).
-- **Same triage as a session request**: status `new` → `in_progress` → `completed` / `declined`, an owner resolution note visible to the requester, archive download, delete. The producer's building agent can also read and close them through the `api_requests_*` tools; the owner can hand one to a building session with **Start building session** in the detail dialog.
+- **Same triage as a session request**: status `new` → `in_progress` → `completed` / `declined`, an owner resolution note visible to the requester, archive download, delete. Setting `completed` on a capability request also triggers a best-effort background refresh of the producer's cached API spec and policy (it does not guarantee a fresh spec at that moment; see [Agent REST API](../../agents/agent_api/agent_api.md)). The producer's building agent can also read and close them through the `api_requests_*` tools; the owner can hand one to a building session with **Start building session** in the detail dialog.
 - **Rate limits** (rolling 24 hours, counted in the database, soft under concurrency): 10 per caller per producer and 30 per caller overall; over the limit answers 429 with `Retry-After`. These are separate from the session limits (5 per session, 20 per user per day).
 - **Scrubbed**: every string of the caller-authored payload is run through the secret scrubber (the caller's bearer and identity token, and the consumer agent's credential secrets), not just transcript keys.
 - **Actionable validation errors**: a malformed body is refused with 422 whose `detail` is `{message, errors, expected}` (the expected body shape included), so a caller can correct and retry.
@@ -180,6 +180,8 @@ Inaccessible request ids answer **404, not 403** — a 403 would confirm the id 
 - **No direct file attachment** on the request itself.
 
 ## Changelog
+
+- Completing an `agent_api` request schedules a best-effort producer spec/policy refresh.
 
 - Owner email: external requests now queue an `improvement_requests` digest notification (sent at most every ~20 minutes, opt-out in Settings → Notifications). The WebSocket event and card badge remain the live signal.
 - Added `kind` (`session` | `agent_api`): capability requests from callers of an agent's REST API land in the producer owner's inbox; card rows show a kind flag and the detail dialog gains an Endpoint tab and **Start building session**.
