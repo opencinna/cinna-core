@@ -219,18 +219,42 @@ async def _agent_api_reload_watcher() -> None:
     which must work even when no child is running (lazy spawn).
     """
     try:
-        from core.cinna_api.supervisor import agent_api_supervisor, AGENT_API_DIR
+        from core.cinna_api.supervisor import (
+            AGENT_API_DIR,
+            AGENT_API_VENV,
+            POLICY_FILE,
+            REQUIREMENTS_FILE,
+            agent_api_supervisor,
+        )
     except Exception as exc:
         logger.warning("agent_api reload watcher disabled: %s", exc)
         return
 
     def _dir_signature() -> tuple:
-        """Coarse signature of the agent_api tree (paths + mtimes)."""
+        """Coarse signature of the agent_api tree (paths + mtimes).
+
+        Covers the ``*.py`` sources plus ``requirements.txt`` (a dependency
+        change alone must re-harvest; the harvest rebuilds the venv) and
+        ``policy.yaml`` (the backend re-caches the policy with the spec). The
+        isolated ``.venv`` is pruned: its site-packages are not agent source,
+        and a venv rebuild would otherwise trigger a second, redundant notify.
+        """
         try:
             if not AGENT_API_DIR.is_dir():
                 return ()
+            watched: list[Path] = []
+            for root, dirnames, filenames in os.walk(AGENT_API_DIR):
+                root_path = Path(root)
+                dirnames[:] = [
+                    d for d in dirnames if root_path / d != AGENT_API_VENV
+                ]
+                watched.extend(
+                    root_path / name for name in filenames if name.endswith(".py")
+                )
+            watched.sort()
+            watched.extend(f for f in (REQUIREMENTS_FILE, POLICY_FILE) if f.is_file())
             entries = []
-            for p in sorted(AGENT_API_DIR.rglob("*.py")):
+            for p in watched:
                 try:
                     entries.append((str(p), p.stat().st_mtime))
                 except FileNotFoundError:
@@ -239,7 +263,11 @@ async def _agent_api_reload_watcher() -> None:
         except Exception:
             return ()
 
-    prev = _dir_signature()
+    # Start from an empty baseline so a tree already present at startup counts
+    # as a change: edits synced while env-core was down (env woken after a
+    # sync, a request completed while suspended) must still reach the backend.
+    # The first poll marks it pending and the settled poll after it notifies.
+    prev: tuple = ()
     pending = False  # a change is observed but writes may still be in flight
     logger.info("Agent API reload watcher started")
 

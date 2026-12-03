@@ -682,6 +682,35 @@ class AgentApiService:
             )
 
     @staticmethod
+    async def handle_environment_activated(event_data: dict) -> None:
+        """
+        ``ENVIRONMENT_ACTIVATED`` handler: re-harvest the spec once the env is
+        ``running``.
+
+        env-core's own startup notify can arrive while the backend still shows
+        the env as ``starting`` (workspace setup runs before the status flips),
+        and ``refresh_spec_cache`` skips a non-running env — so edits synced
+        while the env was down would otherwise stay stale until Refresh. Only
+        for agents with ``agent_api_enabled``. Runs as a detached event-handler
+        task (never delays the transition); best-effort, never raises.
+        """
+        try:
+            meta = event_data.get("meta") or {}
+            environment_id = meta.get("environment_id")
+            if not environment_id:
+                return
+            env_id = uuid.UUID(str(environment_id))
+            with create_session() as session:
+                env = session.get(AgentEnvironment, env_id)
+                agent = session.get(Agent, env.agent_id) if env else None
+                if agent is None or not agent.agent_api_enabled:
+                    return
+        except Exception as e:
+            logger.debug("agent_api activation refresh swallowed: %s", e)
+            return
+        await AgentApiService.refresh_spec_cache(env_id)
+
+    @staticmethod
     def _fire_status_changed_event(
         agent_id: uuid.UUID,
         environment_id: uuid.UUID,

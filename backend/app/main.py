@@ -417,6 +417,15 @@ async def lifespan(app: FastAPI):
                 handler=handler,
             )
 
+    # Agent REST API: re-harvest the producer spec once an env is running
+    # (start / activate / rebuild / status repair all emit ENVIRONMENT_ACTIVATED).
+    from app.services.agent_api.agent_api_service import AgentApiService
+
+    event_service.register_handler(
+        event_type=EventType.ENVIRONMENT_ACTIVATED,
+        handler=AgentApiService.handle_environment_activated,
+    )
+
     # Activity service handlers for streaming lifecycle
     event_service.register_handler(
         event_type=EventType.STREAM_STARTED,

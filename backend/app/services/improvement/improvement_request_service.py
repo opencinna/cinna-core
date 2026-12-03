@@ -42,6 +42,7 @@ from app.models.improvement.agent_improvement_request import (
     IMPROVEMENT_SOURCE_COMMAND,
     IMPROVEMENT_SOURCE_WEB_UI,
     IMPROVEMENT_STATUSES,
+    IMPROVEMENT_STATUS_COMPLETED,
     IMPROVEMENT_STATUS_NEW,
     ImprovementContextPublic,
     ImprovementRequestDetailPublic,
@@ -1057,7 +1058,42 @@ class ImprovementRequestService:
         await ImprovementRequestService._emit(
             EventType.IMPROVEMENT_REQUEST_UPDATED, request
         )
+        if (
+            status == IMPROVEMENT_STATUS_COMPLETED
+            and request.kind == IMPROVEMENT_KIND_AGENT_API
+        ):
+            ImprovementRequestService._schedule_producer_spec_refresh(db, request)
         return request
+
+    @staticmethod
+    def _schedule_producer_spec_refresh(
+        db: DBSession, request: AgentImprovementRequest
+    ) -> None:
+        """Re-harvest the producer's spec + policy in the background.
+
+        A completed capability request tells the consumer to re-read the spec,
+        so don't leave that read to the in-container reload watcher alone.
+        Best-effort and non-blocking: ``refresh_spec_cache`` opens its own
+        session, skips an env that is not running (never wakes it) and never
+        raises. Never fails the status update.
+        """
+        try:
+            from app.services.agent_api.agent_api_service import AgentApiService
+            from app.utils import create_task_with_error_logging
+
+            target = db.get(Agent, request.target_agent_id)
+            if target is None or target.active_environment_id is None:
+                return
+            create_task_with_error_logging(
+                AgentApiService.refresh_spec_cache(target.active_environment_id),
+                task_name=f"agent_api_spec_refresh_{request.id}",
+            )
+        except Exception as e:  # noqa: BLE001 — the row is already committed
+            logger.warning(
+                "Failed to schedule producer spec refresh for request %s: %s",
+                request.id,
+                e,
+            )
 
     @staticmethod
     def delete(

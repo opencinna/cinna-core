@@ -56,6 +56,9 @@ SDK_PARENT_DIR = os.getenv("CINNA_API_SDK_PARENT", "/app/core")
 # requirements.txt IS present, its deps are installed into a SEPARATE venv
 # (agent_api/.venv) via ``uv`` so they cannot clobber env-core's own runtime.
 REQUIREMENTS_FILE = AGENT_API_DIR / "requirements.txt"
+# Declarative guardrails the backend reads alongside the spec (watched by the
+# env-core reload watcher so a policy change is re-cached too).
+POLICY_FILE = AGENT_API_DIR / "policy.yaml"
 AGENT_API_VENV = AGENT_API_DIR / ".venv"
 # Bound the install so a slow/huge requirements file can't hang a consumer's
 # first call indefinitely.
@@ -77,12 +80,26 @@ def _import_httpx():
         return None
 
 
+class VenvSetupError(RuntimeError):
+    """``_ensure_venv`` could not create the venv or install requirements."""
+
+
 class AgentApiSupervisor:
     """Supervises the lazily-spawned uvicorn child serving the agent REST API."""
 
     def __init__(self) -> None:
         self._process: asyncio.subprocess.Process | None = None
         self._start_lock = asyncio.Lock()
+        # Serializes harvests (venv rebuild + import) so concurrent triggers
+        # (reload watcher, Refresh, a completed capability request) never
+        # rebuild the venv in parallel and always run against the latest tree.
+        # Separate from ``_start_lock`` so a harvest never blocks a spawn.
+        self._harvest_lock = asyncio.Lock()
+        # Serializes ``_ensure_venv`` (hash check → rebuild → marker write):
+        # a spawn (under ``_start_lock``) and a harvest (under
+        # ``_harvest_lock``) may both need the venv at once and must never run
+        # two ``uv venv`` on the same ``agent_api/.venv``.
+        self._venv_lock = asyncio.Lock()
         self._last_activity: float = 0.0
         self._reaper_task: asyncio.Task | None = None
         self._boot_error: str | None = None
@@ -168,8 +185,12 @@ class AgentApiSupervisor:
         Runs ``python -m core.cinna_api.harvest`` in a short-lived subprocess.
         On success returns the spec dict and clears any prior boot error. On
         failure records the boot error and raises RuntimeError with the captured
-        traceback.
+        traceback. Calls are serialized by ``_harvest_lock``.
         """
+        async with self._harvest_lock:
+            return await self._harvest_spec_locked()
+
+    async def _harvest_spec_locked(self) -> dict:
         # Clear stale source bytecode so the fresh subprocess re-imports the
         # current source (defeats CPython's mtime-collision .pyc reuse) — this
         # is what lets `refresh` actually pick up a fix instead of re-importing
@@ -192,13 +213,18 @@ class AgentApiSupervisor:
         # ``/app/.venv`` via ``fastapi run``). A venv-install failure here is
         # recorded as the boot error and surfaced to the owner.
         python_cmd = sys.executable
+        # Only THIS call's install failure aborts the harvest: ``_ensure_venv``
+        # raises it rather than going through the shared ``_boot_error``, so a
+        # stale error from an earlier harvest or the child never blocks a fresh
+        # harvest. Every exit path below records its own outcome.
         try:
             venv_python = await self._ensure_venv()
+        except VenvSetupError as exc:
+            self._boot_error = str(exc)
+            raise RuntimeError(self._boot_error) from exc
         except Exception as exc:
             self._boot_error = f"agent_api venv setup failed: {exc}"
             raise RuntimeError(self._boot_error) from exc
-        if self._boot_error:
-            raise RuntimeError(self._boot_error)
         if venv_python is not None:
             python_cmd = str(venv_python)
             env["VIRTUAL_ENV"] = str(AGENT_API_VENV)
@@ -280,12 +306,13 @@ class AgentApiSupervisor:
         uvicorn_cmd = [sys.executable, "-m", "uvicorn"]
         try:
             venv_python = await self._ensure_venv()
+        except VenvSetupError as exc:
+            # Install failure (already logged by _run_bounded).
+            self._boot_error = str(exc)
+            return
         except Exception as exc:  # defensive — never let venv setup crash env-core
             self._boot_error = f"agent_api venv setup failed: {exc}"
             logger.error(self._boot_error)
-            return
-        if self._boot_error:
-            # _ensure_venv recorded an install failure.
             return
         if venv_python is not None:
             # Run the child from the venv's interpreter so agent deps are
@@ -316,8 +343,10 @@ class AgentApiSupervisor:
         Ensure the isolated agent-deps venv exists and is up to date.
 
         Returns the venv's python path when a venv is in use, or None for the
-        zero-install fast path (no requirements.txt). On install failure, records
-        ``self._boot_error`` and returns None (caller bails without spawning).
+        zero-install fast path (no requirements.txt). On install failure raises
+        ``VenvSetupError`` carrying the message; it never touches the shared
+        ``self._boot_error`` (the caller records it), so a concurrent writer
+        such as ``_drain_stderr`` cannot be mistaken for this call's failure.
 
         The venv is built with ``--system-site-packages`` so the base image's
         fastapi/uvicorn/httpx/pydantic remain importable; only the agent's extra
@@ -329,6 +358,14 @@ class AgentApiSupervisor:
             # requirements.txt that was since deleted, leave it (harmless) but
             # don't use it.
             return None
+
+        async with self._venv_lock:
+            return await self._ensure_venv_locked()
+
+    async def _ensure_venv_locked(self) -> Path | None:
+        """Body of ``_ensure_venv``; caller holds ``_venv_lock``."""
+        if not REQUIREMENTS_FILE.is_file():
+            return None  # deleted while waiting for the lock
 
         req_text = REQUIREMENTS_FILE.read_bytes()
         req_hash = hashlib.sha256(req_text).hexdigest()
@@ -343,13 +380,13 @@ class AgentApiSupervisor:
                 pass  # fall through and rebuild
 
         # (Re)create the venv and install deps via uv, time-bounded.
-        ok = await self._run_bounded(
+        error = await self._run_bounded(
             ["uv", "venv", "--system-site-packages", str(AGENT_API_VENV)],
             "create venv",
         )
-        if not ok:
-            return None
-        ok = await self._run_bounded(
+        if error:
+            raise VenvSetupError(error)
+        error = await self._run_bounded(
             [
                 "uv", "pip", "install",
                 "--python", str(venv_python),
@@ -357,8 +394,8 @@ class AgentApiSupervisor:
             ],
             "install requirements",
         )
-        if not ok:
-            return None
+        if error:
+            raise VenvSetupError(error)
 
         try:
             _VENV_REQ_HASH_FILE.write_text(req_hash)
@@ -367,8 +404,11 @@ class AgentApiSupervisor:
         logger.info("agent_api: isolated venv ready (%s)", AGENT_API_VENV)
         return venv_python
 
-    async def _run_bounded(self, cmd: list[str], what: str) -> bool:
-        """Run a venv/install command with a hard timeout; record boot error on failure."""
+    async def _run_bounded(self, cmd: list[str], what: str) -> str | None:
+        """Run a venv/install command with a hard timeout.
+
+        Returns None on success, or the (logged) error message on failure.
+        """
         try:
             proc = await asyncio.create_subprocess_exec(
                 *cmd,
@@ -380,26 +420,26 @@ class AgentApiSupervisor:
                 proc.communicate(), timeout=VENV_INSTALL_TIMEOUT
             )
         except asyncio.TimeoutError:
-            self._boot_error = (
+            error = (
                 f"agent_api dependency {what} timed out after {VENV_INSTALL_TIMEOUT}s"
             )
-            logger.error(self._boot_error)
-            return False
+            logger.error(error)
+            return error
         except FileNotFoundError:
-            self._boot_error = "agent_api venv requires 'uv' which is not available"
-            logger.error(self._boot_error)
-            return False
+            error = "agent_api venv requires 'uv' which is not available"
+            logger.error(error)
+            return error
         except Exception as exc:
-            self._boot_error = f"agent_api dependency {what} failed to launch: {exc}"
-            logger.error(self._boot_error)
-            return False
+            error = f"agent_api dependency {what} failed to launch: {exc}"
+            logger.error(error)
+            return error
 
         if proc.returncode != 0:
             tail = stderr.decode("utf-8", errors="replace")[-2000:]
-            self._boot_error = f"agent_api dependency {what} failed:\n{tail}"
-            logger.error(self._boot_error)
-            return False
-        return True
+            error = f"agent_api dependency {what} failed:\n{tail}"
+            logger.error(error)
+            return error
+        return None
 
     async def _drain_stderr(self) -> None:
         """Keep a bounded tail of the child's stderr for boot-error capture.
