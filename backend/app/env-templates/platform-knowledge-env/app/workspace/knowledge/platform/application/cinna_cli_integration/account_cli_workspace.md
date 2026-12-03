@@ -135,7 +135,7 @@ template environment.
    (cinna-cli, separate repo), and `context/local-kit/guides/13-design-patterns.md`
    before it designs any agent: the package index and the orchestrator
    `CLAUDE.md` (which carries a copy of its §0 advisor table) both send it there,
-   so it recommends the matching pattern before building. `context/guides/README.md` maps "review my agent" to guide 13 §13.
+   so it recommends the matching pattern before building. `context/guides/README.md` and the `context/README.md` index both map "review my agent" to guide 13 §13.
 4. `cinna account refresh-context` re-downloads and replaces the `context/`
    tree in place. If the download fails, the command warns and exits without
    corrupting the existing `context/` content.
