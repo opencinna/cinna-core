@@ -64,7 +64,7 @@ All three fields are exposed on `AgentEnvironmentPublic` (and inherited by `Admi
 
 **Table name:** `agent_env_action_log`
 
-Append-only. Mirrors `AgentScheduleLog`'s shape (free-string `status`, indexed by parent + `executed_at`). Never updated; deleted only via CASCADE.
+**Superseded:** the table is now the env audit log (no FKs, row kinds, root rows updated once at finish, retention); see [Agent Environment Audit Log (tech)](./agent_env_audit_log_tech.md). The FK and append-only description below is the original shape. Mirrors `AgentScheduleLog`'s shape (free-string `status`, indexed by parent + `executed_at`). Never updated; deleted only via CASCADE.
 
 | Column | Type | Constraint | Description |
 |--------|------|-----------|-------------|

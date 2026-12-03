@@ -199,8 +199,20 @@ class SyncActivityTracker:
                         "skipping suspend"
                     )
                     return
+                from app.services.environments.env_audit import env_action_context
+                from app.services.environments.env_audit.catalog import (
+                    ACTOR_SYSTEM,
+                    TRIGGER_CLI_SYNC_IDLE,
+                )
+
                 lifecycle_manager = EnvironmentService.get_lifecycle_manager()
-                await lifecycle_manager.suspend_environment(db_session=db, environment=env)
+                with env_action_context(
+                    actor_type=ACTOR_SYSTEM,
+                    actor_user_id=None,
+                    actor_label=None,
+                    trigger=TRIGGER_CLI_SYNC_IDLE,
+                ):
+                    await lifecycle_manager.suspend_environment(db_session=db, environment=env)
                 logger.info(
                     f"SyncActivityTracker: env {environment_id} suspended after sync grace period"
                 )

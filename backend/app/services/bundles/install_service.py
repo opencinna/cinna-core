@@ -65,6 +65,11 @@ from app.services.credentials.credential_provisioner import (
     PublisherBoundary,
 )
 from app.services.environments.sdk_constants import DEFAULT_SDK
+from app.services.environments.env_audit import actor_from_user, env_action_default
+from app.services.environments.env_audit.catalog import (
+    TRIGGER_BUNDLE_INSTALL,
+    TRIGGER_BUNDLE_UPDATE,
+)
 from app.utils import as_utc
 
 logger = logging.getLogger(__name__)
@@ -475,14 +480,17 @@ class InstallService:
             building_ai_credential_id=building_ai_credential_id,
         )
         try:
-            env = await EnvironmentService.create_environment(
-                session=session,
-                agent_id=install.id,
-                data=env_data,
-                user=user,
-                auto_start=True,
-                bundle_snapshot_path=revision.snapshot_path,
-            )
+            with env_action_default(
+                trigger=TRIGGER_BUNDLE_INSTALL, **actor_from_user(user, install.owner_id)
+            ):
+                env = await EnvironmentService.create_environment(
+                    session=session,
+                    agent_id=install.id,
+                    data=env_data,
+                    user=user,
+                    auto_start=True,
+                    bundle_snapshot_path=revision.snapshot_path,
+                )
             install.active_environment_id = env.id
             session.add(install)
             session.commit()
@@ -1022,7 +1030,8 @@ class InstallService:
             )
             if was_running:
                 try:
-                    await lifecycle.stop_environment(session, env)
+                    with env_action_default(trigger=TRIGGER_BUNDLE_UPDATE):
+                        await lifecycle.stop_environment(session, env)
                 except Exception as e:
                     logger.warning(
                         "Failed to stop env %s before update: %s — continuing",
@@ -1131,7 +1140,8 @@ class InstallService:
             # Best-effort restart — failures here surface via env status.
             if env is not None and was_running:
                 try:
-                    await lifecycle.start_environment(session, env, install)
+                    with env_action_default(trigger=TRIGGER_BUNDLE_UPDATE):
+                        await lifecycle.start_environment(session, env, install)
                 except Exception as e:
                     logger.warning(
                         "Failed to restart env %s after update: %s",

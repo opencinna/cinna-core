@@ -81,10 +81,22 @@ class UserDataCleanupService:
         """Best effort; logs every failure and never raises."""
         from app.services.environments.environment_service import EnvironmentService
 
+        from app.services.environments.env_audit import env_action_context
+        from app.services.environments.env_audit.catalog import (
+            ACTOR_SYSTEM,
+            TRIGGER_USER_CLEANUP,
+        )
+
         lifecycle = EnvironmentService.get_lifecycle_manager()
         for env_id in cleanup.environment_ids:
             try:
-                await lifecycle.discard_instance(env_id)
+                with env_action_context(
+                    actor_type=ACTOR_SYSTEM,
+                    actor_user_id=None,
+                    actor_label=None,
+                    trigger=TRIGGER_USER_CLEANUP,
+                ):
+                    await lifecycle.discard_instance(env_id)
             except Exception as e:
                 logger.warning(
                     "Failed to remove environment %s of deleted user %s: %s",

@@ -21,6 +21,11 @@ Three scenario-based tests covering the full surface:
                         image's LABEL versions with runtime_manifest_source
                         "image"; a later start reports "live"; an image
                         without labels leaves the versions NULL.
+  6. Env audit log    — the fleet-wide action-log list (auth, every filter,
+                        noise/steps defaults, pagination), the detail (steps +
+                        outputs), the catalog, and bulk-rebuild batch ids
+                        (agent_env_audit_log plan §8.2, §10.5). What the
+                        lifecycle writes is in test_env_audit_log.py.
 """
 
 import uuid
@@ -38,16 +43,22 @@ from tests.utils.environment import (
     list_environments,
     stop_environment,
 )
-from tests.utils.user import create_random_user, user_authentication_headers
+from tests.utils.ai_credential import create_random_ai_credential
+from tests.utils.env_audit import (
+    get_admin_action_log_catalog,
+    get_admin_action_log_detail,
+    list_admin_action_logs,
+    only_root,
+)
+from tests.utils.user import (
+    create_random_user,
+    create_random_user_with_headers,
+    promote_to_developer,
+    user_authentication_headers,
+)
 
 _BASE = f"{settings.API_V1_STR}/admin/agent-environments"
 _SEC_EVENTS_BASE = f"{settings.API_V1_STR}/security-events"
-
-
-def _patch_create_task():
-    # Close the coroutine so it isn't flagged as "never awaited" by GC,
-    # while still letting tests assert the background task was scheduled.
-    return patch("asyncio.create_task", side_effect=lambda coro: coro.close())
 
 
 # ---------------------------------------------------------------------------
@@ -602,16 +613,24 @@ def test_admin_single_rebuild(
     result = list_environments(client, superuser_token_headers, agent_id)
     env_id = result["data"][0]["id"]
 
-    # Patch asyncio.create_task to prevent actual Docker rebuild from running
-    with _patch_create_task() as mock_create_task:
-        r = _admin_rebuild_single(client, superuser_token_headers, env_id)
-        assert r.status_code == 200
-        body = r.json()
-        assert "message" in body
-        assert "rebuild" in body["message"].lower() or "queued" in body["message"].lower()
+    # The rebuild is collected as a background task; draining runs it against
+    # the stub adapter.
+    r = _admin_rebuild_single(client, superuser_token_headers, env_id)
+    assert r.status_code == 200
+    body = r.json()
+    assert "message" in body
+    assert "rebuild" in body["message"].lower() or "queued" in body["message"].lower()
 
-        # Background task was scheduled
-        assert mock_create_task.called
+    drain_tasks()
+    rebuild_root = only_root(
+        list_admin_action_logs(
+            client, superuser_token_headers, environment_id=env_id
+        )["data"],
+        "rebuild",
+    )
+    assert rebuild_root["trigger"] == "admin_rebuild"
+    assert rebuild_root["actor_type"] == "admin"
+    assert rebuild_root["status"] == "success", rebuild_root
 
     # ── Phase 3: SecurityEvent created ────────────────────────────────────
     events_body = _list_security_events(
@@ -649,8 +668,7 @@ def test_admin_bulk_rebuild(
     # ── Phase 1: Valid env → queued ───────────────────────────────────────
     ghost_id = str(uuid.uuid4())
 
-    with _patch_create_task():
-        r = _admin_bulk_rebuild(client, superuser_token_headers, [env_id, ghost_id])
+    r = _admin_bulk_rebuild(client, superuser_token_headers, [env_id, ghost_id])
     assert r.status_code == 200
     body = r.json()
 
@@ -760,8 +778,7 @@ def test_admin_bulk_rebuild_real_transitional_skip(
     ghost_id = str(uuid.uuid4())
 
     # ── Phase 3: Bulk rebuild with one valid env and one ghost ────────────
-    with _patch_create_task():
-        r = _admin_bulk_rebuild(client, superuser_token_headers, [env_id, ghost_id])
+    r = _admin_bulk_rebuild(client, superuser_token_headers, [env_id, ghost_id])
 
     assert r.status_code == 200
     body = r.json()
@@ -798,8 +815,7 @@ def test_admin_bulk_rebuild_cap_enforcement(
     # ── Phase 2: Exactly 200 IDs → accepted at schema level (400 from route
     #    if settings cap is lower, or no error if they're the same) ─────────
     exactly_200_ids = [str(uuid.uuid4()) for _ in range(200)]
-    with _patch_create_task():
-        r = _admin_bulk_rebuild(client, superuser_token_headers, exactly_200_ids)
+    r = _admin_bulk_rebuild(client, superuser_token_headers, exactly_200_ids)
     # 200 valid UUIDs that don't exist → 200 HTTP with all skipped as not_found
     # (or 400 if ADMIN_ENV_MAX_BULK_SIZE < 200)
     assert r.status_code in (200, 400)
@@ -845,10 +861,9 @@ def test_admin_bulk_rebuild_emits_security_events_per_env(
     env2_id = list_environments(client, superuser_token_headers, agent2["id"])["data"][0]["id"]
 
     # ── Phase 2: Bulk rebuild ──────────────────────────────────────────────
-    with _patch_create_task():
-        r = _admin_bulk_rebuild(
-            client, superuser_token_headers, [env1_id, env2_id]
-        )
+    r = _admin_bulk_rebuild(
+        client, superuser_token_headers, [env1_id, env2_id]
+    )
     assert r.status_code == 200
     body = r.json()
     assert env1_id in body["queued_environment_ids"]
@@ -1206,3 +1221,253 @@ def test_admin_environments_version_filter_validation(
     assert body["data"] == []
     assert body["count"] == 0
     assert body["outdated_count"] == 0
+
+
+# ---------------------------------------------------------------------------
+# 6. Env audit log (agent_env_audit_log plan §8.2)
+# ---------------------------------------------------------------------------
+
+_LOGS = f"{_BASE}/action-logs"
+
+
+def _audit_developer(client, superuser_headers):
+    user, headers = create_random_user_with_headers(client)
+    promote_to_developer(client, superuser_headers, user["id"])
+    create_random_ai_credential(client, headers, set_default=True)
+    return user, headers
+
+
+def _audit_agent_env(client, headers, name=None):
+    agent = create_agent_via_api(client, headers, name=name)
+    drain_tasks()
+    env_id = list_environments(client, headers, agent["id"])["data"][0]["id"]
+    return agent, env_id
+
+
+def _audit_post(client, headers, env_id, action):
+    r = client.post(f"{settings.API_V1_STR}/environments/{env_id}/{action}", headers=headers)
+    assert r.status_code == 200, r.text
+    drain_tasks()
+
+
+def _ids_of(body):
+    return {r["id"] for r in body["data"]}
+
+
+def test_admin_action_logs_auth_guards_and_catalog(
+    client: TestClient,
+    superuser_token_headers: dict[str, str],
+) -> None:
+    """
+    1. A normal user → 403 on list, catalog and detail.
+    2. The catalog lists the audit vocabulary (actions, triggers, actor types,
+       kinds, statuses).
+    3. Detail of an unknown id → 404.
+    """
+    user = create_random_user(client)
+    headers = user_authentication_headers(
+        client=client, email=user["email"], password=user["_password"]
+    )
+    for url in (_LOGS, f"{_LOGS}/catalog", f"{_LOGS}/{uuid.uuid4()}"):
+        assert client.get(url, headers=headers).status_code == 403, url
+
+    catalog = get_admin_action_log_catalog(client, superuser_token_headers)
+    assert set(catalog) == {"actions", "triggers", "actor_types", "kinds", "statuses"}
+    assert catalog["kinds"] == ["operation", "step", "read", "event"]
+    assert set(catalog["statuses"]) == {
+        "success", "error", "skipped", "in_progress", "interrupted",
+    }
+    assert {"user", "admin", "system", "scheduler", "cli", "unknown"} <= set(catalog["actor_types"])
+    assert {
+        "owner_ui", "admin_ui", "admin_bulk_rebuild", "agent_create", "agent_delete",
+        "cron_run", "webhook", "cli_exec", "chat_command", "user_cleanup", "unknown",
+    } <= set(catalog["triggers"])
+    assert {"create", "start", "stop", "rebuild", "delete", "terminal_session", "cli_exec"} <= set(
+        catalog["actions"]
+    )
+    assert len(catalog["actions"]) == len(set(catalog["actions"]))
+
+    r = client.get(f"{_LOGS}/{uuid.uuid4()}", headers=superuser_token_headers)
+    assert r.status_code == 404
+
+
+def test_admin_action_logs_filters_noise_and_pagination(
+    client: TestClient,
+    superuser_token_headers: dict[str, str],
+) -> None:
+    """
+    Two developers, one env each; owner A stops + starts, the superuser
+    restarts B's env, A reads a logs snapshot.
+
+    1. Default: no noise (build starts, reads hidden), no steps, newest first.
+    2. ``include_noise`` / ``include_steps`` bring them in.
+    3. Each filter narrows: action (multi), status, actor_type, trigger, kind,
+       environment_id, agent_id, owner_id, actor_user_id, date range, search.
+    4. ``skip``/``limit`` page while ``count`` stays the total; limit > 200 → 422.
+    """
+    su = superuser_token_headers
+    me = client.get(f"{settings.API_V1_STR}/users/me", headers=su).json()
+    user_a, headers_a = _audit_developer(client, su)
+    user_b, headers_b = _audit_developer(client, su)
+    tag = uuid.uuid4().hex[:8]
+    agent_a, env_a = _audit_agent_env(client, headers_a, name=f"Audit A {tag}")
+    agent_b, env_b = _audit_agent_env(client, headers_b, name=f"Audit B {tag}")
+
+    _audit_post(client, headers_a, env_a, "stop")
+    _audit_post(client, headers_a, env_a, "start")
+    _audit_post(client, su, env_b, "restart")
+    r = client.get(f"{settings.API_V1_STR}/environments/{env_a}/logs", headers=headers_a)
+    assert r.status_code == 200
+
+    def _list(**params):
+        return list_admin_action_logs(client, su, search=tag, **params)
+
+    default = _list()
+    rows = default["data"]
+    assert rows and default["count"] == len(rows)
+    assert all(r["is_noise"] is False for r in rows)
+    assert all(r["kind"] != "step" for r in rows)
+    assert [r["executed_at"] for r in rows] == sorted(
+        (r["executed_at"] for r in rows), reverse=True
+    )
+    # Create roots + the explicit UI actions; no build starts, no reads.
+    assert sorted((r["action"], r["trigger"]) for r in rows) == sorted([
+        ("create", "agent_create"), ("create", "agent_create"),
+        ("stop", "owner_ui"), ("start", "owner_ui"), ("restart", "admin_ui"),
+    ])
+
+    noisy = _list(include_noise=True)
+    assert _ids_of(default) < _ids_of(noisy)
+    assert {"logs_snapshot"} <= {r["action"] for r in noisy["data"] if r["kind"] == "read"}
+    assert all(r["kind"] != "step" for r in noisy["data"])
+    with_steps = _list(include_noise=True, include_steps=True)
+    assert any(r["kind"] == "step" for r in with_steps["data"])
+
+    # Filters.
+    multi = _list(action=["stop", "restart"])
+    assert sorted(r["action"] for r in multi["data"]) == ["restart", "stop"]
+    assert _list(status=["error"])["count"] == 0
+    assert _list(status=["success"])["count"] == default["count"]
+
+    admin_rows = _list(actor_type=["admin"])["data"]
+    assert [(r["action"], r["actor_user_id"]) for r in admin_rows] == [("restart", me["id"])]
+    assert _ids_of(_list(actor_user_id=me["id"])) == {r["id"] for r in admin_rows}
+    assert {r["action"] for r in _list(trigger=["owner_ui"])["data"]} == {"stop", "start"}
+    reads = _list(kind=["read"], include_noise=True)["data"]
+    assert [r["action"] for r in reads] == ["logs_snapshot"]
+    assert {r["environment_id"] for r in _list(environment_id=env_a)["data"]} == {env_a}
+    assert {r["agent_id"] for r in _list(agent_id=agent_b["id"])["data"]} == {agent_b["id"]}
+    assert {r["owner_id"] for r in _list(owner_id=user_b["id"])["data"]} == {user_b["id"]}
+
+    oldest = min(r["executed_at"] for r in rows)
+    newest = max(r["executed_at"] for r in rows)
+    assert _list(date_from=newest)["count"] == 1
+    assert _list(date_to=oldest)["count"] == 1
+    assert _list(date_from=oldest, date_to=newest)["count"] == default["count"]
+
+    by_agent_name = list_admin_action_logs(client, su, search=f"Audit B {tag}")
+    assert {r["agent_id"] for r in by_agent_name["data"]} == {agent_b["id"]}
+    by_owner = list_admin_action_logs(client, su, search=user_a["email"])
+    assert {r["owner_id"] for r in by_owner["data"]} == {user_a["id"]}
+    assert list_admin_action_logs(client, su, search=f"zz-{tag}-none")["count"] == 0
+
+    # Pagination.
+    page = _list(skip=1, limit=2)
+    assert [r["id"] for r in page["data"]] == [r["id"] for r in rows[1:3]]
+    assert page["count"] == default["count"]
+    r = client.get(_LOGS, headers=su, params={"limit": 201})
+    assert r.status_code == 422
+
+
+def test_admin_action_logs_hide_running_routine_operations(
+    client: TestClient,
+    superuser_token_headers: dict[str, str],
+) -> None:
+    """
+    An automatic start/stop/suspend/wake is noise from the moment it opens,
+    not only once finished: with every finish dropped, the agent-create build
+    start stays ``in_progress`` yet is already hidden from the default list
+    and shown with ``include_noise``.
+    """
+    su = superuser_token_headers
+    with patch(
+        "app.services.environments.env_audit.writer.EnvAuditWriter.finish_operation"
+    ):
+        _, env_id = _audit_agent_env(client, su)
+
+    noisy = list_admin_action_logs(client, su, environment_id=env_id, include_noise=True)
+    running_routine = [
+        r for r in noisy["data"]
+        if r["kind"] == "operation" and r["status"] == "in_progress" and r["is_noise"]
+    ]
+    assert running_routine, [(r["kind"], r["action"], r["status"]) for r in noisy["data"]]
+    assert all(r["trigger"] not in ("owner_ui", "admin_ui") for r in running_routine)
+
+    default_ids = _ids_of(list_admin_action_logs(client, su, environment_id=env_id))
+    assert not default_ids & {r["id"] for r in running_routine}
+
+
+def test_admin_action_log_detail_returns_steps_and_outputs(
+    client: TestClient,
+    superuser_token_headers: dict[str, str],
+) -> None:
+    """A restart root's admin detail: the root, its stop/start steps in order,
+    and its captured window output."""
+    su = superuser_token_headers
+    _, env_id = _audit_agent_env(client, su)
+    _audit_post(client, su, env_id, "restart")
+
+    root = only_root(
+        list_admin_action_logs(client, su, environment_id=env_id)["data"], "restart"
+    )
+    detail = get_admin_action_log_detail(client, su, root["id"])
+    assert detail["log"]["id"] == root["id"]
+    lifecycle_steps = [s["action"] for s in detail["steps"] if s["action"] in ("stop", "start")]
+    assert lifecycle_steps == ["stop", "start"]
+    assert all(s["operation_id"] == root["id"] for s in detail["steps"])
+    assert [o["source"] for o in detail["outputs"]] == ["window"]
+    assert detail["outputs"][0]["action_log_id"] == root["id"]
+
+
+def test_admin_bulk_rebuild_rows_share_a_batch_id(
+    client: TestClient,
+    superuser_token_headers: dict[str, str],
+) -> None:
+    """
+    1. Bulk rebuild of two envs → ``batch_id`` set; running the queued
+       rebuilds writes two ``rebuild`` roots with that batch id, trigger
+       ``admin_bulk_rebuild``, actor admin; the batch filter returns exactly
+       them.
+    2. A bulk request that queues nothing → ``batch_id`` null.
+    """
+
+    su = superuser_token_headers
+    _, headers = _audit_developer(client, su)
+    _, env_1 = _audit_agent_env(client, headers)
+    _, env_2 = _audit_agent_env(client, headers)
+
+    r = _admin_bulk_rebuild(client, su, [env_1, env_2])
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert sorted(body["queued_environment_ids"]) == sorted([env_1, env_2])
+    batch_id = body["batch_id"]
+    assert batch_id is not None
+
+    # Both rebuilds were collected; draining runs them (and the output
+    # captures they schedule).
+    drain_tasks()
+
+    batch = list_admin_action_logs(client, su, batch_id=batch_id)["data"]
+    assert sorted(r["environment_id"] for r in batch) == sorted([env_1, env_2])
+    for row in batch:
+        assert row["action"] == "rebuild"
+        assert row["kind"] == "operation"
+        assert row["status"] == "success", row
+        assert row["trigger"] == "admin_bulk_rebuild"
+        assert row["actor_type"] == "admin"
+        assert row["batch_id"] == batch_id
+
+    r = _admin_bulk_rebuild(client, su, [str(uuid.uuid4())])
+    assert r.status_code == 200, r.text
+    assert r.json()["queued_environment_ids"] == []
+    assert r.json()["batch_id"] is None

@@ -136,12 +136,23 @@ class CLIService:
                 if not fresh_env or not fresh_agent:
                     raise RuntimeError("Environment or agent not found during activation")
 
-                success = await lifecycle.activate_suspended_environment(
-                    db_session=fresh_db,
-                    environment=fresh_env,
-                    agent=fresh_agent,
-                    emit_events=True,
+                from app.services.environments.env_audit import env_action_default
+                from app.services.environments.env_audit.catalog import (
+                    ACTOR_CLI,
+                    TRIGGER_CLI_WAKE,
                 )
+
+                with env_action_default(
+                    actor_type=ACTOR_CLI,
+                    actor_user_id=fresh_agent.owner_id,
+                    trigger=TRIGGER_CLI_WAKE,
+                ):
+                    success = await lifecycle.activate_suspended_environment(
+                        db_session=fresh_db,
+                        environment=fresh_env,
+                        agent=fresh_agent,
+                        emit_events=True,
+                    )
                 if not success:
                     raise RuntimeError("Failed to activate suspended environment")
 
@@ -792,6 +803,7 @@ if __name__ == "__main__":
         environment: AgentEnvironment,
         command: str,
         timeout: int | None = None,
+        audit_log_id: uuid.UUID | None = None,
     ) -> AsyncIterator[bytes]:
         """
         Stream command execution output from the env-core /command/stream endpoint.
@@ -808,6 +820,8 @@ if __name__ == "__main__":
             command: Shell command string to execute
             timeout: Max wall-clock seconds the remote command may run; falls
                 back to ``DEFAULT_CLI_EXEC_TIMEOUT_SECONDS`` when omitted.
+            audit_log_id: The ``cli_exec`` audit read row to close when the
+                stream ends (``meta.exit_code`` / ``meta.final_event``).
 
         Yields:
             SSE-framed bytes for each event
@@ -830,13 +844,15 @@ if __name__ == "__main__":
             f"timeout={effective_timeout}s command={command!r}"
         )
 
-        # Emit exec_id as the first event so the CLI can route interrupts
-        exec_id_event = _json.dumps({"type": "exec_id", "exec_id": exec_id})
-        yield f"data: {exec_id_event}\n\n".encode("utf-8")
-
         final_event_type: str | None = None
         final_exit_code: int | None = None
         try:
+            # Emit exec_id as the first event so the CLI can route interrupts.
+            # Inside the try so a client gone at this first yield still
+            # closes the audit read row.
+            exec_id_event = _json.dumps({"type": "exec_id", "exec_id": exec_id})
+            yield f"data: {exec_id_event}\n\n".encode("utf-8")
+
             async for event in _aec_module.agent_env_connector.stream_command(
                 base_url=base_url,
                 auth_headers=auth_headers,
@@ -861,6 +877,14 @@ if __name__ == "__main__":
                 f"cli stream_exec end: env={environment.id} exec_id={exec_id} "
                 f"final={final_event_type} exit_code={final_exit_code}"
             )
+            if audit_log_id is not None:
+                from app.services.environments.env_audit import EnvAuditWriter
+
+                EnvAuditWriter.finish_read(
+                    audit_log_id,
+                    {"exit_code": final_exit_code, "final_event": final_event_type},
+                    status="error" if final_event_type == "error" else "success",
+                )
 
     @staticmethod
     async def run_sync_tunnel(

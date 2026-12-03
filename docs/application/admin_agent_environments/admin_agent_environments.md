@@ -27,6 +27,14 @@ Each template Dockerfile carries a readable image version (`LABEL env.version`, 
 
 Staleness stays the source of truth for "needs a rebuild" (the template hash). The versions are the readable view of the same fact: a template change must bump `env.version`, so a stale environment is normally also outdated. A start or activation that finds a newer template image also replaces the environment's core, so **image and core move together**; the stored versions are refreshed at that point. A rebuild of a stopped environment records the new image's versions straight away (source image), so the console shows it on the new versions without starting it. Until its next start, activate or rebuild, a stopped environment that was not rebuilt keeps the versions it last recorded, so the console can show it as outdated even though its next start will bring it current by itself.
 
+### Env-core Version
+
+Environments also record the env-core version (from `app_core_base/core/VERSION`), stored when the core is copied and confirmed from the live manifest.
+
+### Environments and Logs Tabs
+
+The page has an Environments tab and a Logs tab (`#logs`) showing the [env audit log](../../agents/agent_environments/agent_env_audit_log.md). Bulk rebuilds carry a batch id that filters the Logs tab (`?batch=<id>`).
+
 ### Model Health Warning
 
 A separate, independent signal from image-tag staleness. An environment has a **model health warning** when any of its configured AI models are deprecated, retired, or unavailable to its credential. The warning is a **configuration** problem (remediation: edit the model override or restart to pick up the current catalog default); it is not fixed by a Docker image rebuild.

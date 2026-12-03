@@ -1304,6 +1304,33 @@ class DockerEnvironmentAdapter(EnvironmentAdapter, LocalFilesAccessInterface):
 
         return self._follow_logs(container, lines)
 
+    async def get_logs_window(
+        self,
+        since: datetime | None,
+        until: datetime | None,
+        tail: int,
+    ) -> str | None:
+        """Timestamped container output for a window (audit capture).
+
+        Runs the blocking Docker calls on a worker thread. ``None`` when the
+        container is gone; other Docker errors propagate to the caller (the
+        audit capture swallows them).
+        """
+        def _read() -> str | None:
+            try:
+                container = self.docker_client.containers.get(self.container_name)
+            except docker.errors.NotFound:
+                return None
+            kwargs: dict = {"tail": tail, "timestamps": True}
+            if since is not None:
+                kwargs["since"] = since
+            if until is not None:
+                kwargs["until"] = until
+            raw = container.logs(**kwargs)
+            return raw.decode(errors="replace") if isinstance(raw, bytes) else str(raw)
+
+        return await asyncio.to_thread(_read)
+
     async def _follow_logs(self, container: Container, lines: int) -> AsyncIterator[str]:
         """Stream container logs without blocking the event loop.
 

@@ -18,6 +18,7 @@ from app.models import (
     AgentEnvironmentUpdate,
     AgentEnvironmentReconfigure,
     AgentEnvironmentPublic,
+    AgentEnvActionLogDetailPublic,
     AgentEnvActionLogPublic,
     AgentEnvActionLogsPublic,
     UsageIntentResponse,
@@ -29,6 +30,15 @@ from app.services.environments.agent_env_action_log_service import (
 from app.services.environments.environment_service import (
     EnvironmentService,
     AgentEnvironmentError,
+)
+from app.services.environments.env_audit import (
+    EnvAuditWriter,
+    actor_from_ui,
+    env_action_context,
+)
+from app.services.environments.env_audit.catalog import (
+    ACTION_LOGS_SNAPSHOT,
+    TRIGGER_ENV_RECONFIGURE,
 )
 
 router = APIRouter(prefix="/environments", tags=["environments"])
@@ -137,16 +147,19 @@ async def reconfigure_environment(
     only (enforced by the access check).
     """
     try:
-        EnvironmentService.get_environment_with_access_check(
+        _, agent = EnvironmentService.get_environment_with_access_check(
             session, id, current_user.id, current_user.is_superuser
         )
-        updated_environment = await EnvironmentService.reconfigure_environment(
-            session=session,
-            env_id=id,
-            user=current_user,
-            data=data,
-            rebuild=data.rebuild,
-        )
+        with env_action_context(
+            **{**actor_from_ui(current_user, agent.owner_id), "trigger": TRIGGER_ENV_RECONFIGURE}
+        ):
+            updated_environment = await EnvironmentService.reconfigure_environment(
+                session=session,
+                env_id=id,
+                user=current_user,
+                data=data,
+                rebuild=data.rebuild,
+            )
         return EnvironmentService.to_public_with_health(session, updated_environment)
     except AgentEnvironmentError as e:
         _handle_service_error(e)
@@ -160,10 +173,11 @@ async def delete_environment(
     Delete environment.
     """
     try:
-        EnvironmentService.get_environment_with_access_check(
+        _, agent = EnvironmentService.get_environment_with_access_check(
             session, id, current_user.id, current_user.is_superuser
         )
-        await EnvironmentService.delete_environment(session=session, env_id=id)
+        with env_action_context(**actor_from_ui(current_user, agent.owner_id)):
+            await EnvironmentService.delete_environment(session=session, env_id=id)
         return Message(message="Environment deleted successfully")
     except AgentEnvironmentError as e:
         _handle_service_error(e)
@@ -180,10 +194,11 @@ async def start_environment(
     Start environment.
     """
     try:
-        EnvironmentService.get_environment_with_access_check(
+        _, agent = EnvironmentService.get_environment_with_access_check(
             session, id, current_user.id, current_user.is_superuser
         )
-        await EnvironmentService.start_environment(session=session, env_id=id)
+        with env_action_context(**actor_from_ui(current_user, agent.owner_id)):
+            await EnvironmentService.start_environment(session=session, env_id=id)
         return Message(message="Environment started successfully")
     except AgentEnvironmentError as e:
         _handle_service_error(e)
@@ -199,10 +214,11 @@ async def stop_environment(
     Stop environment.
     """
     try:
-        EnvironmentService.get_environment_with_access_check(
+        _, agent = EnvironmentService.get_environment_with_access_check(
             session, id, current_user.id, current_user.is_superuser
         )
-        await EnvironmentService.stop_environment(session=session, env_id=id)
+        with env_action_context(**actor_from_ui(current_user, agent.owner_id)):
+            await EnvironmentService.stop_environment(session=session, env_id=id)
         return Message(message="Environment stopped successfully")
     except AgentEnvironmentError as e:
         _handle_service_error(e)
@@ -221,10 +237,11 @@ async def suspend_environment(
     indicating it can be quickly reactivated when needed.
     """
     try:
-        EnvironmentService.get_environment_with_access_check(
+        _, agent = EnvironmentService.get_environment_with_access_check(
             session, id, current_user.id, current_user.is_superuser
         )
-        await EnvironmentService.suspend_environment(session=session, env_id=id)
+        with env_action_context(**actor_from_ui(current_user, agent.owner_id)):
+            await EnvironmentService.suspend_environment(session=session, env_id=id)
         return Message(message="Environment suspended successfully")
     except AgentEnvironmentError as e:
         _handle_service_error(e)
@@ -240,10 +257,11 @@ async def restart_environment(
     Restart environment.
     """
     try:
-        EnvironmentService.get_environment_with_access_check(
+        _, agent = EnvironmentService.get_environment_with_access_check(
             session, id, current_user.id, current_user.is_superuser
         )
-        await EnvironmentService.restart_environment(session=session, env_id=id)
+        with env_action_context(**actor_from_ui(current_user, agent.owner_id)):
+            await EnvironmentService.restart_environment(session=session, env_id=id)
         return Message(message="Environment restarted successfully")
     except AgentEnvironmentError as e:
         _handle_service_error(e)
@@ -266,10 +284,11 @@ async def rebuild_environment(
     - Preserves workspace data (scripts, files, docs, credentials, databases)
     """
     try:
-        EnvironmentService.get_environment_with_access_check(
+        _, agent = EnvironmentService.get_environment_with_access_check(
             session, id, current_user.id, current_user.is_superuser
         )
-        await EnvironmentService.rebuild_environment(session=session, env_id=id)
+        with env_action_context(**actor_from_ui(current_user, agent.owner_id)):
+            await EnvironmentService.rebuild_environment(session=session, env_id=id)
         return Message(message="Environment rebuilt successfully")
     except AgentEnvironmentError as e:
         _handle_service_error(e)
@@ -323,10 +342,14 @@ async def get_environment_logs(
     Get environment logs.
     """
     try:
-        EnvironmentService.get_environment_with_access_check(
+        _, agent = EnvironmentService.get_environment_with_access_check(
             session, id, current_user.id, current_user.is_superuser
         )
         logs = await EnvironmentService.get_environment_logs(session=session, env_id=id, lines=lines)
+        with env_action_context(**actor_from_ui(current_user, agent.owner_id)):
+            EnvAuditWriter.record_read(
+                id, agent.id, ACTION_LOGS_SNAPSHOT, meta={"lines": lines}
+            )
         return {"logs": logs}
     except AgentEnvironmentError as e:
         _handle_service_error(e)
@@ -341,32 +364,74 @@ def get_environment_action_logs(
     session: SessionDep,
     current_user: CurrentUser,
     environment_id: uuid.UUID,
+    skip: int = Query(default=0, ge=0),
     limit: int = Query(default=50, ge=1, le=200),
+    roots_only: bool = Query(
+        default=False, description="Hide step rows (operations, reads and events only)"
+    ),
+    include_noise: bool = Query(
+        default=True,
+        description="Include routine rows (automatic power-state changes, reads)",
+    ),
 ) -> Any:
     """
-    Get the recent action/event log for an environment (owner-gated).
+    The audit log of an environment, newest first (owner-gated).
 
-    Powers the env-card "Show details" modal: full, untruncated error detail for
-    rebuild/setup/package-install/credential-sync/cron-skip operations, newest
-    first. Resolves the environment → agent → asserts ownership (superuser
-    allowed); 404 for a missing env, 403 for a non-owner.
+    All row kinds by default (the critical-state modal reads steps);
+    ``roots_only`` serves the history view. 404 for a missing env, 403 for a
+    non-owner (superuser allowed).
     """
+    _check_environment_access(session, current_user, environment_id)
+    rows = AgentEnvActionLogService.list_for_environment(
+        session,
+        environment_id,
+        limit=limit,
+        skip=skip,
+        roots_only=roots_only,
+        include_noise=include_noise,
+    )
+    count = AgentEnvActionLogService.count_for_environment(
+        session, environment_id, roots_only=roots_only, include_noise=include_noise
+    )
+    return AgentEnvActionLogsPublic(
+        data=[AgentEnvActionLogPublic.model_validate(r, from_attributes=True) for r in rows],
+        count=count,
+    )
+
+
+@router.get(
+    "/{environment_id}/action-logs/{log_id}",
+    response_model=AgentEnvActionLogDetailPublic,
+)
+def get_environment_action_log_detail(
+    session: SessionDep,
+    current_user: CurrentUser,
+    environment_id: uuid.UUID,
+    log_id: uuid.UUID,
+) -> Any:
+    """
+    One audit row of an environment with its steps and captured output.
+
+    404 for a missing env, a missing row, or a row of another environment;
+    403 for a non-owner.
+    """
+    _check_environment_access(session, current_user, environment_id)
+    detail = AgentEnvActionLogService.get_detail(session, log_id)
+    if detail is None or detail.log.environment_id != environment_id:
+        raise HTTPException(status_code=404, detail="Action log not found")
+    return detail
+
+
+def _check_environment_access(
+    session: SessionDep, current_user: CurrentUser, environment_id: uuid.UUID
+) -> None:
+    """404 missing env / 403 non-owner (superuser allowed)."""
     try:
-        # Reuse the per-environment ownership helper (404 missing / 403 non-owner).
         EnvironmentService.get_environment_with_access_check(
             session, environment_id, current_user.id, current_user.is_superuser
         )
     except AgentEnvironmentError as e:
         _handle_service_error(e)
-
-    rows = AgentEnvActionLogService.list_for_environment(
-        session, environment_id, limit=limit
-    )
-    count = AgentEnvActionLogService.count_for_environment(session, environment_id)
-    return AgentEnvActionLogsPublic(
-        data=[AgentEnvActionLogPublic.model_validate(r, from_attributes=True) for r in rows],
-        count=count,
-    )
 
 
 # ── Env-core callback endpoints ──────────────────────────────────────────────

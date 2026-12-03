@@ -848,6 +848,7 @@ export type AdminAgentEnvironmentPublic = {
     use_default_ai_credentials: boolean;
     conversation_ai_credential_id: (string | null);
     building_ai_credential_id: (string | null);
+    env_core_version?: (string | null);
     model_health?: (ModelHealthPublic | null);
     agent_name: string;
     owner_id: string;
@@ -972,6 +973,7 @@ export type AdminBulkRebuildRequest = {
 export type AdminBulkRebuildResponse = {
     queued_environment_ids: Array<(string)>;
     skipped: Array<AdminBulkSkipped>;
+    batch_id?: (string | null);
 };
 
 /**
@@ -1777,18 +1779,54 @@ export type source = 'custom' | 'generated';
 export type format = 'html' | 'markdown';
 
 /**
- * Public response model for AgentEnvActionLog.
+ * One audit row with its steps and captured outputs.
+ */
+export type AgentEnvActionLogDetailPublic = {
+    log: AgentEnvActionLogPublic;
+    steps: Array<AgentEnvActionLogPublic>;
+    outputs: Array<AgentEnvActionOutputPublic>;
+};
+
+/**
+ * Public response model for AgentEnvActionLog (owners see the actor too).
  */
 export type AgentEnvActionLogPublic = {
     id: string;
-    environment_id: string;
-    agent_id: string;
+    environment_id?: (string | null);
+    agent_id?: (string | null);
+    scope?: string;
+    kind?: string;
+    operation_id: string;
+    batch_id?: (string | null);
     action: string;
     status: string;
-    cause: (string | null);
-    summary: (string | null);
-    detail: (string | null);
+    cause?: (string | null);
+    summary?: (string | null);
+    detail?: (string | null);
     executed_at: string;
+    actor_type?: string;
+    actor_user_id?: (string | null);
+    actor_label?: (string | null);
+    trigger?: string;
+    agent_name?: (string | null);
+    instance_name?: (string | null);
+    env_template?: (string | null);
+    owner_id?: (string | null);
+    owner_email?: (string | null);
+    started_at?: (string | null);
+    finished_at?: (string | null);
+    duration_ms?: (number | null);
+    versions_before?: ({
+    [key: string]: unknown;
+} | null);
+    versions_after?: ({
+    [key: string]: unknown;
+} | null);
+    has_output?: boolean;
+    is_noise?: boolean;
+    meta?: ({
+    [key: string]: unknown;
+} | null);
 };
 
 /**
@@ -1797,6 +1835,36 @@ export type AgentEnvActionLogPublic = {
 export type AgentEnvActionLogsPublic = {
     data: Array<AgentEnvActionLogPublic>;
     count: number;
+};
+
+/**
+ * Public response model for AgentEnvActionOutput.
+ */
+export type AgentEnvActionOutputPublic = {
+    id: string;
+    action_log_id: string;
+    operation_id: string;
+    environment_id?: (string | null);
+    source: string;
+    container_name?: (string | null);
+    window_start?: (string | null);
+    window_end?: (string | null);
+    content: string;
+    byte_size: number;
+    truncated: boolean;
+    redaction_hits: number;
+    captured_at: string;
+};
+
+/**
+ * Filter vocabulary for the audit log UI.
+ */
+export type AgentEnvAuditCatalogPublic = {
+    actions: Array<(string)>;
+    triggers: Array<(string)>;
+    actor_types: Array<(string)>;
+    kinds: Array<(string)>;
+    statuses: Array<(string)>;
 };
 
 export type AgentEnvironmentCreate = {
@@ -1840,6 +1908,7 @@ export type AgentEnvironmentPublic = {
     use_default_ai_credentials: boolean;
     conversation_ai_credential_id: (string | null);
     building_ai_credential_id: (string | null);
+    env_core_version?: (string | null);
     model_health?: (ModelHealthPublic | null);
 };
 
@@ -10976,6 +11045,66 @@ export type AdminEnvironmentsListAdminEnvironmentsData = {
 
 export type AdminEnvironmentsListAdminEnvironmentsResponse = (AdminAgentEnvironmentsPublic);
 
+export type AdminEnvironmentsListAdminActionLogsData = {
+    /**
+     * Match any of these actions
+     */
+    action?: (Array<(string)> | null);
+    /**
+     * Match any of these actor types
+     */
+    actorType?: (Array<(string)> | null);
+    actorUserId?: (string | null);
+    agentId?: (string | null);
+    batchId?: (string | null);
+    /**
+     * executed_at >= date_from
+     */
+    dateFrom?: (string | null);
+    /**
+     * executed_at <= date_to
+     */
+    dateTo?: (string | null);
+    environmentId?: (string | null);
+    /**
+     * Include routine rows (automatic power-state changes, reads)
+     */
+    includeNoise?: boolean;
+    /**
+     * Include step rows
+     */
+    includeSteps?: boolean;
+    /**
+     * Match any of these row kinds
+     */
+    kind?: (Array<(string)> | null);
+    limit?: number;
+    ownerId?: (string | null);
+    /**
+     * Search agent name, instance name, owner email, actor label
+     */
+    search?: (string | null);
+    skip?: number;
+    /**
+     * Match any of these statuses
+     */
+    status?: (Array<(string)> | null);
+    /**
+     * Match any of these triggers
+     */
+    trigger?: (Array<(string)> | null);
+};
+
+export type AdminEnvironmentsListAdminActionLogsResponse = (AgentEnvActionLogsPublic);
+
+export type AdminEnvironmentsGetAdminActionLogCatalogResponse = (AgentEnvAuditCatalogPublic);
+
+export type AdminEnvironmentsGetAdminActionLogDetailData = {
+    logId: string;
+};
+
+export type AdminEnvironmentsGetAdminActionLogDetailResponse = (AgentEnvActionLogDetailPublic);
+
 export type AdminEnvironmentsBulkRebuildEnvironmentsData = {
     requestBody: AdminBulkRebuildRequest;
 };
@@ -13700,10 +13829,26 @@ export type EnvironmentsGetEnvironmentLogsResponse = ({
 
 export type EnvironmentsGetEnvironmentActionLogsData = {
     environmentId: string;
+    /**
+     * Include routine rows (automatic power-state changes, reads)
+     */
+    includeNoise?: boolean;
     limit?: number;
+    /**
+     * Hide step rows (operations, reads and events only)
+     */
+    rootsOnly?: boolean;
+    skip?: number;
 };
 
 export type EnvironmentsGetEnvironmentActionLogsResponse = (AgentEnvActionLogsPublic);
+
+export type EnvironmentsGetEnvironmentActionLogDetailData = {
+    environmentId: string;
+    logId: string;
+};
+
+export type EnvironmentsGetEnvironmentActionLogDetailResponse = (AgentEnvActionLogDetailPublic);
 
 export type EnvironmentsWorkspaceFilesChangedData = {
     id: string;

@@ -18,6 +18,7 @@ from app.core.config import settings
 from app.services.users.user_service import UserService
 from app.services.users.user_session_service import UserSessionService
 from app.services.users.user_data_cleanup_service import UserDataCleanupService
+from app.services.environments.env_audit.retention import EnvAuditRetentionService
 from app.models import (
     InvitationLinkPublic,
     InviteUserRequest,
@@ -846,6 +847,8 @@ async def delete_user_me(
     reshares = CredentialReshareService.snapshot_reshares_by(session, current_user.id)
     # Desktop agents outlive their creator (superusers manage them).
     DesktopAgentService.detach_publisher(session, current_user.id)
+    # Audit rows outlive the account; strip its identity in the same commit.
+    EnvAuditRetentionService.anonymise_user(session, current_user.id)
     session.delete(current_user)
     session.commit()
     await CredentialReshareService.release_after_sharer_deleted(session, reshares)
@@ -996,6 +999,8 @@ async def delete_user(
     reshares = CredentialReshareService.snapshot_reshares_by(session, user.id)
     # Desktop agents outlive their creator (superusers manage them).
     DesktopAgentService.detach_publisher(session, user.id)
+    # Audit rows outlive the account; strip its identity in the same commit.
+    EnvAuditRetentionService.anonymise_user(session, user.id)
     session.delete(user)
     session.commit()
     await CredentialReshareService.release_after_sharer_deleted(session, reshares)

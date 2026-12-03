@@ -2,9 +2,7 @@
  * Date formatting for the Schedules concern.
  *
  * Lives beside its consumers rather than in `src/utils/` because the six
- * files of this concern are its only callers. `EnvironmentActionLogsModal`
- * mirrors `formatExecutedAt` with its own copy; unifying the two is a
- * separate change and is deliberately not made here.
+ * files of this concern are its only callers.
  */
 
 /**

@@ -78,6 +78,10 @@ CREATE_SESSION_TARGETS_BASE = [
     # against the real database while the test's user exists only in the
     # rolled-back transaction.
     "app.services.events.event_service.create_session",
+    # The admin single/bulk rebuild runs ``_rebuild_env_background`` as a
+    # collected background task (see BACKGROUND_TASK_TARGETS_BASE); its own
+    # session must land on the test transaction whenever a test drains it.
+    "app.services.environments.admin_environment_service.create_session",
 ]
 
 CREATE_SESSION_TARGETS_AGENT = CREATE_SESSION_TARGETS_BASE + [
@@ -137,6 +141,18 @@ BACKGROUND_TASK_TARGETS_BASE = [
     # real revocation coroutine escape onto the loop — which is exactly what the
     # justification comment claimed was already handled.
     "app.services.credentials.key_provisioning_service.create_task_with_error_logging",
+    # The env audit operation wrapper schedules the post-operation container
+    # output capture fire-and-forget after every lifecycle call. BASE because
+    # every domain that drives a lifecycle call hits it; collected so the
+    # capture (own session, stub adapter) runs only when a test drains it and
+    # never lands on the real engine after the test transaction is gone.
+    "app.services.environments.env_audit.operation.create_task_with_error_logging",
+    # Admin single rebuild (route) and bulk rebuild (service) schedule
+    # ``_rebuild_env_background`` fire-and-forget. Collected so a test decides
+    # whether the rebuild runs (``drain_tasks()``) instead of patching
+    # ``asyncio.create_task`` globally, which also swallowed every other task.
+    "app.api.routes.admin_environments.create_task_with_error_logging",
+    "app.services.environments.admin_environment_service.create_task_with_error_logging",
 ]
 
 BACKGROUND_TASK_TARGETS_FULL = BACKGROUND_TASK_TARGETS_BASE + [

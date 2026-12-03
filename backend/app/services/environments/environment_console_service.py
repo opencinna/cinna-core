@@ -41,6 +41,18 @@ from app.services.environments.env_console_activity_tracker import (
 )
 # Import as a module so test patches of the connector instance are visible here.
 from app.services.environments import agent_env_connector as _aec_module
+from app.services.environments.env_audit import (
+    EnvAuditWriter,
+    actor_from_user,
+    env_action_context,
+)
+from app.services.environments.env_audit.catalog import (
+    ACTION_LOGS_FOLLOW,
+    ACTION_TERMINAL_SESSION,
+    STATUS_ERROR,
+    STATUS_IN_PROGRESS,
+    TRIGGER_CONSOLE,
+)
 
 if TYPE_CHECKING:
     from fastapi import WebSocket
@@ -223,6 +235,10 @@ class EnvironmentConsoleService:
 
         started_at = time.monotonic()
         exit_reason = "client_disconnect"
+        audit_log_id = cls._open_console_read(
+            environment, agent_id, user, ACTION_TERMINAL_SESSION,
+            meta={"source_ip": source_ip},
+        )
         await cls._audit_async(
             user_id=user.id,
             environment=environment,
@@ -264,6 +280,12 @@ class EnvironmentConsoleService:
                     "duration_seconds": 0,
                     "exit_reason": "env_unreachable",
                 },
+            )
+            EnvAuditWriter.finish_read(
+                audit_log_id,
+                {"exit_reason": "env_unreachable", "source_ip": source_ip},
+                status=STATUS_ERROR,
+                summary="Environment shell unreachable",
             )
             await websocket.close(code=WS_CLOSE_INTERNAL, reason="Cannot reach environment shell")
             return
@@ -337,6 +359,9 @@ class EnvironmentConsoleService:
                 "exit_reason": exit_reason,
             },
         )
+        EnvAuditWriter.finish_read(
+            audit_log_id, {"exit_reason": exit_reason, "source_ip": source_ip}
+        )
         logger.info(
             f"terminal: session closed for env {environment.id}, user {user.id} ({exit_reason})"
         )
@@ -395,6 +420,10 @@ class EnvironmentConsoleService:
 
         lifecycle = EnvironmentService.get_lifecycle_manager()
         adapter = lifecycle.get_adapter(environment)
+        audit_log_id = cls._open_console_read(
+            environment, environment.agent_id, user, ACTION_LOGS_FOLLOW,
+            meta={"tail": tail},
+        )
 
         async def control_reader() -> None:
             """Drain client→server text frames until disconnect.
@@ -452,6 +481,7 @@ class EnvironmentConsoleService:
             )
 
             env_console_activity_tracker.unregister_connection(environment.id, connection_id)
+            EnvAuditWriter.finish_read(audit_log_id)
 
             try:
                 if websocket.client_state != WebSocketState.DISCONNECTED:
@@ -466,6 +496,35 @@ class EnvironmentConsoleService:
             logger.info(f"logs: follow ended for env {environment.id}, user {user.id}")
 
     # ── Shared helpers ───────────────────────────────────────────────────────
+
+    @staticmethod
+    def _open_console_read(
+        environment: AgentEnvironment,
+        agent_id: uuid.UUID | None,
+        user: User,
+        action: str,
+        *,
+        meta: dict | None = None,
+    ) -> uuid.UUID | None:
+        """Open an ``in_progress`` audit read row for a console stream.
+
+        Closed by ``EnvAuditWriter.finish_read`` at teardown. Best-effort.
+        """
+        owner_id: uuid.UUID | None = None
+        if agent_id is not None:
+            try:
+                from app.core import db as core_db
+                from app.models import Agent
+
+                with core_db.create_session() as s:
+                    agent = s.get(Agent, agent_id)
+                    owner_id = agent.owner_id if agent is not None else None
+            except Exception as e:
+                logger.debug(f"console audit: owner lookup failed for agent {agent_id}: {e}")
+        with env_action_context(trigger=TRIGGER_CONSOLE, **actor_from_user(user, owner_id)):
+            return EnvAuditWriter.record_read(
+                environment.id, agent_id, action, status=STATUS_IN_PROGRESS, meta=meta
+            )
 
     @staticmethod
     def _token_still_valid(raw_token: str) -> bool:

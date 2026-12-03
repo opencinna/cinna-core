@@ -597,11 +597,35 @@ async def exec_command(
     # None, so we can rely on a non-None environment below.
     await _ensure_environment_running(cli_ctx, db)
 
+    from app.services.environments.env_audit import EnvAuditWriter, env_action_context
+    from app.services.environments.env_audit.catalog import (
+        ACTION_CLI_EXEC,
+        ACTOR_CLI,
+        STATUS_IN_PROGRESS,
+        TRIGGER_CLI_EXEC,
+    )
+    from app.services.environments.env_audit.output_capture import redact_command
+
+    with env_action_context(
+        actor_type=ACTOR_CLI,
+        actor_user_id=cli_ctx.user.id,
+        actor_label=cli_ctx.user.email,
+        trigger=TRIGGER_CLI_EXEC,
+    ):
+        audit_log_id = EnvAuditWriter.record_read(
+            cli_ctx.environment.id,
+            cli_ctx.agent.id,
+            ACTION_CLI_EXEC,
+            status=STATUS_IN_PROGRESS,
+            meta={"command": redact_command(body.command, cli_ctx.environment)},
+        )
+
     return StreamingResponse(
         CLIService.stream_exec(
             environment=cli_ctx.environment,
             command=body.command,
             timeout=body.timeout,
+            audit_log_id=audit_log_id,
         ),
         media_type="text/event-stream",
         headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},

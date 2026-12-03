@@ -14,6 +14,7 @@ Concurrency: one asyncio.Lock per template name prevents duplicate parallel buil
 import asyncio
 import hashlib
 import logging
+import os
 import re
 from pathlib import Path
 from typing import NamedTuple
@@ -66,6 +67,65 @@ _LABEL_CLAUDE_AGENT_SDK_VERSION = "cinna.claude_agent_sdk.version"
 def _first_match(pattern: re.Pattern[str], text: str) -> str | None:
     match = pattern.search(text)
     return match.group(1) if match else None
+
+
+# ── Env-core content hash (plan D17) ─────────────────────────────────────────
+_CORE_HASH_EXCLUDED_DIRS = frozenset({"__pycache__", "node_modules"})
+_CORE_HASH_EXCLUDED_FILES = frozenset({".DS_Store"})
+_CORE_HASH_EXCLUDED_SUFFIXES = (".pyc", ".pyo")
+_core_hash_cache: dict[tuple[str, tuple[tuple[str, int, int], ...]], str] = {}
+
+
+def _core_hash_files(core_dir: Path) -> list[tuple[str, Path]]:
+    """Files of the template core that feed the hash, sorted by POSIX relpath.
+
+    Prunes ``__pycache__``, ``node_modules`` and dot-directories; skips
+    ``*.pyc``/``*.pyo``, ``.DS_Store`` and the top-level ``VERSION`` (the
+    version is tracked separately). Dot-files are included.
+    """
+    collected: list[tuple[str, Path]] = []
+    for root, dirs, files in os.walk(core_dir):
+        dirs[:] = [
+            d for d in dirs if d not in _CORE_HASH_EXCLUDED_DIRS and not d.startswith(".")
+        ]
+        root_path = Path(root)
+        for name in files:
+            if name in _CORE_HASH_EXCLUDED_FILES or name.endswith(_CORE_HASH_EXCLUDED_SUFFIXES):
+                continue
+            path = root_path / name
+            rel = path.relative_to(core_dir).as_posix()
+            if rel == "VERSION":
+                continue
+            collected.append((rel, path))
+    collected.sort(key=lambda item: item[0])
+    return collected
+
+
+def compute_core_hash(core_dir: Path) -> str:
+    """12-hex SHA-256 over the backend's **template** env-core source.
+
+    Never pass an instance core: per-env files are generated into it after
+    the copy, so its hash differs per env. Memoised per process keyed by
+    ``(core_dir, sorted (relpath, size, mtime_ns) of the hashed files)``, so an
+    unchanged tree is never rehashed while a rename or delete changes the key.
+    """
+    files = _core_hash_files(core_dir)
+    signature = []
+    for rel, path in files:
+        st = path.stat()
+        signature.append((rel, st.st_size, st.st_mtime_ns))
+    key = (str(core_dir), tuple(signature))
+    cached = _core_hash_cache.get(key)
+    if cached is not None:
+        return cached
+    h = hashlib.sha256()
+    for rel, path in files:
+        h.update(rel.encode() + b"\0")
+        h.update(path.read_bytes())
+        h.update(b"\0")
+    digest = h.hexdigest()[:12]
+    _core_hash_cache[key] = digest
+    return digest
 
 
 class TemplateImageService:

@@ -280,6 +280,10 @@ from app.services.routing.routing_trace_scheduler import (
     start_scheduler as start_routing_trace_scheduler,
     shutdown_scheduler as shutdown_routing_trace_scheduler,
 )
+from app.services.environments.env_audit.retention_scheduler import (
+    start_scheduler as start_env_audit_retention_scheduler,
+    shutdown_scheduler as shutdown_env_audit_retention_scheduler,
+)
 from app.services.plugins.plugin_snapshot_worker import (
     start_scheduler as start_plugin_snapshot_worker,
     shutdown_scheduler as shutdown_plugin_snapshot_worker,
@@ -331,6 +335,7 @@ async def lifespan(app: FastAPI):
         start_key_provisioning_scheduler()
         start_oauth_refresh_scheduler()
         start_routing_trace_scheduler()
+        start_env_audit_retention_scheduler()
         start_status_repair_scheduler()
         start_notification_digest_scheduler()
         start_plugin_snapshot_worker()
@@ -582,6 +587,7 @@ async def lifespan(app: FastAPI):
         shutdown_key_provisioning_scheduler()
         shutdown_oauth_refresh_scheduler()
         shutdown_routing_trace_scheduler()
+        shutdown_env_audit_retention_scheduler()
         shutdown_status_repair_scheduler()
         shutdown_notification_digest_scheduler()
         shutdown_plugin_snapshot_worker()

@@ -37,11 +37,18 @@ from app.models.environments.environment import (
 from app.models.events.security_event import SecurityEvent
 from app.models.sessions.session import Session as ChatSession
 from app.services.environments.environment_service import EnvironmentService
+from app.services.environments.env_audit import env_action_context
+from app.services.environments.env_audit.catalog import (
+    ACTOR_ADMIN,
+    TRIGGER_ADMIN_BULK_REBUILD,
+    TRIGGER_ADMIN_REBUILD,
+)
 from app.services.environments.model_health_service import evaluate_environment
 from app.services.environments.template_image_service import (
     TemplateVersions,
     template_image_service,
 )
+from app.utils import create_task_with_error_logging
 
 logger = logging.getLogger(__name__)
 
@@ -578,21 +585,34 @@ class AdminEnvironmentService:
                 logger.warning(f"Failed to persist admin bulk-rebuild security events: {e}")
                 session.rollback()
 
-        # Schedule background tasks with concurrency semaphore
+        # Schedule background tasks with concurrency semaphore. Every rebuild
+        # of this request shares one audit batch_id.
+        batch_id: uuid.UUID | None = None
         if queued:
             semaphore = asyncio.Semaphore(settings.ADMIN_BULK_REBUILD_CONCURRENCY)
+            batch_id = uuid.uuid4()
+            audit_fields = AdminEnvironmentService.admin_audit_fields(
+                actor, TRIGGER_ADMIN_BULK_REBUILD, batch_id=batch_id
+            )
 
             async def _rebuild_with_semaphore(eid: uuid.UUID) -> None:
                 async with semaphore:
                     try:
-                        await AdminEnvironmentService._rebuild_env_background(eid)
+                        await AdminEnvironmentService._rebuild_env_background(
+                            eid, audit_fields
+                        )
                     except Exception as e:
                         logger.error(f"Admin bulk rebuild failed for env {eid}: {e}")
 
             for env_id in queued:
-                asyncio.create_task(_rebuild_with_semaphore(env_id))
+                create_task_with_error_logging(
+                    _rebuild_with_semaphore(env_id),
+                    task_name=f"admin_bulk_rebuild_env_{env_id}",
+                )
 
-        return AdminBulkRebuildResponse(queued_environment_ids=queued, skipped=skipped)
+        return AdminBulkRebuildResponse(
+            queued_environment_ids=queued, skipped=skipped, batch_id=batch_id
+        )
 
     # ------------------------------------------------------------------
     # Internal helpers
@@ -616,12 +636,30 @@ class AdminEnvironmentService:
         return sessions_count > 0
 
     @staticmethod
-    async def _rebuild_env_background(env_id: uuid.UUID) -> None:
+    def admin_audit_fields(
+        actor: User, trigger: str = TRIGGER_ADMIN_REBUILD, batch_id: uuid.UUID | None = None
+    ) -> dict:
+        """Env audit context fields for an admin-console action by ``actor``."""
+        return {
+            "actor_type": ACTOR_ADMIN,
+            "actor_user_id": actor.id,
+            "actor_label": actor.email,
+            "trigger": trigger,
+            "batch_id": batch_id,
+        }
+
+    @staticmethod
+    async def _rebuild_env_background(
+        env_id: uuid.UUID, audit_fields: dict | None = None
+    ) -> None:
         """
         Background coroutine to rebuild a single environment.
 
         Opens its own DB session so it is safe to run concurrently without
         conflicting with the request-scoped session that queued this task.
+        ``audit_fields`` (``admin_audit_fields``) are set as the env audit
+        context inside this coroutine.
         """
-        with create_session() as bg_session:
-            await EnvironmentService.rebuild_environment(bg_session, env_id)
+        with env_action_context(**(audit_fields or {})):
+            with create_session() as bg_session:
+                await EnvironmentService.rebuild_environment(bg_session, env_id)

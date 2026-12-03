@@ -5335,6 +5335,17 @@ export const AdminAgentEnvironmentPublicSchema = {
             ],
             title: 'Building Ai Credential Id'
         },
+        env_core_version: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Env Core Version'
+        },
         model_health: {
             anyOf: [
                 {
@@ -5728,6 +5739,18 @@ export const AdminBulkRebuildResponseSchema = {
             },
             type: 'array',
             title: 'Skipped'
+        },
+        batch_id: {
+            anyOf: [
+                {
+                    type: 'string',
+                    format: 'uuid'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Batch Id'
         }
     },
     type: 'object',
@@ -9317,6 +9340,32 @@ publisher install) and the version's number otherwise. \`\`etag\`\` is also
 sent as the \`\`ETag\`\` header; \`\`If-None-Match\`\` with it answers 304.`
 } as const;
 
+export const AgentEnvActionLogDetailPublicSchema = {
+    properties: {
+        log: {
+            '$ref': '#/components/schemas/AgentEnvActionLogPublic'
+        },
+        steps: {
+            items: {
+                '$ref': '#/components/schemas/AgentEnvActionLogPublic'
+            },
+            type: 'array',
+            title: 'Steps'
+        },
+        outputs: {
+            items: {
+                '$ref': '#/components/schemas/AgentEnvActionOutputPublic'
+            },
+            type: 'array',
+            title: 'Outputs'
+        }
+    },
+    type: 'object',
+    required: ['log', 'steps', 'outputs'],
+    title: 'AgentEnvActionLogDetailPublic',
+    description: 'One audit row with its steps and captured outputs.'
+} as const;
+
 export const AgentEnvActionLogPublicSchema = {
     properties: {
         id: {
@@ -9325,14 +9374,55 @@ export const AgentEnvActionLogPublicSchema = {
             title: 'Id'
         },
         environment_id: {
-            type: 'string',
-            format: 'uuid',
+            anyOf: [
+                {
+                    type: 'string',
+                    format: 'uuid'
+                },
+                {
+                    type: 'null'
+                }
+            ],
             title: 'Environment Id'
         },
         agent_id: {
+            anyOf: [
+                {
+                    type: 'string',
+                    format: 'uuid'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Agent Id'
+        },
+        scope: {
+            type: 'string',
+            title: 'Scope',
+            default: 'environment'
+        },
+        kind: {
+            type: 'string',
+            title: 'Kind',
+            default: 'event'
+        },
+        operation_id: {
             type: 'string',
             format: 'uuid',
-            title: 'Agent Id'
+            title: 'Operation Id'
+        },
+        batch_id: {
+            anyOf: [
+                {
+                    type: 'string',
+                    format: 'uuid'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Batch Id'
         },
         action: {
             type: 'string',
@@ -9379,12 +9469,182 @@ export const AgentEnvActionLogPublicSchema = {
             type: 'string',
             format: 'date-time',
             title: 'Executed At'
+        },
+        actor_type: {
+            type: 'string',
+            title: 'Actor Type',
+            default: 'unknown'
+        },
+        actor_user_id: {
+            anyOf: [
+                {
+                    type: 'string',
+                    format: 'uuid'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Actor User Id'
+        },
+        actor_label: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Actor Label'
+        },
+        trigger: {
+            type: 'string',
+            title: 'Trigger',
+            default: 'unknown'
+        },
+        agent_name: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Agent Name'
+        },
+        instance_name: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Instance Name'
+        },
+        env_template: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Env Template'
+        },
+        owner_id: {
+            anyOf: [
+                {
+                    type: 'string',
+                    format: 'uuid'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Owner Id'
+        },
+        owner_email: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Owner Email'
+        },
+        started_at: {
+            anyOf: [
+                {
+                    type: 'string',
+                    format: 'date-time'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Started At'
+        },
+        finished_at: {
+            anyOf: [
+                {
+                    type: 'string',
+                    format: 'date-time'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Finished At'
+        },
+        duration_ms: {
+            anyOf: [
+                {
+                    type: 'integer'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Duration Ms'
+        },
+        versions_before: {
+            anyOf: [
+                {
+                    additionalProperties: true,
+                    type: 'object'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Versions Before'
+        },
+        versions_after: {
+            anyOf: [
+                {
+                    additionalProperties: true,
+                    type: 'object'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Versions After'
+        },
+        has_output: {
+            type: 'boolean',
+            title: 'Has Output',
+            default: false
+        },
+        is_noise: {
+            type: 'boolean',
+            title: 'Is Noise',
+            default: false
+        },
+        meta: {
+            anyOf: [
+                {
+                    additionalProperties: true,
+                    type: 'object'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Meta'
         }
     },
     type: 'object',
-    required: ['id', 'environment_id', 'agent_id', 'action', 'status', 'cause', 'summary', 'detail', 'executed_at'],
+    required: ['id', 'operation_id', 'action', 'status', 'executed_at'],
     title: 'AgentEnvActionLogPublic',
-    description: 'Public response model for AgentEnvActionLog.'
+    description: 'Public response model for AgentEnvActionLog (owners see the actor too).'
 } as const;
 
 export const AgentEnvActionLogsPublicSchema = {
@@ -9405,6 +9665,146 @@ export const AgentEnvActionLogsPublicSchema = {
     required: ['data', 'count'],
     title: 'AgentEnvActionLogsPublic',
     description: 'List response model for AgentEnvActionLog.'
+} as const;
+
+export const AgentEnvActionOutputPublicSchema = {
+    properties: {
+        id: {
+            type: 'string',
+            format: 'uuid',
+            title: 'Id'
+        },
+        action_log_id: {
+            type: 'string',
+            format: 'uuid',
+            title: 'Action Log Id'
+        },
+        operation_id: {
+            type: 'string',
+            format: 'uuid',
+            title: 'Operation Id'
+        },
+        environment_id: {
+            anyOf: [
+                {
+                    type: 'string',
+                    format: 'uuid'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Environment Id'
+        },
+        source: {
+            type: 'string',
+            title: 'Source'
+        },
+        container_name: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Container Name'
+        },
+        window_start: {
+            anyOf: [
+                {
+                    type: 'string',
+                    format: 'date-time'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Window Start'
+        },
+        window_end: {
+            anyOf: [
+                {
+                    type: 'string',
+                    format: 'date-time'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Window End'
+        },
+        content: {
+            type: 'string',
+            title: 'Content'
+        },
+        byte_size: {
+            type: 'integer',
+            title: 'Byte Size'
+        },
+        truncated: {
+            type: 'boolean',
+            title: 'Truncated'
+        },
+        redaction_hits: {
+            type: 'integer',
+            title: 'Redaction Hits'
+        },
+        captured_at: {
+            type: 'string',
+            format: 'date-time',
+            title: 'Captured At'
+        }
+    },
+    type: 'object',
+    required: ['id', 'action_log_id', 'operation_id', 'source', 'content', 'byte_size', 'truncated', 'redaction_hits', 'captured_at'],
+    title: 'AgentEnvActionOutputPublic',
+    description: 'Public response model for AgentEnvActionOutput.'
+} as const;
+
+export const AgentEnvAuditCatalogPublicSchema = {
+    properties: {
+        actions: {
+            items: {
+                type: 'string'
+            },
+            type: 'array',
+            title: 'Actions'
+        },
+        triggers: {
+            items: {
+                type: 'string'
+            },
+            type: 'array',
+            title: 'Triggers'
+        },
+        actor_types: {
+            items: {
+                type: 'string'
+            },
+            type: 'array',
+            title: 'Actor Types'
+        },
+        kinds: {
+            items: {
+                type: 'string'
+            },
+            type: 'array',
+            title: 'Kinds'
+        },
+        statuses: {
+            items: {
+                type: 'string'
+            },
+            type: 'array',
+            title: 'Statuses'
+        }
+    },
+    type: 'object',
+    required: ['actions', 'triggers', 'actor_types', 'kinds', 'statuses'],
+    title: 'AgentEnvAuditCatalogPublic',
+    description: 'Filter vocabulary for the audit log UI.'
 } as const;
 
 export const AgentEnvironmentCreateSchema = {
@@ -9693,6 +10093,17 @@ export const AgentEnvironmentPublicSchema = {
                 }
             ],
             title: 'Building Ai Credential Id'
+        },
+        env_core_version: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Env Core Version'
         },
         model_health: {
             anyOf: [

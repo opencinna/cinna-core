@@ -528,7 +528,11 @@ class AgentSkillsService:
 
         if agent is None:
             agent = cls._load_agent(environment.agent_id, db_session)
-        await wake_suspended_environment(environment, agent, log_prefix="agent_skills")
+        from app.services.environments.env_audit import env_action_default
+        from app.services.environments.env_audit.catalog import TRIGGER_STATUS_REFRESH
+
+        with env_action_default(trigger=TRIGGER_STATUS_REFRESH):
+            await wake_suspended_environment(environment, agent, log_prefix="agent_skills")
 
         try:
             return await cls.fetch_index(environment, db_session=db_session)
@@ -588,7 +592,11 @@ class AgentSkillsService:
 
         if agent is None:
             agent = cls._load_agent(environment.agent_id)
-        await wake_suspended_environment(environment, agent, log_prefix="agent_skills")
+        from app.services.environments.env_audit import env_action_default
+        from app.services.environments.env_audit.catalog import TRIGGER_STATUS_REFRESH
+
+        with env_action_default(trigger=TRIGGER_STATUS_REFRESH):
+            await wake_suspended_environment(environment, agent, log_prefix="agent_skills")
 
         rel_path = f"{entry.path}/SKILL.md"
         adapter = EnvironmentService.get_lifecycle_manager().get_adapter(environment)

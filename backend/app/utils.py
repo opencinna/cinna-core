@@ -1,5 +1,6 @@
 import logging
 import asyncio
+import contextvars
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -114,11 +115,15 @@ def create_task_with_error_logging(
     except RuntimeError:
         # No running event loop — called from a sync worker thread (e.g. anyio
         # run_sync).  Schedule the coroutine back on the main event loop.
+        # ``_schedule`` runs in the loop's context, not this thread's, so the
+        # caller's contextvars (e.g. the env audit actor) are captured here and
+        # handed to the task explicitly.
+        caller_context = contextvars.copy_context()
         try:
             from anyio.from_thread import run as _anyio_run
 
             async def _schedule():
-                t = asyncio.create_task(coro)
+                t = asyncio.create_task(coro, context=caller_context)
                 t.add_done_callback(_handle_task_result)
 
             _anyio_run(_schedule)

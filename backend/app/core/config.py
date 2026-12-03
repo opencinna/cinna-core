@@ -225,6 +225,11 @@ class Settings(BaseSettings):
     ENV_CONSOLE_LOGS_TAIL_DEFAULT: int = 200
     ENV_CONSOLE_LOGS_TAIL_MAX: int = 5000
 
+    # ── Environment audit log ────────────────────────────────────────────
+    # Days to keep agent_env_action_log rows and their captured container
+    # output (agent_env_action_output). Must be >= 1; there is no "forever".
+    ENV_AUDIT_LOG_RETENTION_DAYS: int = 30
+
     # Voice transcription relay (WS /api/v1/speech/stream). Floats so tests
     # can run the timers at sub-second values.
     VOICE_TRANSCRIPTION_MAX_SESSION_SECONDS: float = 1800  # audio per session
@@ -838,6 +843,18 @@ class Settings(BaseSettings):
             f"'store nothing', set ROUTING_TRACE_STORE_MESSAGE_TEXT=False to "
             f"keep traces without the message text, or "
             f"ROUTING_TRACE_ENABLED=False to stop writing traces entirely."
+        )
+
+    @model_validator(mode="after")
+    def _validate_env_audit_log_retention(self) -> Self:
+        """Reject an audit-log retention window below one day."""
+        days = self.ENV_AUDIT_LOG_RETENTION_DAYS
+        if days >= 1:
+            return self
+        raise ValueError(
+            f"ENV_AUDIT_LOG_RETENTION_DAYS must be at least 1 (got {days}). "
+            f"Environment audit rows and their container output are always "
+            f"purged after this many days."
         )
 
     @model_validator(mode="after")

@@ -185,6 +185,13 @@ class AgentEnvironment(SQLModel, table=True):
     # version LABELs, read without a container — e.g. a stopped rebuild).
     # NULL = never recorded, or recorded live before this column existed.
     runtime_manifest_source: str | None = Field(default=None, sa_column=Column(String(16), nullable=True))
+    # Env-core version (``app_core_base/core/VERSION``) copied into the env's
+    # workspace, recorded at core copy and confirmed live from
+    # ``/runtime/manifest``. NULL = unknown (copied before versioning).
+    env_core_version: str | None = Field(default=None, sa_column=Column(String(32), nullable=True))
+    # Short content hash of the template env-core at copy time. A hash change
+    # without a VERSION change is a drift signal (audit ``meta.core_version_drift``).
+    env_core_hash: str | None = Field(default=None, sa_column=Column(String(12), nullable=True))
 
 
 # Pydantic Schemas
@@ -282,6 +289,9 @@ class AgentEnvironmentPublic(SQLModel):
     use_default_ai_credentials: bool
     conversation_ai_credential_id: uuid.UUID | None
     building_ai_credential_id: uuid.UUID | None
+    # Env-core version recorded at core copy / confirmed by the live manifest
+    # (read-only; plan D16).
+    env_core_version: str | None = None
     # Computed, transient (never persisted) model-health signal. Mirrors the
     # refresh_command_warning precedent on AgentStatusPublic: populated by the
     # route/service builders for list/detail responses; null when not computed.
@@ -435,3 +445,6 @@ class AdminBulkRebuildResponse(SQLModel):
     """Response from the bulk rebuild endpoint."""
     queued_environment_ids: list[uuid.UUID]
     skipped: list[AdminBulkSkipped]
+    # Audit batch shared by every queued rebuild (filter the audit log by it);
+    # None when nothing was queued.
+    batch_id: uuid.UUID | None = None

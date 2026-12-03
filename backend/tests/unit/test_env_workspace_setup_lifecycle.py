@@ -32,8 +32,14 @@ from tests.stubs.environment_adapter_stub import EnvironmentTestAdapter
 
 TAG = "cinna-env-general-env:111111111111"
 RECORD = (
-    "app.services.environments.agent_env_action_log_service."
-    "AgentEnvActionLogService.record"
+    "app.services.environments.env_audit.writer."
+    "EnvAuditWriter.record_step"
+)
+# The lifecycle wrapper opens an audit root on its own DB session; returning
+# None runs the body unaudited, so these unit tests touch no database.
+OPEN_OPERATION = (
+    "app.services.environments.env_audit.writer."
+    "EnvAuditWriter.open_operation"
 )
 
 
@@ -105,6 +111,7 @@ def _runtime():
     with (
         patch.object(template_image_service, "ensure_template_image", AsyncMock(return_value=TAG)),
         patch("app.services.events.event_service.event_service.emit_event", AsyncMock()),
+        patch(OPEN_OPERATION, return_value=None),
         patch(RECORD) as record,
     ):
         yield record

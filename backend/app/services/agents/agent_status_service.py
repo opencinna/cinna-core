@@ -115,8 +115,11 @@ class AgentStatusService:
         from app.services.agents.environment_resolver import (
             wake_suspended_environment,
         )
+        from app.services.environments.env_audit import env_action_default
+        from app.services.environments.env_audit.catalog import TRIGGER_STATUS_REFRESH
 
-        await wake_suspended_environment(environment, agent, log_prefix="agent_status")
+        with env_action_default(trigger=TRIGGER_STATUS_REFRESH):
+            await wake_suspended_environment(environment, agent, log_prefix="agent_status")
 
     @classmethod
     async def _run_refresh_command(

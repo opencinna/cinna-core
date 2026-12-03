@@ -114,10 +114,19 @@ class WebappService:
         elif environment.status in ("creating", "starting", "activating"):
             return {"status": "activating", "step": "waking_up"}
         elif environment.status == "suspended":
+            from app.services.environments.env_audit import env_action_context
+            from app.services.environments.env_audit.catalog import (
+                ACTOR_EXTERNAL,
+                TRIGGER_WEBAPP_WAKE,
+            )
+
             try:
-                await EnvironmentService.activate_environment(
-                    session, agent.id, environment.id
-                )
+                with env_action_context(
+                    actor_type=ACTOR_EXTERNAL, trigger=TRIGGER_WEBAPP_WAKE
+                ):
+                    await EnvironmentService.activate_environment(
+                        session, agent.id, environment.id
+                    )
                 return {"status": "activating", "step": "waking_up"}
             except Exception as e:
                 logger.error(f"Auto-activation failed for env {environment.id}: {e}")

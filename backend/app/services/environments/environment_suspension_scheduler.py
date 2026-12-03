@@ -11,6 +11,12 @@ from app.services.environments.environment_service import EnvironmentService
 from app.services.events.event_service import event_service
 from app.models.events.event import EventType
 from app.services.bundles.install_service import InstallService
+from app.services.environments.env_audit import env_action_context
+from app.services.environments.env_audit.catalog import (
+    ACTOR_SCHEDULER,
+    TRIGGER_BUNDLE_AUTO_UPDATE,
+    TRIGGER_SUSPENSION_IDLE,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -143,7 +149,11 @@ async def _check_and_suspend_environments():
                         and not agent.is_publisher_install
                     ):
                         try:
-                            await InstallService.apply_update(session, agent)
+                            with env_action_context(
+                                actor_type=ACTOR_SCHEDULER,
+                                trigger=TRIGGER_BUNDLE_AUTO_UPDATE,
+                            ):
+                                await InstallService.apply_update(session, agent)
                             logger.info(
                                 "Auto-applied bundle update for install %s before suspension",
                                 agent.id,
@@ -155,7 +165,10 @@ async def _check_and_suspend_environments():
                             )
 
                     # Suspend environment
-                    await lifecycle_manager.suspend_environment(session, env)
+                    with env_action_context(
+                        actor_type=ACTOR_SCHEDULER, trigger=TRIGGER_SUSPENSION_IDLE
+                    ):
+                        await lifecycle_manager.suspend_environment(session, env)
 
                     # Emit suspension event
                     await event_service.emit_event(

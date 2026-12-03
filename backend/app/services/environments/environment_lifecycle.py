@@ -35,6 +35,21 @@ from .sdk_constants import (
 )
 from .model_catalog import resolve_model
 from .platform_protocol_files import install_platform_protocol, protocol_installed
+from .env_audit.catalog import (
+    ACTION_CREATE,
+    ACTION_DELETE,
+    ACTION_DISCARD,
+    ACTION_REBUILD,
+    ACTION_RESTART,
+    ACTION_START,
+    ACTION_STOP,
+    ACTION_SUSPEND,
+    ACTION_WAKE,
+)
+from .env_audit.context import current_env_action
+from .env_audit.operation import audited_operation
+from .env_audit.output_capture import capture_pre_removal_tail
+from .env_audit.writer import EnvAuditWriter
 from .workspace_setup import (
     AGENT_ENV_SETUP_SCRIPT,
     SETUP_REASON_FILES_CHANGED,
@@ -114,6 +129,14 @@ def _clip_version(value: object) -> str | None:
     if isinstance(value, str) and value.strip():
         return value.strip()[:32]
     return None
+
+
+def _read_core_version(core_dir: Path) -> str | None:
+    """The env-core ``VERSION`` of a core directory (clipped), never raises."""
+    try:
+        return _clip_version((core_dir / "VERSION").read_text(encoding="utf-8"))
+    except OSError:
+        return None
 
 
 def _core_outdated(instance_dir: Path) -> bool:
@@ -288,6 +311,34 @@ class EnvironmentLifecycleManager:
         openai_api_key: str | None = None,
         google_api_key: str | None = None,
     ) -> bool:
+        """Create the environment instance (audited ``create``; see the impl)."""
+        async with audited_operation(environment, agent, ACTION_CREATE):
+            return await self._create_environment_instance_unaudited(
+                db_session,
+                environment,
+                agent,
+                anthropic_api_key,
+                minimax_api_key,
+                openai_compatible_api_key,
+                openai_compatible_base_url,
+                openai_compatible_model,
+                openai_api_key,
+                google_api_key,
+            )
+
+    async def _create_environment_instance_unaudited(
+        self,
+        db_session: Session,
+        environment: AgentEnvironment,
+        agent: Agent,
+        anthropic_api_key: str | None = None,
+        minimax_api_key: str | None = None,
+        openai_compatible_api_key: str | None = None,
+        openai_compatible_base_url: str | None = None,
+        openai_compatible_model: str | None = None,
+        openai_api_key: str | None = None,
+        google_api_key: str | None = None,
+    ) -> bool:
         """
         Create environment instance:
         1. Copy template files to instance directory (excludes Dockerfile/pyproject/uv.lock — owned by TemplateImageService)
@@ -339,6 +390,9 @@ class EnvironmentLifecycleManager:
             db_session.commit()
 
             await self._copy_template(template_dir, instance_dir)
+            await self._stamp_core_version(
+                environment, self.templates_dir / APP_CORE_BASE_DIR_NAME / "core"
+            )
             # The core just laid down carries the `cinna` task tools; record it
             # now so the first turn's task context already says whether a
             # report is required (the done event keeps it current afterwards).
@@ -827,27 +881,16 @@ class EnvironmentLifecycleManager:
         was_critical = bool(environment.critical_state)
         env_key = str(environment.id)
 
-        # 1) Record the full-detail action-log row (best-effort).
-        try:
-            from app.services.environments.agent_env_action_log_service import (
-                AgentEnvActionLogService,
-            )
-
-            AgentEnvActionLogService.record(
-                db_session,
-                environment_id=environment.id,
-                agent_id=agent.id,
-                action=action,
-                status="error",
-                cause=cause,
-                summary=summary,
-                detail=detail,
-            )
-        except Exception as e:
-            logger.warning(
-                f"Failed to record critical action-log for env {environment.id}: {e}"
-            )
-            db_session.rollback()
+        # 1) Record the full-detail action-log row (best-effort, own session).
+        EnvAuditWriter.record_step(
+            environment_id=environment.id,
+            agent_id=agent.id,
+            action=action,
+            status="error",
+            cause=cause,
+            summary=summary,
+            detail=detail,
+        )
 
         # 2) Set the persisted critical columns. status STAYS "running".
         environment.critical_state = True
@@ -919,26 +962,14 @@ class EnvironmentLifecycleManager:
         if not environment.critical_state:
             return
 
-        try:
-            from app.services.environments.agent_env_action_log_service import (
-                AgentEnvActionLogService,
-            )
-
-            AgentEnvActionLogService.record(
-                db_session,
-                environment_id=environment.id,
-                agent_id=agent.id,
-                action=action,
-                status="success",
-                summary=summary or "Environment setup completed; critical state cleared",
-                detail=detail,
-            )
-        except Exception as e:
-            logger.warning(
-                f"Failed to record critical-clear action-log for env "
-                f"{environment.id}: {e}"
-            )
-            db_session.rollback()
+        EnvAuditWriter.record_step(
+            environment_id=environment.id,
+            agent_id=agent.id,
+            action=action,
+            status="success",
+            summary=summary or "Environment setup completed; critical state cleared",
+            detail=detail,
+        )
 
         environment.critical_state = False
         environment.critical_cause = None
@@ -969,25 +1000,14 @@ class EnvironmentLifecycleManager:
         detail: str | None = None,
     ) -> None:
         """Record a non-error workspace-setup action-log row (best-effort)."""
-        try:
-            from app.services.environments.agent_env_action_log_service import (
-                AgentEnvActionLogService,
-            )
-
-            AgentEnvActionLogService.record(
-                db_session,
-                environment_id=environment.id,
-                agent_id=agent.id,
-                action=action,
-                status=status,
-                summary=summary,
-                detail=detail,
-            )
-        except Exception as e:
-            logger.warning(
-                f"Failed to record {action} action-log for env {environment.id}: {e}"
-            )
-            db_session.rollback()
+        EnvAuditWriter.record_step(
+            environment_id=environment.id,
+            agent_id=agent.id,
+            action=action,
+            status=status,
+            summary=summary,
+            detail=detail,
+        )
 
     async def _run_setup_install_step(
         self,
@@ -1308,6 +1328,16 @@ class EnvironmentLifecycleManager:
         environment: AgentEnvironment,
         agent: Agent
     ) -> bool:
+        """Start the environment (audited ``start``; see the impl)."""
+        async with audited_operation(environment, agent, ACTION_START):
+            return await self._start_environment_unaudited(db_session, environment, agent)
+
+    async def _start_environment_unaudited(
+        self,
+        db_session: Session,
+        environment: AgentEnvironment,
+        agent: Agent
+    ) -> bool:
         """
         Start (up) environment container.
 
@@ -1501,6 +1531,18 @@ class EnvironmentLifecycleManager:
         environment: AgentEnvironment,
         update_status: bool = True
     ) -> bool:
+        """Stop the environment (audited ``stop``; see the impl)."""
+        async with audited_operation(environment, None, ACTION_STOP):
+            return await self._stop_environment_unaudited(
+                db_session, environment, update_status=update_status
+            )
+
+    async def _stop_environment_unaudited(
+        self,
+        db_session: Session,
+        environment: AgentEnvironment,
+        update_status: bool = True
+    ) -> bool:
         """
         Stop environment container (keeps container).
 
@@ -1547,6 +1589,15 @@ class EnvironmentLifecycleManager:
         db_session: Session,
         environment: AgentEnvironment
     ) -> bool:
+        """Suspend the environment (audited ``suspend``; see the impl)."""
+        async with audited_operation(environment, None, ACTION_SUSPEND):
+            return await self._suspend_environment_unaudited(db_session, environment)
+
+    async def _suspend_environment_unaudited(
+        self,
+        db_session: Session,
+        environment: AgentEnvironment
+    ) -> bool:
         """
         Suspend environment container to save resources.
 
@@ -1585,6 +1636,19 @@ class EnvironmentLifecycleManager:
             raise
 
     async def activate_suspended_environment(
+        self,
+        db_session: Session,
+        environment: AgentEnvironment,
+        agent: Agent,
+        emit_events: bool = True
+    ) -> bool:
+        """Wake a suspended environment (audited ``wake``; see the impl)."""
+        async with audited_operation(environment, agent, ACTION_WAKE):
+            return await self._activate_suspended_environment_unaudited(
+                db_session, environment, agent, emit_events=emit_events
+            )
+
+    async def _activate_suspended_environment_unaudited(
         self,
         db_session: Session,
         environment: AgentEnvironment,
@@ -1786,10 +1850,11 @@ class EnvironmentLifecycleManager:
         environment: AgentEnvironment,
         agent: Agent
     ) -> bool:
-        """Restart environment."""
-        await self.stop_environment(db_session, environment)
-        await self.start_environment(db_session, environment, agent)
-        return True
+        """Restart environment: stop + start, recorded as steps of one op."""
+        async with audited_operation(environment, agent, ACTION_RESTART):
+            await self.stop_environment(db_session, environment)
+            await self.start_environment(db_session, environment, agent)
+            return True
 
     async def _overwrite_infra_files(self, template_dir: Path, instance_dir: Path) -> None:
         """Copy infra files (docker-compose.template.yml) from the template and
@@ -1846,6 +1911,7 @@ class EnvironmentLifecycleManager:
             rebuild_overwrite_files=[],
             was_running=start_container
         )
+        await self._stamp_core_version(environment, template_core_dir)
         # The replaced core carries the `cinna` task tools (see create),
         # provided the schema was installed; otherwise leave it as it is.
         if protocol_installed(instance_dir / "app" / "core"):
@@ -1948,6 +2014,37 @@ class EnvironmentLifecycleManager:
                 )
                 logger.info(f"Regenerated OpenCode config files after rebuild for environment {environment.id}")
 
+    async def _stamp_core_version(
+        self, environment: AgentEnvironment, template_core_dir: Path
+    ) -> None:
+        """Record the env-core ``VERSION`` and content hash just copied (D16, D17).
+
+        Reads the **template** core (never the instance copy). A hash change
+        under an unchanged ``VERSION`` flags ``meta.core_version_drift`` on
+        the open operation; never blocks. The caller's next commit persists
+        the columns. Never raises.
+        """
+        try:
+            from app.services.environments.template_image_service import compute_core_hash
+
+            new_version = await asyncio.to_thread(_read_core_version, template_core_dir)
+            new_hash = await asyncio.to_thread(compute_core_hash, template_core_dir)
+        except Exception as e:
+            logger.warning(f"Could not read env-core version for {environment.id}: {e}")
+            return
+
+        old_hash = environment.env_core_hash
+        if (
+            old_hash is not None
+            and new_hash != old_hash
+            and new_version == environment.env_core_version
+        ):
+            EnvAuditWriter.annotate_operation(
+                current_env_action().operation_id, {"core_version_drift": True}
+            )
+        environment.env_core_version = new_version
+        environment.env_core_hash = new_hash
+
     def _store_recorded_versions(
         self,
         db_session: Session,
@@ -1958,8 +2055,15 @@ class EnvironmentLifecycleManager:
         claude_code: object,
         claude_agent_sdk: object,
         source: str,
+        env_core: object = None,
     ) -> None:
-        """Write one version record (trimmed to the column width) and commit."""
+        """Write one version record (trimmed to the column width) and commit.
+
+        ``env_core`` (live manifest only) updates ``env_core_version`` when
+        present; a missing value leaves the stored one (old cores report none).
+        """
+        if _clip_version(env_core) is not None:
+            environment.env_core_version = _clip_version(env_core)
         environment.image_version = _clip_version(image_version)
         environment.opencode_version = _clip_version(opencode)
         environment.claude_code_version = _clip_version(claude_code)
@@ -2014,6 +2118,7 @@ class EnvironmentLifecycleManager:
             claude_code=_engine("claude_code_cli"),
             claude_agent_sdk=_engine("claude_agent_sdk"),
             source=RUNTIME_MANIFEST_SOURCE_LIVE,
+            env_core=live.get("env_core"),
         )
         return True
 
@@ -2071,6 +2176,16 @@ class EnvironmentLifecycleManager:
         environment: AgentEnvironment,
         agent: Agent
     ) -> RebuildOutcome:
+        """Rebuild the environment (audited ``rebuild``; see the impl)."""
+        async with audited_operation(environment, agent, ACTION_REBUILD):
+            return await self._rebuild_environment_unaudited(db_session, environment, agent)
+
+    async def _rebuild_environment_unaudited(
+        self,
+        db_session: Session,
+        environment: AgentEnvironment,
+        agent: Agent
+    ) -> RebuildOutcome:
         """
         Rebuild environment with updated core files while preserving workspace.
 
@@ -2122,6 +2237,13 @@ class EnvironmentLifecycleManager:
                     "agent_id": str(agent.id),
                     "status": "rebuilding",
                 }
+            )
+
+            # Keep the old container's last output before stop/down removes it.
+            await capture_pre_removal_tail(
+                current_env_action().operation_id,
+                self.get_adapter(environment),
+                environment.id,
             )
 
             # Stop if running. Keep the persisted status as "rebuilding" — passing
@@ -2336,6 +2458,14 @@ class EnvironmentLifecycleManager:
         self,
         environment: AgentEnvironment
     ) -> bool:
+        """Delete the environment instance (audited ``delete``; see the impl)."""
+        async with audited_operation(environment, None, ACTION_DELETE):
+            return await self._delete_environment_instance_unaudited(environment)
+
+    async def _delete_environment_instance_unaudited(
+        self,
+        environment: AgentEnvironment
+    ) -> bool:
         """
         Delete environment instance completely.
 
@@ -2355,6 +2485,9 @@ class EnvironmentLifecycleManager:
         # Delete container and all associated resources (docker-compose down -v)
         try:
             adapter = self.get_adapter(environment)
+            await capture_pre_removal_tail(
+                current_env_action().operation_id, adapter, environment.id
+            )
             await adapter.delete()
         except Exception as e:
             # Log error but continue with directory cleanup
@@ -2382,7 +2515,8 @@ class EnvironmentLifecycleManager:
         placeholder port keeps ``get_adapter`` from allocating one.
         """
         stand_in = AgentEnvironment(id=env_id, type="docker", config={"port": 0})
-        await self.delete_environment_instance(stand_in)
+        async with audited_operation(stand_in, None, ACTION_DISCARD):
+            await self.delete_environment_instance(stand_in)
 
     # === Helper Methods ===
 

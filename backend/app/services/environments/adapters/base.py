@@ -713,6 +713,21 @@ class EnvironmentAdapter(ABC):
         """
         pass
 
+    async def get_logs_window(
+        self,
+        since: datetime | None,
+        until: datetime | None,
+        tail: int,
+    ) -> str | None:
+        """Container output (with timestamps) for a time window, for the audit log.
+
+        ``since``/``until`` bound the window (either may be None); ``tail``
+        caps the line count from the end. Returns ``None`` when the adapter
+        cannot read output (default: not supported). Must not block the event
+        loop; may raise — the audit capture swallows every error.
+        """
+        return None
+
     # === User File Upload (via HTTP API) ===
 
     @abstractmethod

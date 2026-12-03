@@ -9,6 +9,8 @@ Two sources, both read once per process:
 - live versions: ``opencode --version``, ``claude --version`` and the installed
   ``claude-agent-sdk`` distribution. A binary that is missing or does not
   answer gives ``None`` for its key; nothing is ever invented.
+- the env-core version: the one-line ``core/VERSION`` file shipped with this
+  core (``live["env_core"]``; ``None`` when the file is missing).
 
 ``GET /runtime/manifest`` (routes.py) returns :func:`get_runtime_manifest`; the
 adapters read engine and image versions from here for the per-turn usage
@@ -36,6 +38,8 @@ IMAGE_MANIFEST_PATH = Path(
 # ``GET /runtime/manifest`` (docker_adapter.get_runtime_manifest); each answers
 # in well under a second on 2.0.0 images and neither starts a daemon (probed).
 VERSION_COMMAND_TIMEOUT_S = 4
+
+CORE_VERSION_PATH = Path(__file__).resolve().parents[1] / "VERSION"
 
 _VERSION_RE = re.compile(r"\d+\.\d+\.\d+(?:[-+.][0-9A-Za-z.\-+]*)?")
 
@@ -97,6 +101,15 @@ def read_image_manifest() -> Optional[dict]:
         return _manifest
 
 
+def core_version() -> Optional[str]:
+    """This env-core's version (``core/VERSION``, stripped), or ``None``."""
+    try:
+        value = CORE_VERSION_PATH.read_text(encoding="utf-8").strip()
+    except OSError:
+        return None
+    return value or None
+
+
 def live_versions() -> dict:
     """Versions of what is installed and runs, cached for the process lifetime.
 
@@ -111,6 +124,7 @@ def live_versions() -> dict:
         "opencode": _command_version(["opencode", "--version"]),
         "claude_code_cli": _command_version(["claude", "--version"]),
         "claude_agent_sdk": _distribution_version("claude-agent-sdk"),
+        "env_core": core_version(),
     }
     with _lock:
         if _live is None:

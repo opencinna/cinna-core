@@ -3361,6 +3361,19 @@ class LLMPluginService:
             else None
         )
 
+        from app.services.environments.env_audit import env_action_default
+        from app.services.environments.env_audit.catalog import (
+            ACTOR_SYSTEM,
+            TRIGGER_PLUGIN_SYNC,
+        )
+
+        # One audit batch per sync call; an outer actor/trigger wins.
+        audit_defaults = {
+            "actor_type": ACTOR_SYSTEM,
+            "trigger": TRIGGER_PLUGIN_SYNC,
+            "batch_id": uuid.uuid4(),
+        }
+
         # Sync to each environment
         for env in environments:
             was_suspended = env.status == "suspended"
@@ -3374,12 +3387,13 @@ class LLMPluginService:
                         # Same session as the rest of the loop: the lifecycle
                         # call mutates and commits ``env`` in place (status and
                         # the rotated auth token that ``get_adapter`` reads).
-                        await lifecycle_manager.activate_suspended_environment(
-                            db_session=session,
-                            environment=env,
-                            agent=agent,
-                            emit_events=True,
-                        )
+                        with env_action_default(**audit_defaults):
+                            await lifecycle_manager.activate_suspended_environment(
+                                db_session=session,
+                                environment=env,
+                                agent=agent,
+                                emit_events=True,
+                            )
                         session.refresh(env)
                     except Exception as activate_error:
                         logger.error(f"Failed to activate environment {env.id}: {activate_error}")
@@ -3440,7 +3454,8 @@ class LLMPluginService:
                 # transient and the next attempt benefits from a warm container.
                 if was_suspended:
                     try:
-                        await lifecycle_manager.suspend_environment(session, env)
+                        with env_action_default(**audit_defaults):
+                            await lifecycle_manager.suspend_environment(session, env)
                     except Exception as suspend_error:  # never mask the sync result
                         logger.warning(
                             f"Could not re-suspend environment {env.id} after an "

@@ -284,10 +284,19 @@ class AgentApiService:
             return {"status": "activating", "message": "Producer environment is starting"}
 
         if environment.status in WAKEABLE_ENV_STATUSES:
+            from app.services.environments.env_audit import env_action_default
+            from app.services.environments.env_audit.catalog import (
+                ACTOR_AGENT,
+                TRIGGER_AGENT_API_WAKE,
+            )
+
             try:
-                await EnvironmentService.activate_environment(
-                    session, agent.id, environment.id
-                )
+                with env_action_default(
+                    actor_type=ACTOR_AGENT, trigger=TRIGGER_AGENT_API_WAKE
+                ):
+                    await EnvironmentService.activate_environment(
+                        session, agent.id, environment.id
+                    )
                 return {"status": "activating", "message": "Producer environment is waking up"}
             except Exception as e:
                 logger.error(

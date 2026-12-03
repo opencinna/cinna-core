@@ -8,6 +8,8 @@ import {
   type RowSelectionState,
   useReactTable,
 } from "@tanstack/react-table"
+import { Link } from "@tanstack/react-router"
+import { History } from "lucide-react"
 import { useEffect, useState } from "react"
 import type { AdminAgentEnvironmentPublic } from "@/client"
 import { DataTablePagination } from "@/components/Common/DataTablePagination"
@@ -22,6 +24,11 @@ import {
   TableHeader,
   TableRow,
 } from "@/components/ui/table"
+import {
+  Tooltip,
+  TooltipContent,
+  TooltipTrigger,
+} from "@/components/ui/tooltip"
 import { AdminEnvBulkRebuildDialog } from "./AdminEnvBulkRebuildDialog"
 import {
   BundleCell,
@@ -42,6 +49,30 @@ export { TRANSITIONAL_STATUSES }
 // ---------------------------------------------------------------------------
 
 const columnHelper = createColumnHelper<AdminAgentEnvironmentPublic>()
+
+/** This environment's operations, on the Logs tab. */
+function EnvLogsLink({ env }: { env: AdminAgentEnvironmentPublic }) {
+  const name = [env.agent_name, env.instance_name].filter(Boolean).join(" · ")
+  return (
+    <Tooltip>
+      <TooltipTrigger asChild>
+        <Button variant="ghost" size="icon" className="h-7 w-7" asChild>
+          <Link
+            to="/admin/agent-envs"
+            search={{ env: env.id }}
+            hash="logs"
+            aria-label={`View logs for ${name}`}
+          >
+            <History className="h-3.5 w-3.5" />
+          </Link>
+        </Button>
+      </TooltipTrigger>
+      <TooltipContent side="top" className="text-xs">
+        View this environment&apos;s logs
+      </TooltipContent>
+    </Tooltip>
+  )
+}
 
 const columns = [
   columnHelper.display({
@@ -82,6 +113,14 @@ const columns = [
         </p>
       </div>
     ),
+  }),
+  // Right after Agent, not last: the table scrolls sideways and a last column
+  // is off-screen at 1024.
+  columnHelper.display({
+    id: "logs",
+    header: () => <span className="sr-only">Logs</span>,
+    cell: ({ row }) => <EnvLogsLink env={row.original} />,
+    size: 40,
   }),
   columnHelper.accessor("env_name", {
     header: "Template",

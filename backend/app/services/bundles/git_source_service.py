@@ -76,6 +76,8 @@ from app.services.bundles.revision_format import (
     RevisionFormat,
     RevisionFormatError,
 )
+from app.services.environments.env_audit import env_action_default
+from app.services.environments.env_audit.catalog import TRIGGER_BUNDLE_GIT_APPLY
 from app.services.environments.workspace_classification import (
     PLUGINS_DIRNAME,
     WORKSPACE_ROOT_REL,
@@ -3191,7 +3193,8 @@ class GitSourceService:
 
         if was_running:
             try:
-                await lifecycle.stop_environment(session, env)
+                with env_action_default(trigger=TRIGGER_BUNDLE_GIT_APPLY):
+                    await lifecycle.stop_environment(session, env)
             except Exception as exc:  # noqa: BLE001
                 logger.warning(
                     "git pull: failed to stop env %s before update: %s — continuing",
@@ -3250,7 +3253,8 @@ class GitSourceService:
 
         if env is not None and was_running:
             try:
-                await lifecycle.start_environment(session, env, install)
+                with env_action_default(trigger=TRIGGER_BUNDLE_GIT_APPLY):
+                    await lifecycle.start_environment(session, env, install)
             except Exception as exc:  # noqa: BLE001
                 logger.warning(
                     "git pull: failed to restart env %s after update: %s",

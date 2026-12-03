@@ -10,6 +10,14 @@ from sqlmodel import Session as DBSession, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm.attributes import flag_modified
 from app.models import Session, SessionCreate, SessionUpdate, Agent, AgentEnvironment
+from app.services.environments.env_audit import (
+    bind_env_action_context,
+    env_action_default,
+)
+from app.services.environments.env_audit.catalog import (
+    ACTOR_USER,
+    TRIGGER_SESSION_AUTOWAKE,
+)
 from app.models.mcp.mcp_connector import MCPConnector
 from app.models.mcp.mcp_session_meta import MCPSessionMeta
 from app.models.users.user import User
@@ -1754,6 +1762,9 @@ class SessionService:
                 stripped_content = content.strip()
                 # Use the full slash command text as typed (e.g., "/run:check")
                 command_label = stripped_content.split()[0] if stripped_content else "/run"
+                SessionService._audit_run_command(
+                    context, command_label, result.resolved_command, get_fresh_db_session
+                )
 
                 with get_fresh_db_session() as db:
                     user_msg = MessageService.create_message(
@@ -2177,24 +2188,25 @@ class SessionService:
                             return False
 
                         lifecycle_manager = EnvironmentService.get_lifecycle_manager()
-                        if env_was_suspended:
-                            # Use optimized activation for suspended environments
-                            return await lifecycle_manager.activate_suspended_environment(
-                                db_session=fresh_db,
-                                environment=fresh_env,
-                                agent=fresh_agent,
-                                emit_events=True
-                            )
-                        else:
-                            # Use full start for stopped environments
-                            return await lifecycle_manager.start_environment(
-                                db_session=fresh_db,
-                                environment=fresh_env,
-                                agent=fresh_agent
-                            )
+                        with env_action_default(trigger=TRIGGER_SESSION_AUTOWAKE, actor_type=ACTOR_USER, actor_user_id=fresh_agent.owner_id):
+                            if env_was_suspended:
+                                # Use optimized activation for suspended environments
+                                return await lifecycle_manager.activate_suspended_environment(
+                                    db_session=fresh_db,
+                                    environment=fresh_env,
+                                    agent=fresh_agent,
+                                    emit_events=True
+                                )
+                            else:
+                                # Use full start for stopped environments
+                                return await lifecycle_manager.start_environment(
+                                    db_session=fresh_db,
+                                    environment=fresh_env,
+                                    agent=fresh_agent
+                                )
 
                 create_task_with_error_logging(
-                    _start_with_fresh_session(),
+                    bind_env_action_context(_start_with_fresh_session()),
                     task_name=f"start_environment_{environment_id_for_activation}"
                 )
 
@@ -2353,12 +2365,13 @@ class SessionService:
             lifecycle_manager = EnvironmentService.get_lifecycle_manager()
 
             # Activate synchronously and wait for it
-            await lifecycle_manager.activate_suspended_environment(
-                db_session=db,
-                environment=environment,
-                agent=agent,
-                emit_events=True
-            )
+            with env_action_default(trigger=TRIGGER_SESSION_AUTOWAKE, actor_type=ACTOR_USER, actor_user_id=agent.owner_id):
+                await lifecycle_manager.activate_suspended_environment(
+                    db_session=db,
+                    environment=environment,
+                    agent=agent,
+                    emit_events=True
+                )
 
         # Refresh and verify
         with get_fresh_db_session() as db:
@@ -2460,11 +2473,12 @@ class SessionService:
             lifecycle_manager = EnvironmentService.get_lifecycle_manager()
 
             # Start the environment (this handles both new and existing containers)
-            await lifecycle_manager.start_environment(
-                db_session=db,
-                environment=environment,
-                agent=agent
-            )
+            with env_action_default(trigger=TRIGGER_SESSION_AUTOWAKE, actor_type=ACTOR_USER, actor_user_id=agent.owner_id):
+                await lifecycle_manager.start_environment(
+                    db_session=db,
+                    environment=environment,
+                    agent=agent
+                )
 
         # Refresh and verify
         with get_fresh_db_session() as db:
@@ -2475,6 +2489,47 @@ class SessionService:
                 raise RuntimeError(f"Environment start failed, status: {environment.status}")
 
             return environment, agent
+
+    @staticmethod
+    def _audit_run_command(
+        context: Any,
+        command_label: str,
+        resolved_command: str | None,
+        get_fresh_db_session: Any,
+    ) -> None:
+        """Audit a chat ``/run:<cmd>`` dispatch as a ``run_command`` read row.
+
+        Best-effort: an outer actor/trigger (scheduler, A2A) wins over the
+        session user / ``chat_command`` defaults.
+        """
+        from app.services.environments.env_audit import EnvAuditWriter
+        from app.services.environments.env_audit.catalog import (
+            ACTION_RUN_COMMAND,
+            TRIGGER_CHAT_COMMAND,
+        )
+        from app.services.environments.env_audit.output_capture import redact_command
+
+        try:
+            environment = None
+            if context.environment_id is not None:
+                with get_fresh_db_session() as db:
+                    environment = db.get(AgentEnvironment, context.environment_id)
+            with env_action_default(
+                actor_type=ACTOR_USER,
+                actor_user_id=context.user_id,
+                trigger=TRIGGER_CHAT_COMMAND,
+            ):
+                EnvAuditWriter.record_read(
+                    context.environment_id,
+                    context.agent_id,
+                    ACTION_RUN_COMMAND,
+                    meta={
+                        "command_name": command_label,
+                        "command": redact_command(resolved_command or "", environment),
+                    },
+                )
+        except Exception as e:
+            logger.debug(f"run_command audit failed for session {context.session_id}: {e}")
 
     @staticmethod
     async def _restart_errored_environment_and_wait(
@@ -2515,11 +2570,12 @@ class SessionService:
             lifecycle_manager = EnvironmentService.get_lifecycle_manager()
 
             # Restart the environment (stop + start) to recover from error state
-            await lifecycle_manager.restart_environment(
-                db_session=db,
-                environment=environment,
-                agent=agent
-            )
+            with env_action_default(trigger=TRIGGER_SESSION_AUTOWAKE, actor_type=ACTOR_USER, actor_user_id=agent.owner_id):
+                await lifecycle_manager.restart_environment(
+                    db_session=db,
+                    environment=environment,
+                    agent=agent
+                )
 
         # Refresh and verify
         with get_fresh_db_session() as db:

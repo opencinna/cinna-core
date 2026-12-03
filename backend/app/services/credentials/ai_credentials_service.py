@@ -1295,8 +1295,24 @@ class AICredentialsService:
                     to_restart.append(env.id)
         session.commit()
 
-        for env_id in dict.fromkeys(to_restart):
-            task = asyncio.create_task(_restart_environment_background(env_id))
+        from app.services.environments.env_audit import (
+            bind_env_action_context,
+            env_action_context,
+        )
+        from app.services.environments.env_audit.catalog import (
+            TRIGGER_AI_CREDENTIAL_CHANGE,
+        )
+
+        # The caller's actor is inherited; one audit batch per change.
+        with env_action_context(
+            trigger=TRIGGER_AI_CREDENTIAL_CHANGE, batch_id=uuid.uuid4()
+        ):
+            restarts = [
+                bind_env_action_context(_restart_environment_background(env_id))
+                for env_id in dict.fromkeys(to_restart)
+            ]
+        for coro in restarts:
+            task = asyncio.create_task(coro)
             _background_tasks.add(task)
             task.add_done_callback(_background_tasks.discard)
         if to_restart:

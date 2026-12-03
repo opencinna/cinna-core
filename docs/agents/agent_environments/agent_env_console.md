@@ -113,7 +113,7 @@ Every terminal open and close writes a `SecurityEvent` row:
 | `AGENT_ENV_TERMINAL_OPENED` | medium | `env_id`, `agent_id`, `user_id`, `source_ip` |
 | `AGENT_ENV_TERMINAL_CLOSED` | medium | `env_id`, `agent_id`, `user_id`, `source_ip`, `duration_seconds`, `exit_reason` |
 
-Logs follow is not audited (read-only, lower sensitivity). Superusers can review terminal audit events in the Security Events table. This mirrors the [Admin Agent Environments](../../application/admin_agent_environments/admin_agent_environments.md) SecurityEvent pattern.
+Terminal sessions, logs follow and logs snapshots also write `read` rows to the [env audit log](./agent_env_audit_log.md) (hidden from the default admin list unless they error); the `SecurityEvent` rows above are unchanged. Superusers can review terminal audit events in the Security Events table. This mirrors the [Admin Agent Environments](../../application/admin_agent_environments/admin_agent_environments.md) SecurityEvent pattern.
 
 ## Security Considerations
 

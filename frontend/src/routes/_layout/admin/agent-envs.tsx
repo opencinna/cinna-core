@@ -1,47 +1,42 @@
-import { createFileRoute, redirect } from "@tanstack/react-router"
-import { useEffect, useState } from "react"
-import {
-  keepPreviousData,
-  useMutation,
-  useQuery,
-  useQueryClient,
-} from "@tanstack/react-query"
-import type { PaginationState, RowSelectionState } from "@tanstack/react-table"
+import { createFileRoute, redirect, useNavigate } from "@tanstack/react-router"
+import { useCallback, useEffect, useState } from "react"
 
-import { AdminEnvironmentsService } from "@/client"
-import { usePageHeader } from "@/routes/_layout"
+import { AgentEnvLogsTab } from "@/components/Admin/AgentEnvLogs/AgentEnvLogsTab"
+import { EnvironmentsTab } from "@/components/Admin/Environments/EnvironmentsTab"
+import { HashTabs, type TabConfig } from "@/components/Common/HashTabs"
+import type { OperationScope } from "@/components/Environments/AuditLog/OperationFacts"
 import useAuth, { isLoggedIn } from "@/hooks/useAuth"
-import useCustomToast from "@/hooks/useCustomToast"
-import { eventService, EventTypes } from "@/services/eventService"
+import { usePageHeader } from "@/routes/_layout"
 import { APP_NAME } from "@/utils"
-import {
-  AdminEnvFiltersBar,
-  EMPTY_ADMIN_ENV_FILTERS,
-  hasActiveAdminEnvFilters,
-  type AdminEnvFilters,
-} from "@/components/Admin/Environments/AdminEnvFiltersBar"
-import { AdminEnvStaleBanner } from "@/components/Admin/Environments/AdminEnvStaleBanner"
-import { AdminEnvTable, TRANSITIONAL_STATUSES } from "@/components/Admin/Environments/AdminEnvTable"
-import { AdminTemplatesCard } from "@/components/Admin/Environments/AdminTemplatesCard"
-import { QueryErrorAlert } from "@/components/Common/QueryErrorAlert"
-import PendingItems from "@/components/Pending/PendingItems"
-import { DEFAULT_PAGE_SIZE } from "@/components/Common/DataTablePagination"
 
 /**
- * The whole filtered list, paged in the browser — the backend's maximum.
- *
- * Paging on the server would save it little (staleness and in-use are computed
- * for every environment before it slices), and "Select all stale" and the bulk
- * rebuild have to reach every matching row, not the one page on screen.
+ * The Logs tab's scope. Both are filter state, not a hand-off marker: they
+ * stay in the URL, so a refresh or a copied link keeps the narrowed list.
  */
-const FETCH_LIMIT = 500
+type AgentEnvsSearch = {
+  env?: string
+  batch?: string
+}
 
-// ---------------------------------------------------------------------------
-// Route definition
-// ---------------------------------------------------------------------------
+const UUID_SHAPE =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+
+const uuidParam = (value: unknown): string | undefined =>
+  typeof value === "string" && UUID_SHAPE.test(value) ? value : undefined
+
+type TabValue = "environments" | "logs"
+
+const HEADER_DESCRIPTION: Record<TabValue, string> = {
+  environments: "Rebuild environments after system updates",
+  logs: "Every operation on every environment, newest first",
+}
 
 export const Route = createFileRoute("/_layout/admin/agent-envs")({
   component: AdminAgentEnvs,
+  validateSearch: (search: Record<string, unknown>): AgentEnvsSearch => ({
+    env: uuidParam(search.env),
+    batch: uuidParam(search.batch),
+  }),
   head: () => ({
     meta: [
       {
@@ -61,114 +56,49 @@ export const Route = createFileRoute("/_layout/admin/agent-envs")({
   },
 })
 
-// ---------------------------------------------------------------------------
-// Query helpers
-// ---------------------------------------------------------------------------
-
-function buildQueryKey(filters: AdminEnvFilters) {
-  return ["admin", "agent-environments", filters] as const
-}
-
-function buildQueryFn(filters: AdminEnvFilters) {
-  return () =>
-    AdminEnvironmentsService.listAdminEnvironments({
-      template: filters.template ?? undefined,
-      status: filters.status ?? undefined,
-      isStale: filters.isStale ?? undefined,
-      inUse: filters.inUse ?? undefined,
-      updateAvailable: filters.updateAvailable ?? undefined,
-      imageVersion: filters.imageVersion ?? undefined,
-      opencodeVersion: filters.opencodeVersion ?? undefined,
-      claudeCodeVersion: filters.claudeCodeVersion ?? undefined,
-      versionsCurrent: filters.versionsCurrent ?? undefined,
-      search: filters.search || undefined,
-      skip: 0,
-      limit: FETCH_LIMIT,
-    })
-}
-
-// ---------------------------------------------------------------------------
-// Page component
-// ---------------------------------------------------------------------------
-
 function AdminAgentEnvs() {
   const { setHeaderContent } = usePageHeader()
   const { user } = useAuth()
-  const queryClient = useQueryClient()
-  const { showSuccessToast, showErrorToast } = useCustomToast()
+  const search = Route.useSearch()
+  const navigate = useNavigate()
 
-  const [filters, setFilters] = useState<AdminEnvFilters>(
-    EMPTY_ADMIN_ENV_FILTERS,
+  // `HashTabs` owns which tab is showing; this mirror is for what lives
+  // outside the `Tabs` tree (the header description) and for gating each
+  // tab's queries. Seeded from the hash so a deep link to `#logs` does not
+  // render one frame as the Environments tab.
+  const [tab, setTab] = useState<TabValue>(() =>
+    window.location.hash.slice(1) === "logs" ? "logs" : "environments",
+  )
+  const handleTabChange = useCallback(
+    (value: string) => setTab(value as TabValue),
+    [],
   )
 
-  // Selection state is lifted here so the stale banner's "Select all stale"
-  // button can programmatically select stale rows without touching filters
-  // (which would trigger a refetch and hide the banner).
-  const [rowSelection, setRowSelection] = useState<RowSelectionState>({})
-
-  const [pagination, setPagination] = useState<PaginationState>({
-    pageIndex: 0,
-    pageSize: DEFAULT_PAGE_SIZE,
-  })
-
-  // ── Main data query ──────────────────────────────────────────────────────
-  const { data, isLoading, isError, error, refetch } = useQuery({
-    queryKey: buildQueryKey(filters),
-    queryFn: buildQueryFn(filters),
-    staleTime: 30_000,
-    // A filter change keeps the page (banner, Templates card, toolbar) on
-    // screen while the new list loads; the full-page pending state is for the
-    // first load only, or the control just used would unmount under the hand.
-    placeholderData: keepPreviousData,
-    refetchInterval: 60_000,
-  })
-
-  // ── Bulk rebuild mutation ────────────────────────────────────────────────
-  const bulkRebuildMutation = useMutation({
-    mutationFn: (envIds: string[]) =>
-      AdminEnvironmentsService.bulkRebuildEnvironments({
-        requestBody: { environment_ids: envIds },
-      }),
-    onSuccess: (result) => {
-      const queued = result.queued_environment_ids.length
-      const skipped = result.skipped.length
-      const parts: string[] = []
-      if (queued > 0) parts.push(`Rebuild queued for ${queued} environment${queued !== 1 ? "s" : ""}`)
-      if (skipped > 0) parts.push(`${skipped} skipped`)
-      showSuccessToast(parts.join(". "))
-      setRowSelection({})
-      void queryClient.invalidateQueries({ queryKey: ["admin", "agent-environments"] })
+  // The scope changes through the URL. This navigate states the whole
+  // location, so the hash `HashTabs` wrote must be carried along or the admin
+  // is dropped back on the first tab (as `admin/ai-credentials.tsx`).
+  const handleScopeChange = useCallback(
+    (scope: OperationScope) => {
+      void navigate({
+        to: "/admin/agent-envs",
+        search: { env: scope.env, batch: scope.batch },
+        hash: window.location.hash.slice(1) || "logs",
+      })
     },
-    onError: () => {
-      showErrorToast("Failed to queue rebuild. Please try again.")
-    },
-  })
+    [navigate],
+  )
 
-  // ── WebSocket: invalidate on environment status changes ──────────────────
-  useEffect(() => {
-    const subId = eventService.subscribe(
-      EventTypes.ENVIRONMENT_STATUS_CHANGED,
-      () => {
-        void queryClient.invalidateQueries({ queryKey: ["admin", "agent-environments"] })
-      }
-    )
-    return () => {
-      eventService.unsubscribe(subId)
-    }
-  }, [queryClient])
-
-  // ── Page header ──────────────────────────────────────────────────────────
   useEffect(() => {
     setHeaderContent(
       <div className="min-w-0">
         <h1 className="text-lg font-semibold truncate">Agent Environments</h1>
         <p className="text-xs text-muted-foreground">
-          Rebuild environments after system updates
+          {HEADER_DESCRIPTION[tab]}
         </p>
-      </div>
+      </div>,
     )
     return () => setHeaderContent(null)
-  }, [setHeaderContent])
+  }, [setHeaderContent, tab])
 
   // Guard: non-superuser who made it past beforeLoad (race condition edge case)
   if (user && !user.is_superuser) {
@@ -179,124 +109,30 @@ function AdminAgentEnvs() {
     )
   }
 
-  if (isLoading) {
-    return (
-      <div className="p-6 md:p-8 overflow-y-auto">
-        <div className="mx-auto max-w-7xl">
-          <PendingItems />
-        </div>
-      </div>
-    )
-  }
-
-  if (isError || !data) {
-    return (
-      <div className="p-6 md:p-8 overflow-y-auto">
-        <div className="mx-auto max-w-7xl">
-          <QueryErrorAlert
-            error={error}
-            fallback="Couldn't load environments"
-            onRetry={() => void refetch()}
-          />
-        </div>
-      </div>
-    )
-  }
-
-  const applyFilters = (next: AdminEnvFilters) => {
-    setFilters(next)
-    setPagination((p) => ({ ...p, pageIndex: 0 }))
-  }
-
-  // From the Templates card: this template's outdated environments, keeping
-  // whatever else the admin has narrowed by.
-  const handleShowOutdated = (envName: string) => {
-    applyFilters({ ...filters, template: envName, versionsCurrent: false })
-  }
-
-  const handleSelectAllStale = () => {
-    // Build a RowSelectionState selecting every stale row that is not in a
-    // transitional status (those rows have selection disabled in the table).
-    // We intentionally do not touch filters.isStale — doing so would refetch
-    // the list and hide the banner via the `!filters.isStale` guard below.
-    const selection: RowSelectionState = {}
-    for (const env of data.data) {
-      if (env.is_stale && !TRANSITIONAL_STATUSES.has(env.status)) {
-        selection[env.id] = true
-      }
-    }
-    setRowSelection(selection)
-  }
+  const tabs: TabConfig[] = [
+    {
+      value: "environments",
+      title: "Environments",
+      content: <EnvironmentsTab active={tab === "environments"} />,
+    },
+    {
+      value: "logs",
+      title: "Logs",
+      content: (
+        <AgentEnvLogsTab
+          active={tab === "logs"}
+          env={search.env}
+          batch={search.batch}
+          onScopeChange={handleScopeChange}
+        />
+      ),
+    },
+  ]
 
   return (
     <div className="p-6 md:p-8 overflow-y-auto">
       <div className="mx-auto max-w-7xl space-y-4">
-        {/* Stale banner — hidden when the list is already filtered to stale-only
-            (otherwise the banner would read "42 of 42" and be noise) */}
-        {!filters.isStale && (
-          <AdminEnvStaleBanner
-            staleCount={data.stale_count}
-            totalCount={data.count}
-            onSelectAllStale={handleSelectAllStale}
-          />
-        )}
-
-        {/* Templates — always the unfiltered summary */}
-        <AdminTemplatesCard
-          templates={data.templates}
-          onShowOutdated={handleShowOutdated}
-        />
-
-        {/* Filters */}
-        <AdminEnvFiltersBar
-          data={data}
-          filters={filters}
-          onFiltersChange={applyFilters}
-        />
-
-        {/* Summary counts */}
-        <div className="flex items-center gap-4 text-xs text-muted-foreground">
-          <span>
-            <strong>{data.count}</strong> environments
-          </span>
-          {data.stale_count > 0 && (
-            <span className="text-orange-600 dark:text-orange-400">
-              <strong>{data.stale_count}</strong> stale
-            </span>
-          )}
-          {(data.outdated_count ?? 0) > 0 && (
-            <span className="text-warning">
-              <strong>{data.outdated_count}</strong> outdated
-            </span>
-          )}
-          {data.in_use_count > 0 && (
-            <span className="text-blue-600 dark:text-blue-400">
-              <strong>{data.in_use_count}</strong> in use
-            </span>
-          )}
-          {data.count > data.data.length && (
-            <span>
-              Only the first <strong>{data.data.length}</strong> are listed —
-              narrow the filters to reach the rest
-            </span>
-          )}
-        </div>
-
-        {/* Table */}
-        <AdminEnvTable
-          data={data.data}
-          onRebuildSelected={async (ids) => { await bulkRebuildMutation.mutateAsync(ids) }}
-          isRebuildPending={bulkRebuildMutation.isPending}
-          rowSelection={rowSelection}
-          onRowSelectionChange={setRowSelection}
-          pagination={pagination}
-          onPaginationChange={setPagination}
-          onClearFilters={
-            hasActiveAdminEnvFilters(filters)
-              ? () => applyFilters(EMPTY_ADMIN_ENV_FILTERS)
-              : undefined
-          }
-        />
+        <HashTabs tabs={tabs} onTabChange={handleTabChange} />
       </div>
     </div>
   )

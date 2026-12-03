@@ -8,6 +8,11 @@ from sqlmodel import Session, func, select
 from app.models import Agent, AgentCreate, AgentPublic, AgentUpdate, User, SessionCreate, AgentHandoverConfig, AgentEnvironment, Session as ChatSession, AgentSdkConfig, InputTaskCreate
 from app.models.environments.environment import AgentEnvironmentCreate
 from app.services.environments.environment_service import EnvironmentService
+from app.services.environments.env_audit import actor_from_user, env_action_default
+from app.services.environments.env_audit.catalog import (
+    TRIGGER_AGENT_CREATE,
+    TRIGGER_AGENT_DELETE,
+)
 from app.services.sessions.session_service import SessionService
 from app.services.ai_functions.ai_functions_service import AIFunctionsService
 from app.services.tasks.input_task_service import InputTaskService
@@ -473,13 +478,16 @@ class AgentService:
         session.commit()
         session.refresh(agent)
 
-        default_env = await EnvironmentService.create_environment(
-            session=session,
-            agent_id=agent.id,
-            data=default_env_data,
-            user=user,
-            auto_start=True  # Automatically start after build completes
-        )
+        with env_action_default(
+            trigger=TRIGGER_AGENT_CREATE, **actor_from_user(user, agent.owner_id)
+        ):
+            default_env = await EnvironmentService.create_environment(
+                session=session,
+                agent_id=agent.id,
+                data=default_env_data,
+                user=user,
+                auto_start=True  # Automatically start after build completes
+            )
 
         # Note: Environment will be in "creating" status initially
         # The background task will build it and then auto-start/activate
@@ -760,11 +768,12 @@ class AgentService:
 
         # Delete each environment (this properly cleans up Docker resources)
         # delete_environment() will automatically clear active_environment_id if needed
-        for env in environments:
-            try:
-                await EnvironmentService.delete_environment(session, env.id)
-            except Exception as e:
-                logger.warning(f"Failed to delete environment {env.id}: {e}")
+        with env_action_default(trigger=TRIGGER_AGENT_DELETE):
+            for env in environments:
+                try:
+                    await EnvironmentService.delete_environment(session, env.id)
+                except Exception as e:
+                    logger.warning(f"Failed to delete environment {env.id}: {e}")
 
         # Delete agent (DB cascades will handle any remaining records)
         session.delete(agent)
@@ -934,13 +943,16 @@ class AgentService:
                 "current_step": "start_environment"
             }
 
-            environment = await EnvironmentService.create_environment(
-                session=session,
-                agent_id=agent.id,
-                data=default_env_data,
-                user=user,
-                auto_start=True
-            )
+            with env_action_default(
+                trigger=TRIGGER_AGENT_CREATE, **actor_from_user(user, agent.owner_id)
+            ):
+                environment = await EnvironmentService.create_environment(
+                    session=session,
+                    agent_id=agent.id,
+                    data=default_env_data,
+                    user=user,
+                    auto_start=True
+                )
 
             # Wait for environment to be ready (poll status)
             max_wait_time = 300  # 5 minutes

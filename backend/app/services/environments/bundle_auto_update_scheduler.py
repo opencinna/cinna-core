@@ -17,6 +17,7 @@ update a running environment, since it avoids an extra stop/start cycle.
 """
 import asyncio
 import logging
+import uuid
 
 from apscheduler.schedulers.background import BackgroundScheduler
 
@@ -24,6 +25,11 @@ from app.core.config import settings
 from app.services.bundles.install_service import (
     InstallService,
     sweep_leader_session,
+)
+from app.services.environments.env_audit import env_action_context
+from app.services.environments.env_audit.catalog import (
+    ACTOR_SCHEDULER,
+    TRIGGER_BUNDLE_AUTO_UPDATE,
 )
 
 logger = logging.getLogger(__name__)
@@ -57,10 +63,17 @@ async def _sweep_automatic_updates():
                 "leader lock"
             )
             return
-        await InstallService.sweep_automatic_updates(
-            session,
-            limit=settings.BUNDLE_AUTO_UPDATE_BATCH_LIMIT,
-        )
+        # One audit batch per sweep; the per-install apply_update defaults
+        # (bundle_update) yield to this trigger.
+        with env_action_context(
+            actor_type=ACTOR_SCHEDULER,
+            trigger=TRIGGER_BUNDLE_AUTO_UPDATE,
+            batch_id=uuid.uuid4(),
+        ):
+            await InstallService.sweep_automatic_updates(
+                session,
+                limit=settings.BUNDLE_AUTO_UPDATE_BATCH_LIMIT,
+            )
 
 
 def start_scheduler():

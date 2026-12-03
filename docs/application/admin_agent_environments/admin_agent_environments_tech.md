@@ -231,6 +231,10 @@ else:                         → False
 
 Returns `True` if `settings.ENV_TEMPLATES_DIR / env_name / "Dockerfile"` exists. Used to detect orphaned environments whose template has been uninstalled.
 
+## Env Audit Log
+
+The Logs tab and the `/admin/agent-environments/action-logs` routes (list, catalog, detail) are documented in [Agent Environment Audit Log (tech)](../../agents/agent_environments/agent_env_audit_log_tech.md). `AdminBulkRebuildResponse.batch_id` is set when at least one environment is queued; every queued rebuild runs under that `batch_id`.
+
 ## Lifecycle Manager Integration
 
 `backend/app/services/environments/environment_lifecycle.py` writes the admin tracking fields:

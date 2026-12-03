@@ -20,6 +20,9 @@ from typing import Callable, TYPE_CHECKING
 
 from sqlmodel import Session as DBSession
 
+from app.services.environments.env_audit import env_action_default
+from app.services.environments.env_audit.catalog import TRIGGER_SESSION_AUTOWAKE
+
 if TYPE_CHECKING:
     from app.models import Agent, AgentEnvironment
 
@@ -99,12 +102,14 @@ async def wake_suspended_environment(
                     "%s_resume_environment agent_id=%s env_id=%s action=activating",
                     log_prefix, environment.agent_id, environment.id,
                 )
-                await lifecycle.activate_suspended_environment(
-                    db_session=session,
-                    environment=fresh_env,
-                    agent=fresh_agent,
-                    emit_events=True,
-                )
+                # The caller (scheduler, webhook, refresh) sets the real trigger.
+                with env_action_default(trigger=TRIGGER_SESSION_AUTOWAKE):
+                    await lifecycle.activate_suspended_environment(
+                        db_session=session,
+                        environment=fresh_env,
+                        agent=fresh_agent,
+                        emit_events=True,
+                    )
             environment.status = fresh_env.status
             environment.status_changed_at = fresh_env.status_changed_at
             environment.config = fresh_env.config
@@ -175,12 +180,14 @@ async def ensure_environment_running(
                 raise RuntimeError(
                     f"Agent {fresh_env.agent_id} for environment {env_id} not found"
                 )
-            await lifecycle.activate_suspended_environment(
-                db_session=fresh_session,
-                environment=fresh_env,
-                agent=fresh_agent,
-                emit_events=True,
-            )
+            # The caller (scheduler, webhook, refresh) sets the real trigger.
+            with env_action_default(trigger=TRIGGER_SESSION_AUTOWAKE):
+                await lifecycle.activate_suspended_environment(
+                    db_session=fresh_session,
+                    environment=fresh_env,
+                    agent=fresh_agent,
+                    emit_events=True,
+                )
     elif status == "stopped":
         logger.info(f"Starting stopped environment {env_id}")
         with get_fresh_db_session() as fresh_session:
@@ -194,11 +201,13 @@ async def ensure_environment_running(
                 raise RuntimeError(
                     f"Agent {fresh_env.agent_id} for environment {env_id} not found"
                 )
-            await lifecycle.start_environment(
-                db_session=fresh_session,
-                environment=fresh_env,
-                agent=fresh_agent,
-            )
+            # The caller (scheduler, webhook, refresh) sets the real trigger.
+            with env_action_default(trigger=TRIGGER_SESSION_AUTOWAKE):
+                await lifecycle.start_environment(
+                    db_session=fresh_session,
+                    environment=fresh_env,
+                    agent=fresh_agent,
+                )
     elif status in ("activating", "starting"):
         # Another process has already triggered activation — just poll
         logger.info(

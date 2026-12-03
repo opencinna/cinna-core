@@ -165,8 +165,11 @@ async def uninstall_install(
                 "bundle from the bundle management UI instead."
             ),
         )
+    from app.services.environments.env_audit import actor_from_user, env_action_context
+
     try:
-        await InstallService.uninstall(session, install)
+        with env_action_context(**actor_from_user(current_user, install.owner_id)):
+            await InstallService.uninstall(session, install)
     except InstallError as e:
         raise HTTPException(status_code=400, detail=str(e))
     return {"status": "uninstalled"}

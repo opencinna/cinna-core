@@ -109,10 +109,26 @@ from app.services.cli.cli_service import (
     _ensure_utc,
     _get_platform_url,
 )
+from app.services.environments.env_audit import env_action_context
+from app.services.environments.env_audit.catalog import (
+    ACTOR_CLI,
+    TRIGGER_CLI_REBUILD,
+    TRIGGER_CLI_RESTART,
+)
 from app.services.events.security_event_service import SecurityEventService
 from app.utils import client_ip
 
 logger = logging.getLogger(__name__)
+
+
+def _cli_audit_fields(user: User, trigger: str) -> dict:
+    """Env audit context for a lifecycle call made from the cinna CLI."""
+    return {
+        "actor_type": ACTOR_CLI,
+        "actor_user_id": user.id,
+        "actor_label": user.email,
+        "trigger": trigger,
+    }
 
 # Desktop-token exchanges per account token per minute. A desktop links once per
 # workshop and re-exchanges only when it has lost its refresh token, so a real
@@ -1292,9 +1308,10 @@ class AccountCLIService:
         if not agent.active_environment_id:
             raise ValueError("Agent has no active environment to restart.")
 
-        environment = await EnvironmentService.restart_environment(
-            session=db, env_id=agent.active_environment_id
-        )
+        with env_action_context(**_cli_audit_fields(user, TRIGGER_CLI_RESTART)):
+            environment = await EnvironmentService.restart_environment(
+                session=db, env_id=agent.active_environment_id
+            )
 
         await SecurityEventService.create_event(
             session=db,
@@ -1361,9 +1378,10 @@ class AccountCLIService:
         if not agent.active_environment_id:
             raise ValueError("Agent has no active environment to rebuild.")
 
-        environment, was_running = await EnvironmentService.rebuild_environment(
-            session=db, env_id=agent.active_environment_id
-        )
+        with env_action_context(**_cli_audit_fields(user, TRIGGER_CLI_REBUILD)):
+            environment, was_running = await EnvironmentService.rebuild_environment(
+                session=db, env_id=agent.active_environment_id
+            )
 
         await SecurityEventService.create_event(
             session=db,

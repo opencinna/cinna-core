@@ -324,8 +324,12 @@ from .environments.environment import (
 )
 from .environments.agent_env_action_log import (
     AgentEnvActionLog,
+    AgentEnvActionLogDetailPublic,
     AgentEnvActionLogPublic,
     AgentEnvActionLogsPublic,
+    AgentEnvActionOutput,
+    AgentEnvActionOutputPublic,
+    AgentEnvAuditCatalogPublic,
 )
 from .agents.agent_status import (
     AgentStatusPublic,
@@ -1502,8 +1506,12 @@ __all__ = [
     "AdminBulkRebuildRequest",
     "AdminBulkRebuildResponse",
     "AgentEnvActionLog",
+    "AgentEnvActionLogDetailPublic",
     "AgentEnvActionLogPublic",
     "AgentEnvActionLogsPublic",
+    "AgentEnvActionOutput",
+    "AgentEnvActionOutputPublic",
+    "AgentEnvAuditCatalogPublic",
     # Sessions
     "Session",
     "SessionCreate",

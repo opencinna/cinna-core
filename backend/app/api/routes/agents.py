@@ -435,8 +435,11 @@ async def delete_agent(
     if not current_user.is_superuser and (agent.owner_id != current_user.id):
         raise HTTPException(status_code=400, detail="Not enough permissions")
 
+    from app.services.environments.env_audit import actor_from_user, env_action_context
+
     try:
-        success = await AgentService.delete_agent(session=session, agent_id=id)
+        with env_action_context(**actor_from_user(current_user, agent.owner_id)):
+            success = await AgentService.delete_agent(session=session, agent_id=id)
     except ValueError as exc:
         raise HTTPException(status_code=403, detail=str(exc))
     if not success:
@@ -587,6 +590,8 @@ async def create_agent_environment(
     Create new environment for agent.
     """
     from app.services.environments.environment_service import AgentEnvironmentError
+    from app.services.environments.env_audit import actor_from_user, env_action_context
+    from app.services.environments.env_audit.catalog import TRIGGER_AGENT_CREATE
 
     agent = session.get(Agent, id)
     if not agent:
@@ -595,9 +600,12 @@ async def create_agent_environment(
         raise HTTPException(status_code=400, detail="Not enough permissions")
 
     try:
-        environment = await EnvironmentService.create_environment(
-            session=session, agent_id=id, data=environment_in, user=current_user
-        )
+        with env_action_context(
+            trigger=TRIGGER_AGENT_CREATE, **actor_from_user(current_user, agent.owner_id)
+        ):
+            environment = await EnvironmentService.create_environment(
+                session=session, agent_id=id, data=environment_in, user=current_user
+            )
     except AgentEnvironmentError as e:
         raise HTTPException(status_code=e.status_code, detail=str(e))
     return environment
@@ -647,10 +655,16 @@ async def activate_environment(
         raise HTTPException(status_code=404, detail="Environment not found for this agent")
 
     # Activate the environment (starts it, sets as active, stops others)
+    from app.services.environments.env_audit import actor_from_user, env_action_context
+    from app.services.environments.env_audit.catalog import TRIGGER_ENV_SWITCH
+
     try:
-        await EnvironmentService.activate_environment(
-            session=session, agent_id=id, env_id=env_id
-        )
+        with env_action_context(
+            trigger=TRIGGER_ENV_SWITCH, **actor_from_user(current_user, agent.owner_id)
+        ):
+            await EnvironmentService.activate_environment(
+                session=session, agent_id=id, env_id=env_id
+            )
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
 

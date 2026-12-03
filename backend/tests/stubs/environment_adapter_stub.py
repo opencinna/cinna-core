@@ -71,6 +71,12 @@ class EnvironmentTestAdapter(EnvironmentAdapter):
         self.install_calls: list[str] = []
         # Returned by run_workspace_setup_script; None = no script present.
         self.setup_script_result: CommandResult | None = None
+        # Audit output capture (get_logs_window): calls made, and the text
+        # returned (set to None to simulate a missing container).
+        self.logs_window_calls: list[dict] = []
+        self.logs_window_output: str | None = (
+            "2026-01-01T00:00:00.000000000Z stub container output\n"
+        )
 
     def _require_endpoint(self, endpoint: str) -> None:
         if endpoint in getattr(self, "unsupported_endpoints", ()):
@@ -231,7 +237,12 @@ class EnvironmentTestAdapter(EnvironmentAdapter):
         self._require_endpoint("/runtime/manifest")
         return getattr(self, "runtime_manifest", None) or {
             "manifest": None,
-            "live": {"opencode": None, "claude_code_cli": None, "claude_agent_sdk": None},
+            "live": {
+                "opencode": None,
+                "claude_code_cli": None,
+                "claude_agent_sdk": None,
+                "env_core": None,
+            },
         }
 
     async def set_mcp_servers(self, manifest: dict) -> bool:
@@ -324,6 +335,13 @@ class EnvironmentTestAdapter(EnvironmentAdapter):
         self, lines: int = 100, follow: bool = False
     ) -> list[str] | AsyncIterator[str]:
         return []
+
+    async def get_logs_window(
+        self, since: datetime | None, until: datetime | None, tail: int
+    ) -> str | None:
+        """Canned container output for the audit capture; records each call."""
+        self.logs_window_calls.append({"since": since, "until": until, "tail": tail})
+        return self.logs_window_output
 
     # --- User File Upload ---
 

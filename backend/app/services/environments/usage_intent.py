@@ -19,8 +19,15 @@ from uuid import UUID
 
 from sqlmodel import Session as DBSession
 
+from app.models import User
 from app.models.agents.agent import Agent
 from app.models.environments.environment import AgentEnvironment
+from app.services.environments.env_audit import (
+    actor_from_user,
+    bind_env_action_context,
+    env_action_default,
+)
+from app.services.environments.env_audit.catalog import TRIGGER_USAGE_INTENT
 from app.utils import create_task_with_error_logging
 
 logger = logging.getLogger(__name__)
@@ -127,8 +134,19 @@ def register_usage_intent(
             user_id,
             resolved_environment_id,
         )
+        # The route's actor is inherited; else the signalling user.
+        signalling_user = db_session.get(User, user_id)
+        actor = (
+            actor_from_user(signalling_user, agent.owner_id)
+            if signalling_user is not None
+            else {"actor_user_id": user_id}
+        )
+        with env_action_default(trigger=TRIGGER_USAGE_INTENT, **actor):
+            activation = bind_env_action_context(
+                _activate_async(resolved_environment_id, agent.id)
+            )
         create_task_with_error_logging(
-            _activate_async(resolved_environment_id, agent.id),
+            activation,
             task_name=f"activate_from_usage_intent_{resolved_environment_id}",
         )
         return {

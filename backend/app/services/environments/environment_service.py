@@ -18,6 +18,9 @@ from app.models import (
 from app.models.credentials.ai_credential import AICredential, AICredentialType
 from app.core.db import engine, create_session
 from app.utils import create_task_with_error_logging
+from .env_audit import bind_env_action_context, env_action_context
+from .env_audit.catalog import ACTION_DELETE, ACTOR_SYSTEM, TRIGGER_BUILD_DISCARD
+from .env_audit.operation import audited_operation
 from datetime import timedelta
 from .environment_lifecycle import (
     EnvironmentLifecycleManager,
@@ -288,7 +291,13 @@ class EnvironmentService:
                 "removing its container and instance folder",
                 env_id,
             )
-            await EnvironmentService.get_lifecycle_manager().discard_instance(env_id)
+            with env_action_context(
+                actor_type=ACTOR_SYSTEM,
+                actor_user_id=None,
+                actor_label=None,
+                trigger=TRIGGER_BUILD_DISCARD,
+            ):
+                await EnvironmentService.get_lifecycle_manager().discard_instance(env_id)
         except Exception as e:
             logger.warning(
                 "Failed to clean up environment %s deleted during its build: %s",
@@ -951,10 +960,12 @@ class EnvironmentService:
         # Spawn background task to create Docker instance
         # This allows the API to return immediately while the build happens asynchronously
         create_task_with_error_logging(
-            EnvironmentService._create_environment_background(
-                environment.id, agent_id, bag, auto_start,
-                source_environment_id,
-                bundle_snapshot_path,
+            bind_env_action_context(
+                EnvironmentService._create_environment_background(
+                    environment.id, agent_id, bag, auto_start,
+                    source_environment_id,
+                    bundle_snapshot_path,
+                )
             ),
             "create_environment",
         )
@@ -1098,24 +1109,27 @@ class EnvironmentService:
 
         lifecycle_manager = EnvironmentService.get_lifecycle_manager()
 
-        # Stop container if running
-        if environment.status == "running":
+        # One audited "delete" operation: the stop and the instance delete are
+        # its steps, and the root (no FK) outlives the row deleted below.
+        async with audited_operation(environment, agent, ACTION_DELETE):
+            # Stop container if running
+            if environment.status == "running":
+                try:
+                    await lifecycle_manager.stop_environment(session, environment)
+                except Exception as e:
+                    # Log error but continue with deletion
+                    logger.warning(f"Failed to stop environment: {e}")
+
+            # Delete Docker instance (directory, volumes, networks, etc.)
             try:
-                await lifecycle_manager.stop_environment(session, environment)
+                await lifecycle_manager.delete_environment_instance(environment)
             except Exception as e:
-                # Log error but continue with deletion
-                logger.warning(f"Failed to stop environment: {e}")
+                # Log error but continue with DB deletion
+                logger.warning(f"Failed to delete environment instance: {e}")
 
-        # Delete Docker instance (directory, volumes, networks, etc.)
-        try:
-            await lifecycle_manager.delete_environment_instance(environment)
-        except Exception as e:
-            # Log error but continue with DB deletion
-            logger.warning(f"Failed to delete environment instance: {e}")
-
-        # Delete DB record
-        session.delete(environment)
-        session.commit()
+            # Delete DB record
+            session.delete(environment)
+            session.commit()
         return True
 
     @staticmethod
@@ -1170,8 +1184,10 @@ class EnvironmentService:
         # Spawn background task to activate environment
         # This allows the API to return immediately while activation happens asynchronously
         create_task_with_error_logging(
-            EnvironmentService._activate_environment_background(
-                agent_id, env_id, source_env_id
+            bind_env_action_context(
+                EnvironmentService._activate_environment_background(
+                    agent_id, env_id, source_env_id
+                )
             ),
             "activate_environment",
         )

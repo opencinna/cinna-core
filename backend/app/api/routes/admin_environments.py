@@ -9,19 +9,32 @@ All routes require an authenticated superuser (403 for anyone else).
 """
 import uuid
 import logging
+from datetime import datetime
 from typing import Annotated, Any, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 
 from app.api.deps import SessionDep, get_current_active_superuser
 from app.core.config import settings
-from app.models import User, Message
+from app.models import (
+    AgentEnvActionLogDetailPublic,
+    AgentEnvActionLogPublic,
+    AgentEnvActionLogsPublic,
+    AgentEnvAuditCatalogPublic,
+    Message,
+    User,
+)
 from app.models.environments.environment import (
     AdminAgentEnvironmentsPublic,
     AdminBulkRebuildRequest,
     AdminBulkRebuildResponse,
 )
 from app.services.environments.admin_environment_service import AdminEnvironmentService
+from app.utils import create_task_with_error_logging
+from app.services.environments.agent_env_action_log_service import (
+    AgentEnvActionLogService,
+    EnvAuditFilters,
+)
 from app.services.environments.environment_service import (
     EnvironmentService,
     EnvironmentNotFoundError,
@@ -99,6 +112,83 @@ def list_admin_environments(
     )
 
 
+@router.get("/action-logs", response_model=AgentEnvActionLogsPublic)
+def list_admin_action_logs(
+    session: SessionDep,
+    current_user: SuperUser,
+    action: Optional[list[str]] = Query(None, description="Match any of these actions"),
+    status: Optional[list[str]] = Query(None, description="Match any of these statuses"),
+    actor_type: Optional[list[str]] = Query(None, description="Match any of these actor types"),
+    trigger: Optional[list[str]] = Query(None, description="Match any of these triggers"),
+    kind: Optional[list[str]] = Query(None, description="Match any of these row kinds"),
+    environment_id: Optional[uuid.UUID] = Query(None),
+    agent_id: Optional[uuid.UUID] = Query(None),
+    owner_id: Optional[uuid.UUID] = Query(None),
+    batch_id: Optional[uuid.UUID] = Query(None),
+    actor_user_id: Optional[uuid.UUID] = Query(None),
+    date_from: Optional[datetime] = Query(None, description="executed_at >= date_from"),
+    date_to: Optional[datetime] = Query(None, description="executed_at <= date_to"),
+    include_noise: bool = Query(
+        False, description="Include routine rows (automatic power-state changes, reads)"
+    ),
+    include_steps: bool = Query(False, description="Include step rows"),
+    search: Optional[str] = Query(
+        None, description="Search agent name, instance name, owner email, actor label"
+    ),
+    skip: int = Query(0, ge=0),
+    limit: int = Query(50, ge=1, le=200),
+) -> Any:
+    """
+    Fleet-wide env audit log, newest first (admin view).
+
+    Routine rows are hidden unless ``include_noise`` is set, for every filter
+    combination; errors are never routine. Steps are hidden unless
+    ``include_steps`` is set (they are read through the detail endpoint).
+    """
+    filters = EnvAuditFilters(
+        action=action,
+        status=status,
+        actor_type=actor_type,
+        trigger=trigger,
+        kind=kind,
+        environment_id=environment_id,
+        agent_id=agent_id,
+        owner_id=owner_id,
+        batch_id=batch_id,
+        actor_user_id=actor_user_id,
+        date_from=date_from,
+        date_to=date_to,
+        include_noise=include_noise,
+        include_steps=include_steps,
+        search=search or None,
+    )
+    rows = AgentEnvActionLogService.admin_list(session, filters, skip=skip, limit=limit)
+    count = AgentEnvActionLogService.admin_count(session, filters)
+    return AgentEnvActionLogsPublic(
+        data=[AgentEnvActionLogPublic.model_validate(r, from_attributes=True) for r in rows],
+        count=count,
+    )
+
+
+@router.get("/action-logs/catalog", response_model=AgentEnvAuditCatalogPublic)
+def get_admin_action_log_catalog(current_user: SuperUser) -> Any:
+    """The audit log's filter vocabulary: actions, triggers, actor types, kinds, statuses."""
+    return AgentEnvActionLogService.catalog()
+
+
+@router.get("/action-logs/{log_id}", response_model=AgentEnvActionLogDetailPublic)
+def get_admin_action_log_detail(
+    log_id: uuid.UUID,
+    session: SessionDep,
+    current_user: SuperUser,
+) -> Any:
+    """One audit row with its operation's steps (ascending) and captured output."""
+    detail = AgentEnvActionLogService.get_detail(session, log_id)
+    if detail is None:
+        raise HTTPException(status_code=404, detail="Action log not found")
+    return detail
+
+
 @router.post("/bulk-rebuild", response_model=AdminBulkRebuildResponse)
 async def bulk_rebuild_environments(
     session: SessionDep,
@@ -173,7 +263,11 @@ async def rebuild_single_environment(
         logger.warning(f"Failed to emit security event for single rebuild {env_id}: {e}")
 
     # Run rebuild in background (same pattern as user-triggered rebuild)
-    import asyncio
-    asyncio.create_task(AdminEnvironmentService._rebuild_env_background(env_id))
+    create_task_with_error_logging(
+        AdminEnvironmentService._rebuild_env_background(
+            env_id, AdminEnvironmentService.admin_audit_fields(current_user)
+        ),
+        task_name=f"admin_rebuild_env_{env_id}",
+    )
 
     return Message(message="Rebuild queued")

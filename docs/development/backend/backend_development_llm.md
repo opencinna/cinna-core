@@ -199,9 +199,11 @@ Always get it from `EnvironmentService.get_lifecycle_manager()` (a process-wide 
 
 - `DockerEnvironmentAdapter.execute_command` runs off the event loop and enforces `timeout` inside the container; never call `container.exec_run` directly from async code.
 
+- A new lifecycle caller sets `env_action_context` inside its coroutine/thread body; spawn sites wrap coroutines in `bind_env_action_context`. See [Agent Environment Audit Log](../../agents/agent_environments/agent_env_audit_log_tech.md).
+
 ### Environment template changes
 
-Any change to a template's hashed files (`Dockerfile`, `pyproject.toml`, `uv.lock` under `backend/app/env-templates/<template>/`) needs a bump of `LABEL env.version` in that Dockerfile and a new `{version, hash}` entry in `backend/app/env-templates/image_versions.lock.json`. `backend/tests/unit/test_template_image_versions.py` fails otherwise. Engine pins and the manifest block are identical in all three templates; see [Admin Agent Environments](../../application/admin_agent_environments/admin_agent_environments_tech.md).
+Any change to a template's hashed files (`Dockerfile`, `pyproject.toml`, `uv.lock` under `backend/app/env-templates/<template>/`) needs a bump of `LABEL env.version` in that Dockerfile and a new `{version, hash}` entry in `backend/app/env-templates/image_versions.lock.json`. `backend/tests/unit/test_template_image_versions.py` fails otherwise. Any change under `app_core_base/core/` bumps `app_core_base/core/VERSION`; a forgotten bump shows as a "core changed without version bump" flag in the env audit log and fails nothing. Engine pins and the manifest block are identical in all three templates; see [Admin Agent Environments](../../application/admin_agent_environments/admin_agent_environments_tech.md).
 
 ## Package Management
 - **Backend**: `uv` (not pip)

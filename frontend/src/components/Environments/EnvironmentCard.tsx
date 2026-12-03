@@ -9,6 +9,7 @@ import { EnvironmentStatusBadge } from "./EnvironmentStatusBadge"
 import { ModelHealthBadge } from "./ModelHealthBadge"
 import { EnvironmentCriticalBadge } from "./EnvironmentCriticalBadge"
 import { EnvironmentActionLogsModal } from "./EnvironmentActionLogsModal"
+import { RelativeTime } from "@/components/Common/RelativeTime"
 import {
   EnvModeEditDialog,
   composeEnvModeConfigFields,
@@ -30,6 +31,7 @@ import {
   SquareTerminal,
   MoreVertical,
   Pencil,
+  History,
 } from "lucide-react"
 import {
   Tooltip,
@@ -134,7 +136,8 @@ export function EnvironmentCard({
   // the shared EnvModeEditDialog; saving reconfigures the env and rebuilds it.
   const [editingMode, setEditingMode] = useState<"conversation" | "building" | null>(null)
 
-  // Lazily-fetched env action-log modal, opened from the amber critical block.
+  // Lazily-fetched environment history, opened from the ⋯ menu at any time and
+  // from the amber critical block's "Show details".
   const [actionLogsOpen, setActionLogsOpen] = useState(false)
 
   const { data: aiCredentialsData } = useQuery({
@@ -350,6 +353,10 @@ export function EnvironmentCard({
                 </Button>
               </DropdownMenuTrigger>
               <DropdownMenuContent align="end">
+                <DropdownMenuItem onClick={() => setActionLogsOpen(true)}>
+                  <History className="h-4 w-4" />
+                  View history
+                </DropdownMenuItem>
                 <DropdownMenuItem onClick={handleRebuild} disabled={rebuildMutation.isPending || isBuilding}>
                   <RefreshCw className={cn("h-4 w-4", rebuildMutation.isPending && "animate-spin")} />
                   Rebuild
@@ -454,7 +461,7 @@ export function EnvironmentCard({
       {environment.last_health_check && (
         <p className="text-xs text-muted-foreground">
           <span className="font-medium">Last health check:</span>{" "}
-          {new Date(environment.last_health_check).toLocaleString()}
+          <RelativeTime timestamp={environment.last_health_check} showTooltip />
         </p>
       )}
 
@@ -580,12 +587,13 @@ export function EnvironmentCard({
         />
       )}
 
-      {/* Action-log modal opened from the amber critical block's "Show details".
-          Owner-only — the route is owner-gated, so it's not mounted in
-          read-only (agent-user) cards. */}
+      {/* Environment history, opened from the ⋯ menu and from the amber
+          critical block's "Show details". Owner-only — the route is
+          owner-gated, so it's not mounted in read-only (agent-user) cards. */}
       {!readOnly && (
         <EnvironmentActionLogsModal
           environmentId={environment.id}
+          instanceName={environment.instance_name}
           open={actionLogsOpen}
           onOpenChange={setActionLogsOpen}
         />

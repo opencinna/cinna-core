@@ -68,7 +68,7 @@ class RebuildEnvCommandHandler(CommandHandler):
         # The environment status changes are pushed to the UI via realtime events,
         # so the user will see progress without waiting for the HTTP response.
         create_task_with_error_logging(
-            _rebuild_environment_background(context.environment_id),
+            _rebuild_environment_background(context.environment_id, context.user_id),
             task_name=f"rebuild_env_command_{context.environment_id}",
         )
         return CommandResult(
@@ -76,8 +76,21 @@ class RebuildEnvCommandHandler(CommandHandler):
         )
 
 
-async def _rebuild_environment_background(env_id: UUID) -> None:
-    """Run the environment rebuild as a background task."""
+async def _rebuild_environment_background(
+    env_id: UUID, user_id: UUID | None = None
+) -> None:
+    """Run the environment rebuild as a background task (audited: chat_command)."""
+    from app.services.environments.env_audit import env_action_context
+    from app.services.environments.env_audit.catalog import ACTOR_USER, TRIGGER_CHAT_COMMAND
+
+    with env_action_context(
+        actor_type=ACTOR_USER, actor_user_id=user_id, trigger=TRIGGER_CHAT_COMMAND
+    ):
+        await _rebuild_environment_audited(env_id)
+
+
+async def _rebuild_environment_audited(env_id: UUID) -> None:
+    """The rebuild body (runs inside the chat_command audit context)."""
     from app.services.agents.agent_details.cache import AgentDetailsCacheService
     from app.services.agents.cli_commands_service import CLICommandsService
     from app.services.environments.environment_service import EnvironmentService

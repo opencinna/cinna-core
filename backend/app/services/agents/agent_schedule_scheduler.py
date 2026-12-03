@@ -31,6 +31,14 @@ from app.models import (
 )
 from app.models.events.event import EventType
 from app.services.agents.agent_scheduler_service import AgentSchedulerService
+from app.services.environments.env_audit import EnvAuditWriter, env_action_context
+from app.services.environments.env_audit.catalog import (
+    ACTION_CRON_SKIPPED,
+    ACTOR_SCHEDULER,
+    STATUS_SKIPPED,
+    TRIGGER_CRON_RUN,
+    TRIGGER_CRON_SKIPPED,
+)
 from app.services.sessions.channel_ingestion_service import (
     ChannelIngestionService,
     NoActiveEnvironmentError,
@@ -79,6 +87,16 @@ scheduler = BackgroundScheduler()
 _main_loop: asyncio.AbstractEventLoop | None = None
 
 
+def _schedule_audit_fields(schedule: AgentSchedule, trigger: str) -> dict:
+    """Env audit context for work done on behalf of ``schedule``."""
+    return {
+        "actor_type": ACTOR_SCHEDULER,
+        "actor_user_id": None,
+        "actor_label": schedule.name,
+        "trigger": trigger,
+    }
+
+
 async def _poll_due_schedules() -> None:
     """Poll for due agent schedules and trigger execution."""
     from app.services.sessions.session_service import SessionService
@@ -122,31 +140,36 @@ async def _poll_due_schedules() -> None:
                     db_session, agent.id
                 )
                 if environment is not None and environment.critical_state:
-                    await _skip_schedule_for_critical_env(
-                        schedule=schedule,
-                        agent=agent,
-                        environment=environment,
-                        db_session=db_session,
-                    )
+                    with env_action_context(
+                        **_schedule_audit_fields(schedule, TRIGGER_CRON_SKIPPED)
+                    ):
+                        await _skip_schedule_for_critical_env(
+                            schedule=schedule,
+                            agent=agent,
+                            environment=environment,
+                            db_session=db_session,
+                        )
                     continue
 
-                if schedule.schedule_type == "script_trigger":
-                    await _execute_script_trigger(
-                        schedule=schedule,
-                        agent=agent,
-                        db_session=db_session,
-                        session_service=SessionService,
-                        activity_service=ActivityService,
-                        env_connector=agent_env_connector,
-                    )
-                else:
-                    # static_prompt (default behavior)
-                    await _execute_static_prompt(
-                        schedule=schedule,
-                        agent=agent,
-                        db_session=db_session,
-                        session_service=SessionService,
-                    )
+                # Per-schedule audit context: any env wake below is "cron_run".
+                with env_action_context(**_schedule_audit_fields(schedule, TRIGGER_CRON_RUN)):
+                    if schedule.schedule_type == "script_trigger":
+                        await _execute_script_trigger(
+                            schedule=schedule,
+                            agent=agent,
+                            db_session=db_session,
+                            session_service=SessionService,
+                            activity_service=ActivityService,
+                            env_connector=agent_env_connector,
+                        )
+                    else:
+                        # static_prompt (default behavior)
+                        await _execute_static_prompt(
+                            schedule=schedule,
+                            agent=agent,
+                            db_session=db_session,
+                            session_service=SessionService,
+                        )
 
             except Exception as e:
                 logger.error(
@@ -194,29 +217,19 @@ async def _skip_schedule_for_critical_env(
             f"Schedule {schedule.id}: failed to write skipped schedule-log: {exc}"
         )
 
-    # 2) Env-side action-log record (cron_skipped).
-    try:
-        from app.services.environments.agent_env_action_log_service import (
-            AgentEnvActionLogService,
-        )
-
-        AgentEnvActionLogService.record(
-            db_session,
-            environment_id=environment.id,
-            agent_id=agent.id,
-            action="cron_skipped",
-            status="skipped",
-            cause=environment.critical_cause,
-            summary="Scheduled run skipped — environment critical",
-            detail=(
-                f"Schedule '{schedule.name}' skipped because the environment is "
-                f"critical (cause: {environment.critical_cause or 'unknown'})."
-            ),
-        )
-    except Exception as exc:
-        logger.warning(
-            f"Schedule {schedule.id}: failed to write cron_skipped action-log: {exc}"
-        )
+    # 2) Env-side action-log record (cron_skipped; own session, never raises).
+    EnvAuditWriter.record_step(
+        environment_id=environment.id,
+        agent_id=agent.id,
+        action=ACTION_CRON_SKIPPED,
+        status=STATUS_SKIPPED,
+        cause=environment.critical_cause,
+        summary="Scheduled run skipped — environment critical",
+        detail=(
+            f"Schedule '{schedule.name}' skipped because the environment is "
+            f"critical (cause: {environment.critical_cause or 'unknown'})."
+        ),
+    )
 
     # 3) Owner notification (throttled by environment_id dedup).
     try:

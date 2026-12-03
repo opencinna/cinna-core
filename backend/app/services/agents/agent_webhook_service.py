@@ -723,11 +723,23 @@ class AgentWebhookService:
                 duration_ms=int((time.perf_counter() - start) * 1000),
             )
 
+        from app.services.environments.env_audit import env_action_context
+        from app.services.environments.env_audit.catalog import (
+            ACTOR_EXTERNAL,
+            TRIGGER_WEBHOOK,
+        )
+
         try:
-            environment = await ensure_environment_running(
-                environment,
-                get_fresh_db_session=lambda: DBSession(engine),
-            )
+            with env_action_context(
+                actor_type=ACTOR_EXTERNAL,
+                actor_user_id=None,
+                actor_label=getattr(webhook, "name", None),
+                trigger=TRIGGER_WEBHOOK,
+            ):
+                environment = await ensure_environment_running(
+                    environment,
+                    get_fresh_db_session=lambda: DBSession(engine),
+                )
         except RuntimeError as exc:
             return cls._create_log(
                 db_session,
