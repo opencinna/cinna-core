@@ -15,10 +15,11 @@ Tool call rendering provides specialized visual feedback for each type of tool t
 
 | Tool Name | Block Component | What It Shows | Compact Behavior |
 |-----------|----------------|---------------|-----------------|
-| `read` | ReadToolBlock | File path being read | Filename only with icon |
+| `read` | ReadToolBlock | File path being read (`file_path`, else OpenCode 2.x `path`) | Filename only with icon |
 | `write` | WriteToolBlock | File path + content being written | Same (no compact variant) |
 | `edit` | EditToolBlock | File path + old/new string comparison | Filename only with icon |
-| `apply_patch` | ApplyPatchToolBlock | OpenCode patch rendered as a per-file diff (Add/Update/Delete badge, `+N/−M` counts, colored `+`/`-` lines) | One-liner per file with icon |
+| `apply_patch` / `patch` (OpenCode 2.x name) | ApplyPatchToolBlock | OpenCode patch (`patch_text`) rendered as a per-file diff (Add/Update/Delete badge, `+N/−M` counts, colored `+`/`-` lines) | One-liner per file with icon |
+| `skill` | SkillToolBlock | Skill name from `name` (OpenCode 1.x), `skill` (Claude Code), `skill_name` or `id` (OpenCode 2.x) | Inline row with the `GraduationCap` glyph and "Loading skill `name`"; `args` is not shown |
 | `bash` | BashToolBlock | Shell command being executed | CompactBashBlock (shortened) |
 | `glob` | GlobToolBlock | Glob pattern for file matching | Same |
 | `websearch` | WebSearchToolBlock | Search query text | Same |
@@ -35,7 +36,7 @@ Tool call rendering provides specialized visual feedback for each type of tool t
 
 The `ToolCallBlock` component matches tools by `toolName.toLowerCase()` and checks for required input fields:
 
-- Match requires both name AND required fields present (e.g., `read` needs `file_path`, `edit` needs `file_path` + `old_string` + `new_string`)
+- Match requires both name AND required fields present (e.g., `read` needs `file_path` or `path`; `write`/`edit` use the same path fallback; `edit` needs a file path (`file_path` or `path`) + `old_string` + `new_string`). The fallback is `||`, not `??`: an empty `file_path` falls back to `path`
 - If a known tool name is missing required fields, it falls to the default renderer
 - Compact mode is checked via `conversationModeUi === "compact"` — some tools have dedicated compact variants, others render the same in both modes
 
