@@ -1,11 +1,9 @@
 """EventService for managing WebSocket-based real-time events."""
 
 import logging
-import asyncio
 from datetime import datetime, UTC
 from typing import Any, Callable, Awaitable
 from uuid import UUID
-import concurrent.futures
 
 from app.core.db import create_session
 from app.models.events.event import EventPublic, EventBroadcast
@@ -29,12 +27,6 @@ class EventService:
 
         # Track active connections: {sid: ConnectionInfo}
         self.connections: dict[str, dict[str, Any]] = {}
-
-        # Thread pool for background tasks (to avoid blocking event loop)
-        self.executor = concurrent.futures.ThreadPoolExecutor(
-            max_workers=4,
-            thread_name_prefix="event_service_bg"
-        )
 
         # Backend event handlers registry: {event_type: [handler_functions]}
         self._backend_handlers: dict[str, list[EventHandler]] = {}
@@ -395,54 +387,11 @@ class EventService:
 
         logger.debug(f"Emitted stream event {event_type} to room {room}")
 
-    def _activate_environment_sync(self, environment_id: str, agent_id: str):
-        """
-        Synchronous background task to activate a suspended environment.
-        Runs in a separate thread to avoid blocking the event loop.
-
-        Args:
-            environment_id: Environment UUID as string
-            agent_id: Agent UUID as string
-        """
-        try:
-            # Import here to avoid circular dependencies
-            from app.core.db import engine as db_engine
-            from sqlmodel import Session as DBSession
-            from app.models.environments.environment import AgentEnvironment
-            from app.models.agents.agent import Agent
-            from app.services.environments.environment_service import EnvironmentService
-
-            # Use fresh DB session for background task
-            with DBSession(db_engine) as session:
-                environment = session.get(AgentEnvironment, UUID(environment_id))
-                agent = session.get(Agent, UUID(agent_id))
-
-                if not environment or not agent:
-                    logger.error(f"Environment or agent not found: env={environment_id}, agent={agent_id}")
-                    return
-
-                # Activate the environment using asyncio.run for async operations
-                lifecycle_manager = EnvironmentService.get_lifecycle_manager()
-                asyncio.run(
-                    lifecycle_manager.activate_suspended_environment(
-                        db_session=session,
-                        environment=environment,
-                        agent=agent,
-                        emit_events=True
-                    )
-                )
-
-                logger.info(f"Background activation completed for environment {environment_id}")
-
-        except Exception as e:
-            logger.error(f"Background activation failed for environment {environment_id}: {e}", exc_info=True)
-
     def shutdown(self):
         """Shutdown the event service and cleanup resources."""
-        logger.info("Shutting down EventService executor...")
-        self.executor.shutdown(wait=True, cancel_futures=True)
+        logger.info("Shutting down EventService...")
         self._backend_handlers.clear()
-        logger.info("EventService executor shut down")
+        logger.info("EventService shut down")
 
     def get_asgi_app(self):
         """Get the ASGI app for Socket.IO."""

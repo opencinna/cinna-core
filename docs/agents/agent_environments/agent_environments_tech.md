@@ -225,7 +225,6 @@ Manages one shared Docker image per template, tagged by a content hash of the bu
 
 - `is_user_online(user_id)` - Check active WebSocket connections
 - `agent_usage_intent` handler - Delegates to `register_usage_intent()` in `services/environments/usage_intent.py` (shared with the REST route); updates `last_activity_at`, triggers background activation if suspended
-- `_activate_environment_sync()` - Synchronous wrapper for async activation (runs in ThreadPoolExecutor)
 
 ### AgentEnvService (inside container: `core/server/agent_env_service.py`)
 
@@ -385,9 +384,9 @@ The `app/core/` directory is maintained in a single shared location (`backend/ap
 
 Event types defined in `backend/app/models/events/event.py`
 
-### Thread Pool Isolation
+### Background Activation
 
-Background activation runs in `ThreadPoolExecutor` (4 workers) in `event_service.py` to prevent blocking the Socket.IO event loop during Docker operations.
+Activation of a suspended environment runs as an asyncio task (`create_task_with_error_logging` in `register_usage_intent()`), so the Socket.IO event loop is not blocked while Docker operations run.
 
 ## Workspace Setup (`workspace_setup.py`)
 
