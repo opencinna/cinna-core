@@ -28,9 +28,16 @@
  * fullPage capture stops at 900px) before capturing. Dialogs and sheets are
  * position:fixed and do not benefit from that — pass --element for them.
  *
- * Login: uses UI_SHOT_EMAIL / UI_SHOT_PASSWORD when set, otherwise
- * FIRST_SUPERUSER / FIRST_SUPERUSER_PASSWORD from the repo-root .env.
- * Credentials are never printed.
+ * Login: signs in through the /login form (input[name=username],
+ * input[name=password], button[type=submit]) in each browser context, because
+ * the app keeps its token in memory, not localStorage; the form's full-page
+ * reload then restores the session from the refresh cookie. That refresh is
+ * sent with an allowed Origin (UI_SHOT_ALLOWED_ORIGIN, default
+ * http://localhost:5173, the backend's FRONTEND_HOST) because the dev port is
+ * not in the backend allowlist and would get 403 csrf_failed. Uses UI_SHOT_EMAIL /
+ * UI_SHOT_PASSWORD when set, otherwise FIRST_SUPERUSER /
+ * FIRST_SUPERUSER_PASSWORD from the repo-root .env. Credentials are never
+ * printed. Accounts with 2FA are not supported.
  *
  * App origin: the docker frontend on :5173 is nginx serving the *image's*
  * build — it shows the tree as of the last image build, not the working
@@ -38,7 +45,7 @@
  * on UI_SHOT_DEV_PORT (default 5199) if one is listening, otherwise starts
  * one for the run and stops it afterwards. UI_SHOT_APP overrides all of
  * that (use it only for a server you know serves the working tree).
- * API origin: UI_SHOT_API (default http://localhost:8000).
+ * The API origin is the one the frontend is configured with (VITE_API_URL).
  *
  * The script never creates or modifies data. Whatever the dev database holds
  * is what you see; review compositions, not content.
@@ -99,17 +106,43 @@ function credentials() {
   return { email, password }
 }
 
-async function login(api, { email, password }) {
-  const body = new URLSearchParams({ username: email, password })
-  const res = await fetch(`${api}/api/v1/login/access-token`, {
-    method: "POST",
-    headers: { "content-type": "application/x-www-form-urlencoded" },
-    body,
+/**
+ * Sign in the way a user does: through the /login form. The app keeps the
+ * access token in memory (plus a refresh cookie it restores from on load).
+ * Throws, without echoing the credentials, if the form does not lead away from /login.
+ */
+async function login(page, app, { email, password }) {
+  await page.goto(`${app}/login`, { waitUntil: "networkidle" })
+  await page.locator("input[name=username]").fill(email)
+  await page.locator("input[name=password]").fill(password)
+  await page.locator("button[type=submit]").first().click()
+  try {
+    await page.waitForURL((u) => !u.pathname.startsWith("/login"), { timeout: 15000 })
+  } catch {
+    throw new Error("login failed: still on /login after submit (check credentials, 2FA, API origin)")
+  }
+  await page.waitForLoadState("networkidle")
+}
+
+/**
+ * The backend only accepts a session refresh whose Origin is in its allowlist
+ * (FRONTEND_HOST + BACKEND_CORS_ORIGINS), and the dev port is not. Present the
+ * refresh call with an allowed origin and hand the response back as CORS-ok
+ * for the page's own origin. Cookies still flow through the context jar.
+ */
+async function allowRefreshOrigin(context, app, allowedOrigin) {
+  await context.route("**/api/v1/login/session/refresh", async (route) => {
+    const req = route.request()
+    const res = await route.fetch({ headers: { ...req.headers(), origin: allowedOrigin } })
+    await route.fulfill({
+      response: res,
+      headers: {
+        ...res.headers(),
+        "access-control-allow-origin": new URL(app).origin,
+        "access-control-allow-credentials": "true",
+      },
+    })
   })
-  if (!res.ok) throw new Error(`login failed: HTTP ${res.status} (check credentials / API origin)`)
-  const json = await res.json()
-  if (!json.access_token) throw new Error("login failed: no access_token in response")
-  return json.access_token
 }
 
 /**
@@ -201,12 +234,12 @@ async function main() {
     process.exit(args.help ? 0 : 1)
   }
   const { app, stop } = await resolveApp()
-  const api = (process.env.UI_SHOT_API || "http://localhost:8000").replace(/\/$/, "")
   const widths = args.width.split(",").map((w) => parseInt(w.trim(), 10)).filter((w) => w > 0)
   const wait = parseInt(args.wait, 10)
   const stem = args.out || args.url.replace(/^\//, "").replace(/[^a-z0-9]+/gi, "-").replace(/^-|-$/g, "") || "root"
 
-  const token = await login(api, credentials())
+  const creds = credentials()
+  const allowedOrigin = process.env.UI_SHOT_ALLOWED_ORIGIN || "http://localhost:5173"
   mkdirSync(outDir, { recursive: true })
 
   const browser = await chromium.launch()
@@ -219,18 +252,19 @@ async function main() {
         deviceScaleFactor: 1,
       })
       await context.addInitScript(
-        ({ t, theme }) => {
+        ({ theme }) => {
           try {
-            window.localStorage.setItem("access_token", t)
             // The app persists its own mode under this key (see main.tsx ThemeProvider storageKey).
             if (theme) window.localStorage.setItem("vite-ui-theme", theme)
           } catch {}
         },
-        { t: token, theme: args.theme },
+        { theme: args.theme },
       )
+      await allowRefreshOrigin(context, app, allowedOrigin)
       const page = await context.newPage()
       const errors = []
       page.on("pageerror", (e) => errors.push(String(e)))
+      await login(page, app, creds)
       await page.goto(`${app}${args.url}`, { waitUntil: "networkidle" })
       await page.waitForTimeout(wait)
       for (const sel of args.click) {
