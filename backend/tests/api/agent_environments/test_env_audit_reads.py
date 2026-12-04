@@ -21,6 +21,8 @@ Notes:
   patching ``agent_env_connector`` (``open_shell_websocket`` /
   ``stream_command``), as there.
 """
+import asyncio
+import uuid
 from unittest.mock import AsyncMock, patch
 
 import pytest
@@ -28,6 +30,9 @@ from fastapi.testclient import TestClient
 from starlette.websockets import WebSocketDisconnect
 
 from app.core.config import settings
+from app.services.environments.env_console_activity_tracker import (
+    env_console_activity_tracker,
+)
 from tests.utils.agent import create_agent_via_api
 from tests.utils.background_tasks import drain_tasks
 from tests.utils.cli import cli_auth_headers, create_setup_token, exchange_setup_token
@@ -161,11 +166,96 @@ def test_terminal_session_opens_and_closes_a_read_row(
     failed = next(r for r in rows if r["id"] != ok["id"])
     assert failed["status"] == "error"
     assert failed["meta"]["exit_reason"] == "env_unreachable"
+    assert failed["summary"] == "Environment shell unreachable"
     assert "source_ip" in failed["meta"]
     assert failed["is_noise"] is False
 
     default = list_admin_action_logs(client, headers, environment_id=env_id, kind=["read"])
     assert [r["id"] for r in default["data"]] == [failed["id"]]
+
+
+_PUMP = (
+    "app.services.environments.environment_console_service."
+    "EnvironmentConsoleService._pump_bidirectional"
+)
+
+
+def _open_ws_swallowing_errors(client: TestClient, url: str) -> None:
+    """Connect; the server-side failure may surface as any exception."""
+    try:
+        with client.websocket_connect(url) as ws:
+            ws.receive_text()
+    except BaseException:  # noqa: BLE001 - CancelledError is a BaseException
+        pass
+
+
+def _single_terminal_read(client, headers, env_id: str) -> dict:
+    rows = _reads(client, headers, env_id, "terminal_session")
+    assert len(rows) == 1
+    assert rows[0]["status"] != "in_progress"
+    assert rows[0]["finished_at"] is not None
+    assert env_console_activity_tracker.count_for_env(uuid.UUID(env_id)) == 0
+    return rows[0]
+
+
+def test_terminal_read_row_is_closed_when_the_pump_raises(
+    client: TestClient,
+    superuser_token_headers: dict[str, str],
+) -> None:
+    """Pump raises: row closed as ``error`` / ``exit_reason=error``, tracker 0."""
+    headers = superuser_token_headers
+    _, env_id = _agent_with_env(client, headers)
+    url = f"{_CONSOLE}/{env_id}/terminal?token={_raw_token(headers)}"
+
+    with (
+        patch(f"{_CONNECTOR}.open_shell_websocket", new=AsyncMock(return_value=_ClosedEnvShell())),
+        patch(_PUMP, new=AsyncMock(side_effect=RuntimeError("pump exploded"))),
+    ):
+        _open_ws_swallowing_errors(client, url)
+
+    row = _single_terminal_read(client, headers, env_id)
+    assert row["status"] == "error"
+    assert row["meta"]["exit_reason"] == "error"
+
+
+def test_terminal_read_row_is_interrupted_when_the_pump_is_cancelled(
+    client: TestClient,
+    superuser_token_headers: dict[str, str],
+) -> None:
+    """Pump cancelled: row ``interrupted`` / ``exit_reason=cancelled``, tracker 0."""
+    headers = superuser_token_headers
+    _, env_id = _agent_with_env(client, headers)
+    url = f"{_CONSOLE}/{env_id}/terminal?token={_raw_token(headers)}"
+
+    with (
+        patch(f"{_CONNECTOR}.open_shell_websocket", new=AsyncMock(return_value=_ClosedEnvShell())),
+        patch(_PUMP, new=AsyncMock(side_effect=asyncio.CancelledError())),
+    ):
+        _open_ws_swallowing_errors(client, url)
+
+    row = _single_terminal_read(client, headers, env_id)
+    assert row["status"] == "interrupted"
+    assert row["meta"]["exit_reason"] == "cancelled"
+
+
+def test_terminal_read_row_is_closed_when_connect_raises_unexpectedly(
+    client: TestClient,
+    superuser_token_headers: dict[str, str],
+) -> None:
+    """A non-RuntimeError while opening env-core: row ``error``, tracker 0."""
+    headers = superuser_token_headers
+    _, env_id = _agent_with_env(client, headers)
+    url = f"{_CONSOLE}/{env_id}/terminal?token={_raw_token(headers)}"
+
+    with patch(
+        f"{_CONNECTOR}.open_shell_websocket",
+        new=AsyncMock(side_effect=ValueError("unexpected")),
+    ):
+        _open_ws_swallowing_errors(client, url)
+
+    row = _single_terminal_read(client, headers, env_id)
+    assert row["status"] == "error"
+    assert row["meta"]["exit_reason"] == "error"
 
 
 def test_logs_follow_opens_and_closes_a_read_row(

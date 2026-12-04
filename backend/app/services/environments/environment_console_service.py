@@ -51,6 +51,8 @@ from app.services.environments.env_audit.catalog import (
     ACTION_TERMINAL_SESSION,
     STATUS_ERROR,
     STATUS_IN_PROGRESS,
+    STATUS_INTERRUPTED,
+    STATUS_SUCCESS,
     TRIGGER_CONSOLE,
 )
 
@@ -221,147 +223,147 @@ class EnvironmentConsoleService:
 
         # 3. Accept + register tracker, then re-check the cap atomically-ish.
         await websocket.accept()
-        connection_id = str(uuid.uuid4())
-        env_console_activity_tracker.register_connection(environment.id, connection_id)
-
-        # TOCTOU close: N simultaneous opens can all pass the pre-check; after
-        # registering, re-validate counting this connection and bail if over.
-        try:
-            cls._check_concurrency_caps(environment, user)
-        except ConsoleConcurrencyError as e:
-            env_console_activity_tracker.unregister_connection(environment.id, connection_id)
-            await websocket.close(code=WS_CLOSE_CONCURRENCY_EXCEEDED, reason=str(e))
-            return
-
         started_at = time.monotonic()
         exit_reason = "client_disconnect"
-        audit_log_id = cls._open_console_read(
-            environment, agent_id, user, ACTION_TERMINAL_SESSION,
-            meta={"source_ip": source_ip},
-        )
-        await cls._audit_async(
-            user_id=user.id,
-            environment=environment,
-            agent_id=agent_id,
-            event_type=AGENT_ENV_TERMINAL_OPENED,
-            details={
-                "env_id": str(environment.id),
-                "agent_id": str(agent_id),
-                "user_id": str(user.id),
-                "source_ip": source_ip,
-            },
-        )
-
-        # 4. Open env-core WS
-        from app.services.sessions.message_service import MessageService
-
-        base_url = MessageService.get_environment_url(environment)
-        auth_headers = MessageService.get_auth_headers(environment)
-
+        read_status = STATUS_SUCCESS
+        read_summary: str | None = None
+        audit_log_id: uuid.UUID | None = None
+        connection_id = str(uuid.uuid4())
         try:
-            env_ws = await _aec_module.agent_env_connector.open_shell_websocket(
-                base_url,
-                auth_headers,
-                preamble={"cols": 80, "rows": 24, "shell": "bash"},
+            env_console_activity_tracker.register_connection(environment.id, connection_id)
+
+            # TOCTOU close: N simultaneous opens can all pass the pre-check; after
+            # registering, re-validate counting this connection and bail if over.
+            try:
+                cls._check_concurrency_caps(environment, user)
+            except ConsoleConcurrencyError as e:
+                await websocket.close(code=WS_CLOSE_CONCURRENCY_EXCEEDED, reason=str(e))
+                return
+
+            audit_log_id = cls._open_console_read(
+                environment, agent_id, user, ACTION_TERMINAL_SESSION,
+                meta={"source_ip": source_ip},
             )
-        except RuntimeError as e:
-            logger.error(f"terminal: cannot reach env-core for env {environment.id}: {e}")
-            env_console_activity_tracker.unregister_connection(environment.id, connection_id)
             await cls._audit_async(
                 user_id=user.id,
                 environment=environment,
                 agent_id=agent_id,
-                event_type=AGENT_ENV_TERMINAL_CLOSED,
+                event_type=AGENT_ENV_TERMINAL_OPENED,
                 details={
                     "env_id": str(environment.id),
                     "agent_id": str(agent_id),
                     "user_id": str(user.id),
                     "source_ip": source_ip,
-                    "duration_seconds": 0,
-                    "exit_reason": "env_unreachable",
                 },
             )
-            EnvAuditWriter.finish_read(
-                audit_log_id,
-                {"exit_reason": "env_unreachable", "source_ip": source_ip},
-                status=STATUS_ERROR,
-                summary="Environment shell unreachable",
+
+            # 4. Open env-core WS
+            from app.services.sessions.message_service import MessageService
+
+            base_url = MessageService.get_environment_url(environment)
+            auth_headers = MessageService.get_auth_headers(environment)
+
+            try:
+                env_ws = await _aec_module.agent_env_connector.open_shell_websocket(
+                    base_url,
+                    auth_headers,
+                    preamble={"cols": 80, "rows": 24, "shell": "bash"},
+                )
+            except RuntimeError as e:
+                logger.error(f"terminal: cannot reach env-core for env {environment.id}: {e}")
+                exit_reason = "env_unreachable"
+                read_status = STATUS_ERROR
+                read_summary = "Environment shell unreachable"
+                await websocket.close(code=WS_CLOSE_INTERNAL, reason="Cannot reach environment shell")
+                return
+
+            # 5. Bidirectional pump + heartbeat
+            async def client_to_env() -> None:
+                try:
+                    while True:
+                        message = await websocket.receive()
+                        if message.get("type") == "websocket.disconnect":
+                            break
+                        if message.get("bytes") is not None:
+                            await env_ws.send(message["bytes"])
+                        elif message.get("text") is not None:
+                            # Resize control + any other text frames forwarded verbatim.
+                            await env_ws.send(message["text"])
+                except Exception as e:
+                    logger.debug(f"terminal client→env pump ended: {e}")
+
+            async def env_to_client() -> None:
+                try:
+                    while True:
+                        data = await env_ws.recv()
+                        if isinstance(data, str):
+                            await websocket.send_text(data)
+                        else:
+                            await websocket.send_bytes(data)
+                except Exception as e:
+                    logger.debug(f"terminal env→client pump ended: {e}")
+
+            async def heartbeat_loop() -> None:
+                nonlocal exit_reason
+                try:
+                    while True:
+                        await asyncio.sleep(ENV_CONSOLE_HEARTBEAT_INTERVAL_SECONDS)
+                        # Re-validate the platform token each tick (expiry + desktop
+                        # revocation + active user) with a fresh session — an
+                        # expired/revoked token must not keep the full-shell socket
+                        # open. Mirrors run_sync_tunnel's per-tick revocation check.
+                        if not cls._token_still_valid(raw_token):
+                            logger.info(
+                                f"terminal: token invalid/expired mid-session for user {user.id}, closing"
+                            )
+                            exit_reason = "token_expired"
+                            return
+                        env_console_activity_tracker.heartbeat(environment.id)
+                except asyncio.CancelledError:
+                    pass
+
+            await cls._pump_bidirectional(
+                websocket=websocket,
+                env_ws=env_ws,
+                client_to_env=client_to_env,
+                env_to_client=env_to_client,
+                heartbeat=heartbeat_loop,
             )
-            await websocket.close(code=WS_CLOSE_INTERNAL, reason="Cannot reach environment shell")
-            return
-
-        # 5. Bidirectional pump + heartbeat
-        async def client_to_env() -> None:
+        except asyncio.CancelledError:
+            exit_reason = "cancelled"
+            read_status = STATUS_INTERRUPTED
+            raise
+        except Exception:
+            exit_reason = "error"
+            read_status = STATUS_ERROR
+            raise
+        finally:
+            # Teardown bookkeeping; runs on every exit (cancel, exception, early
+            # return) so the read row never stays in_progress until the sweep.
+            env_console_activity_tracker.unregister_connection(environment.id, connection_id)
             try:
-                while True:
-                    message = await websocket.receive()
-                    if message.get("type") == "websocket.disconnect":
-                        break
-                    if message.get("bytes") is not None:
-                        await env_ws.send(message["bytes"])
-                    elif message.get("text") is not None:
-                        # Resize control + any other text frames forwarded verbatim.
-                        await env_ws.send(message["text"])
-            except Exception as e:
-                logger.debug(f"terminal client→env pump ended: {e}")
-
-        async def env_to_client() -> None:
-            try:
-                while True:
-                    data = await env_ws.recv()
-                    if isinstance(data, str):
-                        await websocket.send_text(data)
-                    else:
-                        await websocket.send_bytes(data)
-            except Exception as e:
-                logger.debug(f"terminal env→client pump ended: {e}")
-
-        async def heartbeat_loop() -> None:
-            nonlocal exit_reason
-            try:
-                while True:
-                    await asyncio.sleep(ENV_CONSOLE_HEARTBEAT_INTERVAL_SECONDS)
-                    # Re-validate the platform token each tick (expiry + desktop
-                    # revocation + active user) with a fresh session — an
-                    # expired/revoked token must not keep the full-shell socket
-                    # open. Mirrors run_sync_tunnel's per-tick revocation check.
-                    if not cls._token_still_valid(raw_token):
-                        logger.info(
-                            f"terminal: token invalid/expired mid-session for user {user.id}, closing"
-                        )
-                        exit_reason = "token_expired"
-                        return
-                    env_console_activity_tracker.heartbeat(environment.id)
-            except asyncio.CancelledError:
-                pass
-
-        await cls._pump_bidirectional(
-            websocket=websocket,
-            env_ws=env_ws,
-            client_to_env=client_to_env,
-            env_to_client=env_to_client,
-            heartbeat=heartbeat_loop,
-        )
-
-        # 6. Teardown bookkeeping
-        env_console_activity_tracker.unregister_connection(environment.id, connection_id)
-        await cls._audit_async(
-            user_id=user.id,
-            environment=environment,
-            agent_id=agent_id,
-            event_type=AGENT_ENV_TERMINAL_CLOSED,
-            details={
-                "env_id": str(environment.id),
-                "agent_id": str(agent_id),
-                "user_id": str(user.id),
-                "source_ip": source_ip,
-                "duration_seconds": round(time.monotonic() - started_at, 1),
-                "exit_reason": exit_reason,
-            },
-        )
-        EnvAuditWriter.finish_read(
-            audit_log_id, {"exit_reason": exit_reason, "source_ip": source_ip}
-        )
+                if audit_log_id is not None:
+                    await cls._audit_async(
+                        user_id=user.id,
+                        environment=environment,
+                        agent_id=agent_id,
+                        event_type=AGENT_ENV_TERMINAL_CLOSED,
+                        details={
+                            "env_id": str(environment.id),
+                            "agent_id": str(agent_id),
+                            "user_id": str(user.id),
+                            "source_ip": source_ip,
+                            "duration_seconds": round(time.monotonic() - started_at, 1),
+                            "exit_reason": exit_reason,
+                        },
+                    )
+            finally:
+                EnvAuditWriter.finish_read(
+                    audit_log_id,
+                    {"exit_reason": exit_reason, "source_ip": source_ip},
+                    status=read_status,
+                    summary=read_summary,
+                )
         logger.info(
             f"terminal: session closed for env {environment.id}, user {user.id} ({exit_reason})"
         )

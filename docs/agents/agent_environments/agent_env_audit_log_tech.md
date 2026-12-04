@@ -53,11 +53,13 @@ All static, own session via `core_db.create_session()`, every method swallows an
 
 ## Output capture
 
-`capture_window` (fire-and-forget after the op; window `started_at - 1 s` to `finished_at + 2 s`; 10 s timeout) and `capture_pre_removal_tail` (awaited before container removal, last 500 lines, 3 s timeout). Caps: 256 KiB, 2 000 lines. Redaction: credential secrets from the improvement secret scrubber, `.env` values whose key matches `KEY|TOKEN|SECRET|PASSWORD` (the file's contents at capture time), the auth token, plus regexes for `Bearer`, `sk-ant-` and `sk-` tokens. Adapter support: `get_logs_window` on the adapters.
+`capture_window` (fire-and-forget after the op; window `started_at - 1 s` to `finished_at + 2 s`; 10 s timeout) and `capture_pre_removal_tail` (awaited before container removal, last 500 lines, 3 s timeout; skipped when the current action trigger is `user_cleanup` or the `AgentEnvironment` row no longer exists, and `_store_output` also stores nothing when the row is gone). Order: redact, then cap. Caps: 256 KiB, 2 000 lines. Redaction: credential secrets from the improvement secret scrubber, `.env` values whose key matches `KEY|TOKEN|SECRET|PASSWORD` (the file's contents at capture time), the auth token, plus regexes for `Bearer`, `sk-ant-` and `sk-` tokens. Adapter support: `get_logs_window` on the adapters.
+
+Terminal reads (`EnvironmentConsoleService`, terminal session): teardown runs in a `finally`, so `finish_read` always closes the row. Outcomes (`exit_reason` / status): normal end `client_disconnect` / `success`; heartbeat token check `token_expired` / `success`; env-core shell unreachable `env_unreachable` / `error`; task cancelled `cancelled` / `interrupted`; any other exception `error` / `error`.
 
 ## Retention
 
-`EnvAuditRetentionService.purge(session, now=None)` deletes rows older than the setting in chunks of 5 000 (commit per chunk; outputs by CASCADE), skipping the protected row per critical environment (newest step/event with `status=error` and `cause == critical_cause`), then marks `in_progress` operations and reads started more than 6 h ago `interrupted` (not noise). `anonymise_user(session, user_id)` runs on the route session with no commit of its own, in both `DELETE /users/me` and the admin delete. `retention_scheduler.py` runs `run_purge` hourly (`max_instances=1`).
+`EnvAuditRetentionService.purge(session, now=None)` deletes rows older than the setting in chunks of 5 000 (commit per chunk; outputs by CASCADE), skipping the protected row per critical environment (newest step/event with `status=error` and `cause == critical_cause`, plus that row's `operation_id` root), then marks `in_progress` operations and reads started more than 6 h ago `interrupted` (not noise). `anonymise_user(session, user_id)` runs on the route session with no commit of its own, in both `DELETE /users/me` and the admin delete. `retention_scheduler.py` runs `run_purge` hourly (`max_instances=1`).
 
 Setting: `ENV_AUDIT_LOG_RETENTION_DAYS` (default 30; a validator rejects values below 1).
 
@@ -85,5 +87,5 @@ Admin single and bulk rebuilds are spawned via `create_task_with_error_logging` 
 
 - Admin list always sends `include_noise` and never `include_steps`; the Period facet becomes a client-computed UTC `date_from`; rows are refreshed by polling only, never by sockets (`ENVIRONMENT_STATUS_CHANGED` goes to the owner's room and fires before the root finishes): "running" = `in_progress` with `started_at` (or `executed_at`) under 1 h old (older rows are orphaned, not polled; retention marks them interrupted); "settling" = running, or an operation-kind row with `has_output === false` that finished under 30 s ago (`auditPolling.ts`). The admin list polls every 5 s while any row is running, else every 30 s on page 1; detail and owner history poll every 5 s while settling. `has_output` can lag the status by one poll.
 - Scope: `/admin/agent-envs?env=<uuid>` or `?batch=<uuid>` with `#logs`.
-- Owner history: `roots_only=true`, `limit=25`, "Load older".
+- Owner history: `roots_only=true`, `limit=25`, "Load older"; rows are deduped by `id` across pages (offset paging can repeat a root).
 - A root with `meta.failed_step_id` opens with that step expanded; `meta.core_version_drift` shows "Core changed without version bump".

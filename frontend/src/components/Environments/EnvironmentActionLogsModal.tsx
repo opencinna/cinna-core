@@ -92,7 +92,12 @@ export function EnvironmentActionLogsModal({
       auditPollInterval(query.state.data?.pages.flatMap((page) => page.data)),
   })
 
-  const logs = data?.pages.flatMap((page) => page.data) ?? []
+  // Offset paging can repeat a row when a new root arrives between pages.
+  const logs = [
+    ...new Map(
+      (data?.pages.flatMap((page) => page.data) ?? []).map((log) => [log.id, log]),
+    ).values(),
+  ]
   const currentUserId = user && "id" in user ? user.id : null
 
   return (

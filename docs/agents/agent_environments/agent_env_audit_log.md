@@ -50,7 +50,7 @@ Each root stores `versions_before` and `versions_after`: image tag and version, 
 
 | Read | Action | Notes |
 |------|--------|-------|
-| Terminal session | `terminal_session` | Opens in progress, closed with duration and exit reason; trigger `console`. The terminal's `SecurityEvent` rows are unchanged. |
+| Terminal session | `terminal_session` | Opens in progress, always closed (also on cancel, error or an unreachable shell) with duration and exit reason; trigger `console`. The terminal's `SecurityEvent` rows are unchanged. |
 | Logs follow | `logs_follow` | Open and close; trigger `console`. |
 | Logs snapshot | `logs_snapshot` | Trigger `owner_ui`, `meta.lines`. |
 | CLI exec | `cli_exec` | Command preview (redacted, capped), exit code. |
@@ -60,11 +60,11 @@ Not audited: workspace browsing and downloads, artifact and database viewer read
 
 ### Container output
 
-For create, start, stop, suspend, wake, restart and rebuild, the container output of the operation's window is captured after the operation finishes (best effort, never delays or fails it). Rebuild and delete also capture the last lines of the container before it is removed. Output is capped, redacted (agent credential secrets, secret-looking values from the instance `.env`, the environment auth token, bearer tokens and API-key patterns) and stored apart from the row; the row is flagged `has_output`.
+For create, start, stop, suspend, wake, restart and rebuild, the container output of the operation's window is captured after the operation finishes (best effort, never delays or fails it). Rebuild and delete also capture the last lines of the container before it is removed. No output is stored for a `user_cleanup` discard or when the environment row is already gone (a build discard), because the secrets to redact cannot be collected; an ordinary delete still captures the pre-removal tail. Output is redacted first, then capped (`byte_size` and `truncated` describe the stored text), and redacted (agent credential secrets, secret-looking values from the instance `.env`, the environment auth token, bearer tokens and API-key patterns) and stored apart from the row; the row is flagged `has_output`.
 
 ### Retention and deleted rows
 
-Rows and output are purged after `ENV_AUDIT_LOG_RETENTION_DAYS` (default 30, minimum 1; the app refuses to start below 1). The job runs hourly. The newest step or event whose cause equals the environment's current critical cause is kept while the environment is critical. Rows carry no foreign keys: they survive deletion of the environment or agent and stay filterable by the old ids. An owner gets 404 for a deleted environment's rows; admin endpoints still list them.
+Rows and output are purged after `ENV_AUDIT_LOG_RETENTION_DAYS` (default 30, minimum 1; the app refuses to start below 1). The job runs hourly. The newest step or event whose cause equals the environment's current critical cause is kept while the environment is critical, together with the root operation it belongs to (and so that root's output). Rows carry no foreign keys: they survive deletion of the environment or agent and stay filterable by the old ids. An owner gets 404 for a deleted environment's rows; admin endpoints still list them.
 
 ### Deleting a user
 
@@ -92,3 +92,4 @@ Switching tabs on the page drops `?env`/`?batch` by design; the links into Logs 
 ## Changelog
 
 - Initial version: audit log with operations, steps, reads, output capture, retention, anonymisation, env-core version and drift.
+- Fix round: protected critical-cause rows keep their root; no output for `user_cleanup` or row-gone discards; redact before cap; terminal read rows always close.

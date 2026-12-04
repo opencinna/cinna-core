@@ -17,6 +17,8 @@ Coverage (API-only; output comes from the stub adapter's
   5. A capture that raises, or a container with no output, does not fail the
      lifecycle call and writes no output row.
 """
+import asyncio
+import uuid
 from datetime import UTC, datetime
 from pathlib import Path
 from unittest.mock import AsyncMock
@@ -24,6 +26,13 @@ from unittest.mock import AsyncMock
 from fastapi.testclient import TestClient
 
 from app.core.config import settings
+from app.services.environments.env_audit import output_capture
+from app.services.environments.env_audit.catalog import (
+    TRIGGER_BUILD_DISCARD,
+    TRIGGER_USER_CLEANUP,
+)
+from app.services.environments.env_audit.context import env_action_context
+from app.services.environments.environment_service import EnvironmentService
 from tests.utils.agent import create_agent_via_api
 from tests.utils.background_tasks import drain_tasks
 from tests.utils.credential import create_random_credential, link_credential_to_agent
@@ -263,3 +272,153 @@ def test_failed_or_empty_capture_never_fails_the_operation(
     stop = _newest_ui_root(client, headers, env_id, "stop")
     assert stop["status"] == "success"
     assert stop["has_output"] is False
+
+
+def _discard(env_id: str, trigger: str) -> None:
+    """Run ``discard_instance`` for an env id under the given trigger."""
+    lm = EnvironmentService.get_lifecycle_manager()
+
+    async def _run() -> None:
+        with env_action_context(trigger=trigger):
+            await lm.discard_instance(uuid.UUID(env_id))
+
+    asyncio.run(_run())
+
+
+def _discard_rows(client, headers, env_id: str) -> list[dict]:
+    return [
+        r for r in list_admin_action_logs(client, headers, environment_id=env_id)["data"]
+        if r["action"] == "discard"
+    ]
+
+
+def test_discard_for_user_cleanup_stores_no_output(
+    client: TestClient,
+    superuser_token_headers: dict[str, str],
+    patch_environment_adapter,
+) -> None:
+    """
+    A user-cleanup discard (agent credentials unavailable) must not store the
+    container tail, even though the adapter would return text.
+    """
+    headers = superuser_token_headers
+    adapter = patch_environment_adapter._test_adapter
+    _, env_id = _agent_with_env(client, headers)
+    adapter.logs_window_output = "secret-looking container output\n"
+
+    _discard(env_id, TRIGGER_USER_CLEANUP)
+    drain_tasks()
+
+    rows = _discard_rows(client, headers, env_id)
+    assert rows, "the discard operation should be audited"
+    assert all(r["has_output"] is False for r in rows)
+    for r in rows:
+        assert get_admin_action_log_detail(client, headers, r["id"])["outputs"] == []
+
+
+def test_discard_with_missing_env_row_stores_no_output(
+    client: TestClient,
+    superuser_token_headers: dict[str, str],
+    patch_environment_adapter,
+) -> None:
+    """
+    A build discard for an env id whose row is already gone stores no output
+    (secrets cannot be collected, so nothing is stored with weaker redaction).
+    """
+    headers = superuser_token_headers
+    adapter = patch_environment_adapter._test_adapter
+    adapter.logs_window_output = "container output of a vanished env\n"
+    env_id = str(uuid.uuid4())
+
+    _discard(env_id, TRIGGER_BUILD_DISCARD)
+    drain_tasks()
+
+    rows = _discard_rows(client, headers, env_id)
+    assert all(r["has_output"] is False for r in rows)
+    for r in rows:
+        assert get_admin_action_log_detail(client, headers, r["id"])["outputs"] == []
+
+
+def test_store_output_with_unknown_environment_writes_nothing(
+    client: TestClient,
+    superuser_token_headers: dict[str, str],
+    patch_environment_adapter,
+) -> None:
+    """``_store_output`` for an env id with no row returns without a row."""
+    headers = superuser_token_headers
+    _, env_id = _agent_with_env(client, headers)
+    _post(client, headers, env_id, "stop")
+    drain_tasks()
+    stop = _newest_ui_root(client, headers, env_id, "stop")
+    before = get_env_action_log_detail(client, headers, env_id, stop["id"])["outputs"]
+
+    output_capture._store_output(
+        log_id=uuid.UUID(stop["id"]), environment_id=uuid.uuid4(),
+        source="pre_removal_tail", raw="plain text\n",
+        container_name=None, window_start=None, window_end=None,
+    )
+
+    detail = get_env_action_log_detail(client, headers, env_id, stop["id"])
+    assert detail["outputs"] == before
+    assert all("plain text" not in o["content"] for o in detail["outputs"])
+
+
+def test_ordinary_delete_still_stores_the_pre_removal_tail(
+    client: TestClient,
+    superuser_token_headers: dict[str, str],
+    patch_environment_adapter,
+) -> None:
+    """The env row is present on a normal delete, so the tail is kept."""
+    headers = superuser_token_headers
+    _, env_id = _agent_with_env(client, headers)
+    r = client.delete(f"{_BASE}/{env_id}", headers=headers)
+    assert r.status_code == 200, r.text
+    drain_tasks()
+    rows = list_admin_action_logs(client, headers, environment_id=env_id)["data"]
+    delete = only_root(rows, "delete")
+    assert delete["has_output"] is True
+    detail = get_admin_action_log_detail(client, headers, delete["id"])
+    assert [o["source"] for o in detail["outputs"]] == ["pre_removal_tail"]
+
+
+def test_secret_straddling_the_byte_cap_is_fully_redacted(
+    client: TestClient,
+    superuser_token_headers: dict[str, str],
+    patch_environment_adapter,
+) -> None:
+    """
+    Raw text above MAX_OUTPUT_BYTES with a Bearer token placed so the byte cut
+    would fall inside it: redaction runs before the cap, so no fragment of the
+    token survives; ``byte_size`` matches the stored content and ``truncated``
+    is set.
+    """
+    headers = superuser_token_headers
+    _, env_id = _agent_with_env(client, headers)
+    _post(client, headers, env_id, "stop")
+    drain_tasks()
+    stop = _newest_ui_root(client, headers, env_id, "stop")
+
+    token = "TOKSECRET" + "x" * 60 + "END"
+    cap = output_capture.MAX_OUTPUT_BYTES
+    # One long line (no line-count cut). The token starts a few bytes before
+    # the point where only the last `cap` bytes would be kept.
+    tail_len = cap - 40
+    raw = "a" * 5000 + f" Bearer {token} " + "b" * tail_len
+    assert len(raw.encode()) > cap
+    # The old cap-then-redact order would keep ~40 trailing token bytes.
+    assert len(raw.encode()) - raw.index(token) == cap + 33
+
+    output_capture._store_output(
+        log_id=uuid.UUID(stop["id"]), environment_id=uuid.UUID(env_id),
+        source="window", raw=raw,
+        container_name=None, window_start=None, window_end=None,
+    )
+
+    detail = get_env_action_log_detail(client, headers, env_id, stop["id"])
+    # The stop root also holds its earlier stub capture; ours is the largest.
+    out = max(detail["outputs"], key=lambda o: o["byte_size"])
+    assert out["truncated"] is True
+    assert out["byte_size"] == len(out["content"].encode())
+    assert out["byte_size"] <= cap
+    for fragment in ("TOKSECRET", "x" * 8, "xEND", token[-10:]):
+        assert fragment not in out["content"]

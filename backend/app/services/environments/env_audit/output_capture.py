@@ -29,6 +29,8 @@ from typing import Any
 from app.core import db as core_db
 from app.core.config import settings
 from app.models import AgentEnvActionLog, AgentEnvActionOutput, AgentEnvironment
+from app.services.environments.env_audit.catalog import TRIGGER_USER_CLEANUP
+from app.services.environments.env_audit.context import current_env_action
 
 logger = logging.getLogger(__name__)
 
@@ -159,15 +161,20 @@ def _store_output(
     window_start: datetime | None,
     window_end: datetime | None,
 ) -> None:
-    """Cap + redact ``raw`` and write the output row (own session)."""
+    """Redact + cap ``raw`` and write the output row (own session)."""
     with core_db.create_session() as session:
         log_row = session.get(AgentEnvActionLog, log_id)
         if log_row is None:
             return
         environment = session.get(AgentEnvironment, environment_id)
+        if environment is None:
+            # Row gone (discard / user cleanup): agent credentials and the
+            # auth token cannot be collected, so never store weaker redaction.
+            return
         secrets = _collect_secrets(session, environment, environment_id)
-        capped, truncated = cap_output(raw)
-        content, hits = redact_output(capped, secrets)
+        # Redact first: a byte cut after redaction cannot split a secret.
+        redacted, hits = redact_output(raw, secrets)
+        content, truncated = cap_output(redacted)
         session.add(
             AgentEnvActionOutput(
                 action_log_id=log_id,
@@ -249,7 +256,12 @@ async def capture_pre_removal_tail(
     """Capture the container's last lines before it is removed (≤ 3 s)."""
     if log_id is None or environment_id is None:
         return
+    if current_env_action().trigger == TRIGGER_USER_CLEANUP:
+        return
     try:
+        with core_db.create_session() as session:
+            if session.get(AgentEnvironment, environment_id) is None:
+                return
         raw = await asyncio.wait_for(
             adapter.get_logs_window(None, None, PRE_REMOVAL_TAIL_LINES),
             PRE_REMOVAL_TIMEOUT_S,

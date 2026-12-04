@@ -7,8 +7,8 @@ retention scheduler never runs under ``TESTING``):
 
   1. A purge past ``ENV_AUDIT_LOG_RETENTION_DAYS`` deletes the rows of a
      healthy env and their captured output (the detail 404s), but keeps the
-     newest critical-cause row of an env that is still in critical state —
-     and only that one (not the newer read error, not the rolled-up root).
+     newest critical-cause step of an env that is still in critical state
+     plus the root operation it belongs to (not the newer read error).
   2. A purge inside the retention window deletes nothing.
   3. An ``in_progress`` root older than 6 h is marked ``interrupted`` (and is
      no longer noise); a younger one is left alone.
@@ -78,7 +78,7 @@ def test_purge_deletes_old_rows_but_keeps_the_critical_cause_row(
        read that errors (newer error row, but a read).
     3. Purge "now" → nothing deleted.
     4. Purge past retention → every row of A is gone (its output detail
-       404s); B keeps exactly its ``workspace_setup_script`` step.
+       404s); B keeps exactly its ``workspace_setup_script`` step and that step's root.
     """
     headers = superuser_token_headers
     adapter = patch_environment_adapter._test_adapter
@@ -121,15 +121,26 @@ def test_purge_deletes_old_rows_but_keeps_the_critical_cause_row(
     assert len(_all_rows(client, headers, env_a)) == a_count
 
     deleted = purge_env_audit_log(db, now=_past_retention())
-    assert deleted >= a_count + len(b_rows) - 1
+    # B keeps the cause step and the root operation it belongs to.
+    assert deleted >= a_count + len(b_rows) - 2
+
+    kept = _all_rows(client, headers, env_b)
+    print("KEPT", [(r["action"], r["kind"], r["status"]) for r in kept])
+    root = next(r for r in kept if r["id"] == cause_step["operation_id"])
+    assert {r["id"] for r in kept} == {cause_step["id"], root["id"]}
+    assert root["action"] == "start"
+    if root["has_output"]:
+        detail = client.get(f"{_ADMIN_LOGS}/{root['id']}", headers=headers)
+        assert detail.status_code == 200
+        assert detail.json()["outputs"]
 
     assert _all_rows(client, headers, env_a) == []
     for row in with_output:
         assert client.get(f"{_ADMIN_LOGS}/{row['id']}", headers=headers).status_code == 404
 
     kept = _all_rows(client, headers, env_b)
-    assert [r["id"] for r in kept] == [cause_step["id"]]
-    assert kept[0]["cause"] == "setup_script_failed"
+    assert {r["id"] for r in kept} == {cause_step["id"], cause_step["operation_id"]}
+    assert next(r for r in kept if r["id"] == cause_step["id"])["cause"] == "setup_script_failed"
 
 
 def test_purge_marks_stale_in_progress_roots_interrupted(

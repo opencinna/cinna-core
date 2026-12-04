@@ -69,7 +69,18 @@ class EnvAuditRetentionService:
                 sa.desc(AgentEnvActionLog.executed_at),
             )
         )
-        return list(session.exec(statement).all())
+        error_ids = list(session.exec(statement).all())
+        if not error_ids:
+            return error_ids
+        # Also keep the operation each protected step belongs to, so history
+        # views still show the row that explains the critical state.
+        operation_ids = session.exec(
+            select(AgentEnvActionLog.operation_id).where(
+                col(AgentEnvActionLog.id).in_(error_ids),
+                col(AgentEnvActionLog.operation_id).is_not(None),
+            )
+        ).all()
+        return list({*error_ids, *operation_ids})
 
     @staticmethod
     def _mark_stale_in_progress(session: Session, now: datetime) -> int:
