@@ -153,6 +153,15 @@ BACKGROUND_TASK_TARGETS_BASE = [
     # ``asyncio.create_task`` globally, which also swallowed every other task.
     "app.api.routes.admin_environments.create_task_with_error_logging",
     "app.services.environments.admin_environment_service.create_task_with_error_logging",
+    # The notification service offloads the SMTP send through this target. BASE
+    # because the environment lifecycle notifies the owner (critical state,
+    # plugin sync failure), so every domain that drives a lifecycle call reaches
+    # it. Unpatched (agent_environments runs under BASE), the send became a
+    # real task on whatever loop the lifecycle ran on: the collector's
+    # throwaway ``asyncio.run`` loop or the TestClient portal. It reached
+    # mailcatcher or was cancelled with that loop, outside any drain the test
+    # controls, and was never closed by ``cleanup()``.
+    "app.services.notifications.notification_service.create_task_with_error_logging",
 ]
 
 BACKGROUND_TASK_TARGETS_FULL = BACKGROUND_TASK_TARGETS_BASE + [
@@ -163,8 +172,6 @@ BACKGROUND_TASK_TARGETS_FULL = BACKGROUND_TASK_TARGETS_BASE + [
     "app.utils.create_task_with_error_logging",
     # Route-level import of create_task_with_error_logging (used by auto-execute on task create)
     "app.api.routes.input_tasks.create_task_with_error_logging",
-    # Notification service offloads the blocking SMTP send via this target.
-    "app.services.notifications.notification_service.create_task_with_error_logging",
     # rebuild_env_command schedules the rebuild as a background task (agent CLI
     # /rebuild slash command); collect it so the deferred coroutine is captured.
     "app.services.agents.commands.rebuild_env_command.create_task_with_error_logging",
@@ -324,12 +331,16 @@ def patched_background_tasks(targets=None):
         targets = BACKGROUND_TASK_TARGETS_BASE
     collector = BackgroundTaskCollector()
     set_collector(collector)
-    with ExitStack() as stack:
-        for target in targets:
-            stack.enter_context(patch(target, collector))
-        yield
+    try:
+        with ExitStack() as stack:
+            for target in targets:
+                stack.enter_context(patch(target, collector))
+            yield
+    finally:
+        # Also on a failing test or a drain that raised: whatever is still
+        # pending would otherwise be dropped unclosed.
         collector.cleanup()
-    set_collector(None)
+        set_collector(None)
 
 
 @contextmanager

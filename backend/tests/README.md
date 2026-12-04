@@ -603,7 +603,7 @@ Tests rely on these patterns in the application code. If you find code that viol
 
 2. **Status transitions must go through `update_task_status()`** for audit trail. If you find code setting `task.status = ...` directly, it bypasses `TaskStatusHistory` and system comments. Fix the source to use `update_task_status()`.
 
-3. **New services importing `create_session` must be added to patch targets.** If a new service file imports `from app.core.db import create_session`, add `"app.services.new_service.create_session"` to `CREATE_SESSION_TARGETS_AGENT` in `tests/utils/fixtures.py`. Similarly for `create_task_with_error_logging` → `BACKGROUND_TASK_TARGETS_FULL`.
+3. **New services importing `create_session` must be added to patch targets.** If a new service file imports `from app.core.db import create_session`, add `"app.services.new_service.create_session"` to `CREATE_SESSION_TARGETS_AGENT` in `tests/utils/fixtures.py`. Similarly for `create_task_with_error_logging` → `BACKGROUND_TASK_TARGETS_FULL`, or `BACKGROUND_TASK_TARGETS_BASE` when an environment lifecycle call can reach it (agent_environments and ai_credentials run under BASE only; an unpatched site there schedules a real task the test never drains).
 
 When a test needs a workaround (e.g., explicit status override, relaxed assertions), that's a signal to investigate whether the source code has a pattern violation.
 

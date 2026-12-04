@@ -1077,6 +1077,7 @@ class ImprovementRequestService:
         session, skips an env that is not running (never wakes it) and never
         raises. Never fails the status update.
         """
+        refresh = None
         try:
             from app.services.agent_api.agent_api_service import AgentApiService
             from app.utils import create_task_with_error_logging
@@ -1084,11 +1085,16 @@ class ImprovementRequestService:
             target = db.get(Agent, request.target_agent_id)
             if target is None or target.active_environment_id is None:
                 return
+            refresh = AgentApiService.refresh_spec_cache(target.active_environment_id)
             create_task_with_error_logging(
-                AgentApiService.refresh_spec_cache(target.active_environment_id),
+                refresh,
                 task_name=f"agent_api_spec_refresh_{request.id}",
             )
         except Exception as e:  # noqa: BLE001 — the row is already committed
+            # The scheduler raised before taking ownership of the coroutine:
+            # close it, or it is dropped and warns "never awaited" at GC.
+            if refresh is not None:
+                refresh.close()
             logger.warning(
                 "Failed to schedule producer spec refresh for request %s: %s",
                 request.id,

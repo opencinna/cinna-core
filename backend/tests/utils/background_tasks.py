@@ -39,8 +39,17 @@ class BackgroundTaskCollector:
                 return
             batch = list(self.pending)
             self.pending.clear()
-            for coro, _name in batch:
-                asyncio.run(coro)
+            for i, (coro, _name) in enumerate(batch):
+                try:
+                    asyncio.run(coro)
+                except BaseException:
+                    # The failure propagates to the test; the rest of the
+                    # batch will never run, so close it here. Dropping it
+                    # unclosed leaks "coroutine was never awaited" warnings
+                    # that surface at GC time under an unrelated test.
+                    for unrun, _ in batch[i + 1:]:
+                        unrun.close()
+                    raise
         if self.pending:
             names = [name for _, name in self.pending]
             raise RuntimeError(

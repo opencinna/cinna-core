@@ -598,8 +598,9 @@ def test_action_log_auth_and_limit(
 # The lifecycle's _enter_critical_state calls SystemNotificationService.notify
 # (an async await, not a background task). The notification service then
 # schedules the actual SMTP send via create_task_with_error_logging +
-# anyio.to_thread.run_sync — those two layers are NOT wired in the
-# agent_environments conftest (only in the notifications conftest).
+# anyio.to_thread.run_sync. The scheduler is collected here (it is in
+# BACKGROUND_TASK_TARGETS_BASE), but anyio.to_thread is only patched in the
+# notifications conftest, so draining the send would hit real SMTP.
 # Patching SystemNotificationService.notify at the notification service module
 # level lets us verify that the right notification type was dispatched
 # without needing the full SMTP pipeline. The SMTP pipeline itself is covered

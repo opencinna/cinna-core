@@ -74,6 +74,7 @@ class SystemNotificationService:
         enabled, throttle ok. Renders the catalog template and offloads the
         blocking SMTP send. Never raises.
         """
+        send_coro = None
         try:
             meta = NOTIFICATION_CATALOG.get(notification_type)
             if meta is None:
@@ -125,14 +126,24 @@ class SystemNotificationService:
             email_data = EmailData(html_content=html, subject=subject)
             recipient = user.email
 
+            send_coro = SystemNotificationService._async_send(
+                recipient, email_data
+            )
             create_task_with_error_logging(
-                SystemNotificationService._async_send(recipient, email_data),
+                send_coro,
                 task_name=f"notification_{notification_type.value}",
             )
+            # Handed off: the scheduler owns it now, so a later failure must
+            # not close it.
+            send_coro = None
             SystemNotificationService._mark_sent(
                 notification_type, context, user_id
             )
         except Exception as e:
+            # The scheduler raised before taking the coroutine: close it, or
+            # it warns "never awaited" at GC.
+            if send_coro is not None:
+                send_coro.close()
             logger.error(
                 f"Failed to dispatch {notification_type} notification "
                 f"for user {user_id}: {e}",

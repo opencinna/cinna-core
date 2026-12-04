@@ -32,13 +32,13 @@ from tests.utils.fixtures import (
 
 
 # ── Patch-target lists ──────────────────────────────────────────────────────
-# Add the notification-service import sites to the base lists.
+# Notifications use the shared lists unchanged.
 
 _NOTIFICATION_CREATE_SESSION_TARGETS = CREATE_SESSION_TARGETS_AGENT
 
-_NOTIFICATION_BG_TARGETS = BACKGROUND_TASK_TARGETS_FULL + [
-    "app.services.notifications.notification_service.create_task_with_error_logging",
-]
+# The notification service's own scheduler target is already in
+# BACKGROUND_TASK_TARGETS_BASE (and so in FULL).
+_NOTIFICATION_BG_TARGETS = BACKGROUND_TASK_TARGETS_FULL
 
 
 # ── Autouse fixtures ────────────────────────────────────────────────────────

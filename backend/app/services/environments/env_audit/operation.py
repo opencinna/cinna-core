@@ -92,16 +92,24 @@ def _schedule_window_capture(
     finished_at: datetime,
 ) -> None:
     """Fire-and-forget the post-operation window capture (never raises)."""
+    capture: Any = None
+    bound: Any = None
     try:
         from app.services.environments.env_audit.output_capture import capture_window
 
+        capture = capture_window(log_id, env_id, started_at, finished_at)
+        bound = bind_env_action_context(capture)
         create_task_with_error_logging(
-            bind_env_action_context(
-                capture_window(log_id, env_id, started_at, finished_at)
-            ),
+            bound,
             task_name=f"env_audit_capture_window_{log_id}",
         )
     except Exception as e:
+        # Scheduler (or the binder) raised before taking ownership: close what
+        # was created, or it warns "never awaited" at GC. Closing ``bound``
+        # also closes ``capture``; a second close is a no-op.
+        for coro in (bound, capture):
+            if coro is not None:
+                coro.close()
         logger.debug(f"Env audit: could not schedule output capture for {log_id}: {e}")
 
 

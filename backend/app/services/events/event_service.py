@@ -240,14 +240,20 @@ class EventService:
 
         # Call all handlers in background tasks (non-blocking)
         for i, handler in enumerate(handlers):
+            handler_coro = None
             try:
                 # Create task to run handler without awaiting
                 # Use error logging wrapper to prevent silent failures and premature cancellation
+                handler_coro = handler(event_data)
                 create_task_with_error_logging(
-                    handler(event_data),
+                    handler_coro,
                     task_name=f"event_handler_{event_type}_{i}"
                 )
             except Exception as e:
+                # Scheduler raised before taking the coroutine: close it, or it
+                # warns "never awaited" at GC.
+                if handler_coro is not None:
+                    handler_coro.close()
                 logger.error(f"Error calling backend handler for {event_type}: {e}", exc_info=True)
 
     async def emit_event(
