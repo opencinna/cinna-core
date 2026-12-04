@@ -11,9 +11,13 @@ Five scenario-based tests covering the full surface:
 
 import uuid
 
+from datetime import UTC, datetime, timedelta
+
 from fastapi.testclient import TestClient
+from sqlmodel import Session
 
 from app.core.config import settings
+from app.models import AgentEnvironment
 from tests.utils.agent import create_agent_via_api
 from tests.utils.background_tasks import drain_tasks
 from tests.utils.environment import (
@@ -421,3 +425,50 @@ def test_environment_permission_denied_returns_403(
 # Unit test for the AgentEnvironmentError exception hierarchy (status codes +
 # default messages) lives in tests/unit/test_environment_exceptions.py. The
 # 403/404 HTTP behavior these map to is covered by the ownership scenarios above.
+
+
+# ---------------------------------------------------------------------------
+# Scenario: manual start / restart / rebuild refresh last_activity_at
+# ---------------------------------------------------------------------------
+
+
+def _make_env_idle(db: Session, env_id: str) -> None:
+    """Set last_activity_at far in the past (beyond the idle-suspend window)."""
+    env = db.get(AgentEnvironment, uuid.UUID(env_id))
+    env.last_activity_at = datetime.now(UTC) - timedelta(hours=9)
+    db.add(env)
+    db.flush()
+
+
+def _last_activity_age(db: Session, env_id: str) -> timedelta:
+    db.expire_all()
+    env = db.get(AgentEnvironment, uuid.UUID(env_id))
+    last = env.last_activity_at
+    if last.tzinfo is None:
+        last = last.replace(tzinfo=UTC)
+    return datetime.now(UTC) - last
+
+
+def test_manual_start_restart_rebuild_refresh_last_activity(
+    client: TestClient,
+    superuser_token_headers: dict[str, str],
+    db: Session,
+) -> None:
+    """
+    An owner start / restart / rebuild that leaves the env running sets
+    last_activity_at to now, so the idle-suspend check does not suspend the
+    env right after a manual start. (Admin bulk/single rebuild goes through the
+    same EnvironmentService.rebuild_environment.)
+    """
+    agent = create_agent_via_api(client, superuser_token_headers)
+    drain_tasks()
+    env_id = list_environments(client, superuser_token_headers, agent["id"])["data"][0]["id"]
+
+    for action in ("start", "restart", "rebuild"):
+        _make_env_idle(db, env_id)
+        r = client.post(f"{_BASE}/{env_id}/{action}", headers=superuser_token_headers)
+        assert r.status_code == 200, f"{action} failed: {r.text}"
+        drain_tasks()
+        env = get_environment(client, superuser_token_headers, env_id)
+        assert env["status"] == "running", f"{action} left status {env['status']}"
+        assert _last_activity_age(db, env_id) < timedelta(minutes=2), action

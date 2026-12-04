@@ -1194,6 +1194,33 @@ class EnvironmentService:
 
         return target_env
 
+    @staticmethod
+    def _bump_activity_after_manual_op(
+        session: Session, environment: AgentEnvironment
+    ) -> None:
+        """Mark a manually started/restarted/rebuilt environment as just used.
+
+        Without this the idle check (``last_activity_at`` older than the idle
+        window) suspends the env right after an owner/admin brings it up.
+        Called after the lifecycle operation returns, on the caller's session,
+        so no later write of the row can overwrite it.
+        """
+        env_id = environment.id
+        try:
+            session.refresh(environment)
+            if environment.status != "running":
+                return
+            environment.last_activity_at = datetime.now(UTC)
+            session.add(environment)
+            session.commit()
+            session.refresh(environment)
+        except Exception as e:  # never fail the operation over the bump
+            logger.warning(
+                "Could not bump last_activity_at for environment %s: %s",
+                env_id, e,
+            )
+            session.rollback()
+
     # === Lifecycle Operations ===
 
     @staticmethod
@@ -1210,7 +1237,7 @@ class EnvironmentService:
         lifecycle_manager = EnvironmentService.get_lifecycle_manager()
         await lifecycle_manager.start_environment(session, environment, agent)
 
-        session.refresh(environment)
+        EnvironmentService._bump_activity_after_manual_op(session, environment)
         return environment
 
     @staticmethod
@@ -1258,7 +1285,7 @@ class EnvironmentService:
         lifecycle_manager = EnvironmentService.get_lifecycle_manager()
         await lifecycle_manager.restart_environment(session, environment, agent)
 
-        session.refresh(environment)
+        EnvironmentService._bump_activity_after_manual_op(session, environment)
         return environment
 
     @staticmethod
@@ -1295,7 +1322,9 @@ class EnvironmentService:
             session, environment, agent
         )
 
-        session.refresh(environment)
+        # Only a rebuild that left the env running counts as use; a rebuild of
+        # a stopped env stays stopped and the status guard skips the bump.
+        EnvironmentService._bump_activity_after_manual_op(session, environment)
         return environment, outcome.was_running
 
     @staticmethod
