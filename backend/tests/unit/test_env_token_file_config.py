@@ -157,3 +157,9 @@ class TestRotationKeepsConfigStable:
         _configure(_manager(tokens=["legacy-token"]), inst, _environment(), _agent())
 
         assert "AGENT_AUTH_TOKEN=legacy-token" in (inst / "docker-compose.yml").read_text()
+
+
+@pytest.mark.parametrize("env_name", ["general-env", "python-env-advanced"])
+def test_compose_templates_forward_backend_url(env_name):
+    template = REAL_TEMPLATE.parents[1] / env_name / "docker-compose.template.yml"
+    assert "BACKEND_URL=${BACKEND_URL:-http://backend:8000}" in template.read_text()

@@ -27,6 +27,9 @@ services:
       # Per-mode resolved model (from the central model catalog); consumed by the claude-code adapter
       - MODEL_BUILDING=${MODEL_BUILDING:-}
       - MODEL_CONVERSATION=${MODEL_CONVERSATION:-}
+      # Platform backend URL (from the generated .env); used by the container for
+      # on-demand OAuth token fetches and other backend calls
+      - BACKEND_URL=${BACKEND_URL:-http://backend:8000}
 
     # NO port exposure - communication via agent-bridge network only
     # Backend connects via http://agent-${ENV_ID}:${AGENT_PORT}

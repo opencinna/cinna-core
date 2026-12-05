@@ -107,7 +107,7 @@ class TestStartReplacesCoreOnANewImage:
 
         mgr._replace_core.assert_awaited_once()
 
-    def test_unchanged_tag_keeps_the_core(self, tmp_path):
+    def test_unchanged_tag_keeps_the_core_but_refreshes_infra_files(self, tmp_path):
         mgr, env = _manager(tmp_path), _environment("stopped", NEW_TAG)
         _install_current_core(mgr, env)
 
@@ -115,7 +115,8 @@ class TestStartReplacesCoreOnANewImage:
             asyncio.run(mgr.start_environment(MagicMock(), env, _agent()))
 
         mgr._replace_core.assert_not_awaited()
-        mgr._overwrite_infra_files.assert_not_awaited()
+        # Infra files (compose template) are always refreshed.
+        mgr._overwrite_infra_files.assert_awaited_once()
         # The existing container is reused, so no new-container setup.
         mgr._setup_new_container.assert_not_awaited()
         assert env.status == "running"
@@ -147,7 +148,7 @@ class TestActivateReplacesCoreOnANewImage:
         assert env.current_image_tag == NEW_TAG
         assert env.status == "running"
 
-    def test_unchanged_tag_only_resumes(self, tmp_path):
+    def test_unchanged_tag_resumes_and_refreshes_infra_files(self, tmp_path):
         mgr, env = _manager(tmp_path), _environment("suspended", NEW_TAG)
         _install_current_core(mgr, env)
 
@@ -155,6 +156,7 @@ class TestActivateReplacesCoreOnANewImage:
             asyncio.run(mgr.activate_suspended_environment(MagicMock(), env, _agent()))
 
         mgr._replace_core.assert_not_awaited()
+        mgr._overwrite_infra_files.assert_awaited_once()
         mgr._setup_new_container.assert_not_awaited()
         mgr._sync_dynamic_data.assert_awaited_once()
         assert env.status == "running"

@@ -1403,8 +1403,9 @@ class EnvironmentLifecycleManager:
                 )
                 image_changed = True
             template_dir = self.templates_dir / environment.env_name
-            if image_changed:
-                await self._overwrite_infra_files(template_dir, instance_dir)
+            # Always: the compose template is not part of the image hash, so a
+            # compose-only change (e.g. a new env var) must still reach the env.
+            await self._overwrite_infra_files(template_dir, instance_dir)
 
             self._update_environment_config(db_session, instance_dir, environment, agent, image_tag=image_tag)
             db_session.add(environment)  # Save updated config with new auth token
@@ -1718,8 +1719,9 @@ class EnvironmentLifecycleManager:
                 )
                 image_changed = True
             template_dir = self.templates_dir / environment.env_name
-            if image_changed:
-                await self._overwrite_infra_files(template_dir, instance_dir)
+            # Always: the compose template is not part of the image hash, so a
+            # compose-only change (e.g. a new env var) must still reach the env.
+            await self._overwrite_infra_files(template_dir, instance_dir)
 
             self._update_environment_config(db_session, instance_dir, environment, agent, image_tag=image_tag)
             db_session.add(environment)
