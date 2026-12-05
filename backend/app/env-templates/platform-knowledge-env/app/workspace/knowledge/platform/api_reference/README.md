@@ -62,7 +62,7 @@ Routes marked *Not available via `cinna api`* are refused by the account CLI esc
 | Invitations | [invitations.md](./invitations.md) | 2 |
 | Knowledge | [knowledge.md](./knowledge.md) | 1 |
 | Knowledge Sources | [knowledge_sources.md](./knowledge_sources.md) | 18 |
-| Llm Plugins | [llm_plugins.md](./llm_plugins.md) | 21 |
+| Llm Plugins | [llm_plugins.md](./llm_plugins.md) | 24 |
 | Mail Servers | [mail_servers.md](./mail_servers.md) | 6 |
 | Mcp Connectors | [mcp_connectors.md](./mcp_connectors.md) | 9 |
 | Mcp Directory | [mcp_directory.md](./mcp_directory.md) | 6 |
@@ -70,7 +70,7 @@ Routes marked *Not available via `cinna api`* are refused by the account CLI esc
 | Messages | [messages.md](./messages.md) | 5 |
 | Mfa | [mfa.md](./mfa.md) | 13 |
 | Notification Settings | [notification_settings.md](./notification_settings.md) | 2 |
-| Oauth Apps | [oauth_apps.md](./oauth_apps.md) | 1 |
+| Oauth Apps | [oauth_apps.md](./oauth_apps.md) | 2 |
 | Server Channels | [server_channels.md](./server_channels.md) | 16 |
 | Server Config | [server_config.md](./server_config.md) | 5 |
 | Sessions | [sessions.md](./sessions.md) | 9 |

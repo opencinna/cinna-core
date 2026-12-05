@@ -8,3 +8,13 @@ Auto-generated from OpenAPI spec. Tag: `oauth-apps`
 **Response:** `OAuthAppsPublic`
 
 ---
+
+## GET `/api/v1/oauth-apps/match`
+**Match Oauth Apps**
+
+**Query parameters:**
+- `service_uri`: string (required)
+
+**Response:** `OAuthAppsPublic`
+
+---

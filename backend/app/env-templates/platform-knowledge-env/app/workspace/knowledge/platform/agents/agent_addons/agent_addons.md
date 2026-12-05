@@ -168,6 +168,8 @@ Either way the row reports whichever slots are not usable yet in
 | `not_configured` | A placeholder is linked but nobody filled it in | Fill in an owned credential; for a shared placeholder, ask its owner to complete it or link your own configured credential for the slot |
 | `access_revoked` | A linked foreign credential has no usable share (a defensive stale-state result) | Provide your own, or ask the publisher |
 
+Each issue also names the placeholder to fill in (`credential_id`, `not_configured` only) and, for an `oauth2_app` slot, the OAuth application to authorize (`oauth_app`: the placeholder's own application, else the enabled one the match rule ranks first for the slot; `null` when none on this server serves it). For an installed **marketplace plugin** the slots are the ones frozen at install or upgrade (the plugin's `.cinna-plugin/plugin.json` plus its skills' declarations); a plugin installed before specs were frozen is judged on what its skills declare until it is upgraded. In web chat, a **Finish setup** line above the message input appears while any marketplace plugin the user manages on that agent has such issues; it opens a dialog listing each slot with the action that fixes it (authorize an OAuth application, fill the placeholder), and goes away when the issues do. See [Agent Plugins](../agent_plugins/agent_plugins.md#credential-slots).
+
 **It is a warning, not an error, and it never blocks the agent.** The skill still
 loads and every other capability on the agent still works; only the scripts that
 need that credential fail, with a message naming the slot. A bundle's credential

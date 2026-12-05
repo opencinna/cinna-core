@@ -27,6 +27,20 @@ Auto-generated from OpenAPI spec. Tag: `llm-plugins`
 
 ---
 
+## POST `/api/v1/llm-plugins/marketplaces/check`
+**Check Marketplace**
+
+**Request body** (`MarketplaceCheckRequest`):
+  - `id`: string | null
+  - `url`: string | null
+  - `git_branch`: string | null
+  - `ssh_key_id`: string | null
+  - `type`: string | null
+
+**Response:** `MarketplaceCheckResult`
+
+---
+
 ## GET `/api/v1/llm-plugins/marketplaces/{marketplace_id}`
 **Get Marketplace**
 
@@ -199,6 +213,17 @@ Auto-generated from OpenAPI spec. Tag: `llm-plugins`
 
 ---
 
+## GET `/api/v1/llm-plugins/env/plugins/{plugin_id}/archive`
+**Get Env Plugin Archive**
+
+**Path parameters:**
+- `plugin_id`: uuid
+
+**Query parameters:**
+- `sha256`: string (required)
+
+---
+
 ## GET `/api/v1/llm-plugins/plugins`
 **Get Plugins By Ids**
 
@@ -232,6 +257,19 @@ Auto-generated from OpenAPI spec. Tag: `llm-plugins`
   - `disabled`: boolean
 
 **Response:** `PluginSyncResponse`
+
+---
+
+## GET `/api/v1/llm-plugins/agents/{agent_id}/plugins/install-preview`
+**Preview Agent Plugin Install**
+
+**Path parameters:**
+- `agent_id`: uuid
+
+**Query parameters:**
+- `plugin_id`: uuid (required)
+
+**Response:** `PluginInstallPreview`
 
 ---
 

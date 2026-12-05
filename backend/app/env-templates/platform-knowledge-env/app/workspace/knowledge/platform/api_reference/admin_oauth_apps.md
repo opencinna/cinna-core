@@ -24,6 +24,8 @@ Auto-generated from OpenAPI spec. Tag: `admin-oauth-apps`
   - `revocation_endpoint`: string | null
   - `userinfo_endpoint`: string | null
   - `api_base_url`: string | null
+  - `issuer`: string | null
+  - `match_uris`: array | null
   - `client_id`: string (required)
   - `client_secret`: string | null
   - `scopes`: string
@@ -76,6 +78,8 @@ Auto-generated from OpenAPI spec. Tag: `admin-oauth-apps`
   - `revocation_endpoint`: string | null
   - `userinfo_endpoint`: string | null
   - `api_base_url`: string | null
+  - `issuer`: string | null
+  - `match_uris`: array | null
   - `client_id`: string | null
   - `client_secret`: string | null
   - `scopes`: string | null
