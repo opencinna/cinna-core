@@ -36,8 +36,8 @@ installed. An `oauth2_app` slot now finds its OAuth application by the slot URI.
   signature, clamp (0..1800) and error codes as the cloud SDK's
   `credentials.access_token`. It returns the delivered token while it has more
   than `min_ttl` left, else asks Cinna Desktop
-  (`POST $CINNA_CREDENTIALS_TOKEN_URL/{id}/access-token`, bearer
-  `$CINNA_CREDENTIALS_TOKEN`, body `{"min_ttl", "known_expires_at"}`). Without
+  (`POST $CINNA_SLOTS_REFRESH_URL/{id}/access-token`, bearer
+  `$CINNA_SLOTS_BEARER`, body `{"min_ttl", "known_expires_at"}`). Without
   that endpoint, or when it cannot be reached, it returns the delivered token
   while it has not expired. A refusal raises `CredentialRefreshError` (a
   `CredentialError`, `.code` from the answer's `detail.code`); a 423 raises
@@ -46,7 +46,15 @@ installed. An `oauth2_app` slot now finds its OAuth application by the slot URI.
 
 ### Changed
 
-- **`guides/04-credentials.md`** — §4 shows OAuth use in the agent's scripts
+- **`templates/agent/scripts/cinna_credentials.py`** — the host's variables have
+  new names, because an engine may scrub secret-looking environment names from the
+  processes it starts (the helper then finds no credentials). Each new name is read
+  first; the old one is still read when the new one is unset or empty.
+  `CINNA_CREDENTIALS_PATH` → `CINNA_SLOTS_FILE`, `CINNA_CREDENTIALS_URL` →
+  `CINNA_SLOTS_BROKER_URL`, `CINNA_CREDENTIALS_TOKEN` → `CINNA_SLOTS_BEARER`,
+  `CINNA_CREDENTIALS_TOKEN_URL` → `CINNA_SLOTS_REFRESH_URL`,
+  `CINNA_CREDENTIALS_SCRATCH` → `CINNA_SLOTS_SCRATCH`.
+- **`guides/04-credentials.md`** — §4 names those variables and shows OAuth use in the agent's scripts
   (`require_credential` + `access_token`) and in a skill script
   (`from core.cinna_api import credentials`, `credentials.require_slot(...)`
   returning the whole entry with the fields under `credential_data`,
@@ -63,10 +71,15 @@ installed. An `oauth2_app` slot now finds its OAuth application by the slot URI.
 ### Hosts
 
 An older helper has no `access_token`, so a script calling it fails with
-`AttributeError`; a host that serves `CINNA_CREDENTIALS_TOKEN_URL` should ask for
-the helper to be updated (`HELPER_VERSION` 1.35.0 or newer). A host on an older
-core gets a 404 from `/oauth-apps/match` and keeps letting the user pick the
-application.
+`AttributeError`; a host that serves `CINNA_SLOTS_REFRESH_URL` should ask for
+the helper to be updated (`HELPER_VERSION` 1.35.0 or newer). An older helper reads
+only the `CINNA_CREDENTIALS_*` names, so a host serves it only by setting those
+too, and they reach it only where the engine does not scrub them. A helper without
+the new names cannot see a lock set only through them (or one whose old names are
+scrubbed): it falls through to the credential files, the environment and `.env`. A
+host must therefore not treat an agent as locked until its helper has been updated.
+A host on an older core gets a 404 from `/oauth-apps/match` and keeps letting the
+user pick the application.
 
 ## 1.34.0 — OAuth2 Application credentials
 

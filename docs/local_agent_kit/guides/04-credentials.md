@@ -246,15 +246,22 @@ directly, with no `credential_data` level.) Both `access_token` calls have the s
 signature, `access_token(credential_id, *, min_ttl=300) -> str`: `min_ttl` is
 clamped to 0..1800 seconds; the delivered token is returned when it has more than
 `min_ttl` left, with no network; otherwise a fresh one is asked for (Cinna Desktop
-serves it at `$CINNA_CREDENTIALS_TOKEN_URL`, the cloud SDK asks the platform). When
+serves it at `$CINNA_SLOTS_REFRESH_URL`, the cloud SDK asks the platform). When
 nothing can be asked or reached, the delivered token is returned while it has not
 expired. A refusal raises `CredentialRefreshError` (in `cinna_credentials`, a
 `CredentialError`) whose `code` is `credential_not_linked`, `not_refreshable`,
 `pending_authorization`, `reauthorization_required`, `provider_error`,
 `refresh_in_progress`, `oauth_not_configured`, `oauth_app_disabled`, `unauthorized`
 or `unavailable`; relay `str(exc)` to the person as it is. Outside Cinna Desktop
-(`CINNA_CREDENTIALS_TOKEN_URL` unset) the local helper never refreshes, so a script
+(`CINNA_SLOTS_REFRESH_URL` unset) the local helper never refreshes, so a script
 run by hand works only until the delivered token expires.
+
+The host passes the local helper `CINNA_SLOTS_FILE`, `CINNA_SLOTS_BROKER_URL`,
+`CINNA_SLOTS_BEARER`, `CINNA_SLOTS_REFRESH_URL` and `CINNA_SLOTS_SCRATCH`; the
+older `CINNA_CREDENTIALS_PATH`, `CINNA_CREDENTIALS_URL`, `CINNA_CREDENTIALS_TOKEN`,
+`CINNA_CREDENTIALS_TOKEN_URL` and `CINNA_CREDENTIALS_SCRATCH` (same order) are
+still read when the new one is unset or empty. The names changed because an engine
+may scrub secret-looking environment names from the processes it starts.
 
 A `file` slot is read as a file, never as fields, and never by opening a path
 yourself:

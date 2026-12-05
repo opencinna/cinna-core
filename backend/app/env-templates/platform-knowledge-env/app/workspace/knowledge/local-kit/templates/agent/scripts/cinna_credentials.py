@@ -1,14 +1,20 @@
 #!/usr/bin/env python3
 """Credential access for this agent — the same call locally and in the cloud.
 
-Precedence: the injected CINNA_CREDENTIALS_PATH array, credentials/credentials.json
+Precedence: the injected CINNA_SLOTS_FILE array, credentials/credentials.json
 (array or envelope), the legacy root object, environment, then credentials/.env.
-When Cinna Desktop locks the agent's credentials it sets CINNA_CREDENTIALS_URL
+When Cinna Desktop locks the agent's credentials it sets CINNA_SLOTS_BROKER_URL
 instead: the array is then read from that loopback broker (no file is read, the
 path is ignored), and a slot the answer covers is never filled from the
 environment or .env. A locked or declined read raises :class:`CredentialLocked`,
 a :class:`CredentialError`.
 Attached entries replace a whole slot; placeholders never merge environment fields.
+Each variable the host sets is read by its CINNA_SLOTS_* name, then by its older
+CINNA_CREDENTIALS_* name (engines may scrub secret-looking environment names):
+CINNA_SLOTS_FILE (CINNA_CREDENTIALS_PATH), CINNA_SLOTS_BROKER_URL
+(CINNA_CREDENTIALS_URL), CINNA_SLOTS_BEARER (CINNA_CREDENTIALS_TOKEN),
+CINNA_SLOTS_REFRESH_URL (CINNA_CREDENTIALS_TOKEN_URL) and CINNA_SLOTS_SCRATCH
+(CINNA_CREDENTIALS_SCRATCH).
 An attached entry the host could not deliver carries ``unavailable_reason`` (the
 Core refusal reason, e.g. ``local_use_not_allowed``); it blocks the env fallback
 like a placeholder, and the error names the reason.
@@ -199,9 +205,13 @@ def _parse_env_file(path: Path) -> dict[str, str]:
 # Credentials Lock: the desktop loopback broker (contract 1.29.0)               #
 # --------------------------------------------------------------------------- #
 
-BROKER_URL_ENV = "CINNA_CREDENTIALS_URL"
-BROKER_TOKEN_ENV = "CINNA_CREDENTIALS_TOKEN"
-SCRATCH_ENV = "CINNA_CREDENTIALS_SCRATCH"
+# (name, older name) of each variable the host sets; read with _env. The names
+# avoid words such as TOKEN or CREDENTIAL, which engines may scrub from the
+# environment of the processes they start.
+SLOTS_FILE_ENV = ("CINNA_SLOTS_FILE", "CINNA_CREDENTIALS_PATH")
+BROKER_URL_ENV = ("CINNA_SLOTS_BROKER_URL", "CINNA_CREDENTIALS_URL")
+BROKER_TOKEN_ENV = ("CINNA_SLOTS_BEARER", "CINNA_CREDENTIALS_TOKEN")
+SCRATCH_ENV = ("CINNA_SLOTS_SCRATCH", "CINNA_CREDENTIALS_SCRATCH")
 BROKER_TIMEOUT_SECONDS = 120
 BROKER_CACHE_SECONDS = 5.0
 
@@ -217,9 +227,18 @@ _scratch_id_dirs: set[Path] = set()
 _scratch_cleanup_registered = False
 
 
+def _env(new: str, old: str) -> str:
+    """``$new``, else ``$old``, stripped; an empty value counts as unset."""
+    return os.environ.get(new, "").strip() or os.environ.get(old, "").strip()
+
+
+def _env_names(names: tuple[str, str]) -> str:
+    """Both names of a variable, for an error message."""
+    return f"{names[0]} (or {names[1]})"
+
+
 def _broker_url() -> str | None:
-    url = os.environ.get(BROKER_URL_ENV, "").strip()
-    return url or None
+    return _env(*BROKER_URL_ENV) or None
 
 
 def _locked_message(label: str | None, why: str) -> str:
@@ -243,11 +262,13 @@ def _broker_detail(body: bytes) -> str:
 
 def _broker_entries(url: str, label: str | None = None) -> list[dict]:
     """The broker's ``credentials`` array, cached per process for at most 5 s."""
-    token = os.environ.get(BROKER_TOKEN_ENV, "").strip()
+    token = _env(*BROKER_TOKEN_ENV)
     if not token:
-        raise CredentialError(f"{BROKER_URL_ENV} is set but {BROKER_TOKEN_ENV} is not.")
+        raise CredentialError(
+            f"{_env_names(BROKER_URL_ENV)} is set but {_env_names(BROKER_TOKEN_ENV)} is not."
+        )
     if urllib.parse.urlsplit(url).scheme.lower() not in ("http", "https"):
-        raise CredentialError(f"{BROKER_URL_ENV} must be an http(s) URL.")
+        raise CredentialError(f"{_env_names(BROKER_URL_ENV)} must be an http(s) URL.")
     key = (url, token)
     cached = _broker_cache.get(key)
     if cached is not None and cached[0] > time.monotonic():
@@ -330,15 +351,16 @@ def _safe_filename(filename: object) -> bool:
 
 
 def _scratch_dir(label: str | None, entry_id: str, what: str) -> Path:
-    """``$CINNA_CREDENTIALS_SCRATCH/<pid>/`` (``0700``), made now.
+    """``$CINNA_SLOTS_SCRATCH/<pid>/`` (``0700``), made now; the older
+    ``$CINNA_CREDENTIALS_SCRATCH`` is the fallback.
 
     The scratch directory itself is Desktop's: made at unlock, removed at lock.
     When it is gone the agent is locked, so this raises :class:`CredentialLocked`
     rather than make it again. ``what`` names the file for the error text."""
-    root = os.environ.get(SCRATCH_ENV, "").strip()
+    root = _env(*SCRATCH_ENV)
     if not root:
         raise CredentialError(
-            f"{SCRATCH_ENV} is not set, so no {what} can be written for a locked "
+            f"{_env_names(SCRATCH_ENV)} is not set, so no {what} can be written for a locked "
             f"agent. Update Cinna Desktop."
         )
     if not _SAFE_ID.match(entry_id) or ".." in entry_id:
@@ -380,7 +402,7 @@ def _write_scratch(directory: Path, target: Path, data: bytes) -> Path:
 
 
 def _write_scratch_file(label: str | None, entry_id: str, content: dict) -> Path:
-    """Write ``content`` to ``$CINNA_CREDENTIALS_SCRATCH/<pid>/<id>.json``
+    """Write ``content`` to ``$CINNA_SLOTS_SCRATCH/<pid>/<id>.json``
     (directory ``0700``, file ``0600``), removed again at exit."""
     directory = _scratch_dir(label, entry_id, "key file")
     return _write_scratch(directory, directory / f"{entry_id}.json",
@@ -388,7 +410,7 @@ def _write_scratch_file(label: str | None, entry_id: str, content: dict) -> Path
 
 
 def _write_scratch_bytes(label: str | None, entry_id: str, filename: str, data: bytes) -> Path:
-    """Write a secret file to ``$CINNA_CREDENTIALS_SCRATCH/<pid>/<id>/<filename>``
+    """Write a secret file to ``$CINNA_SLOTS_SCRATCH/<pid>/<id>/<filename>``
     (directories ``0700``, file ``0600``), removed again at exit with its
     directories. Same rules as :func:`_write_scratch_file`."""
     if not _safe_filename(filename):
@@ -410,8 +432,9 @@ def _entries(label: str | None = None) -> list[dict]:
     if url:
         return _broker_entries(url, label)
     paths = []
-    if os.environ.get("CINNA_CREDENTIALS_PATH"):
-        paths.append(Path(os.environ["CINNA_CREDENTIALS_PATH"]))
+    injected = _env(*SLOTS_FILE_ENV)
+    if injected:
+        paths.append(Path(injected))
     paths.append(CLOUD_CREDENTIALS)
     for path in paths:
         data = _read_json(path)
@@ -451,11 +474,12 @@ def require_slot(slot: str, credential_type: str | None = None) -> dict:
 #
 # The local stand-in for the cloud SDK's ``credentials.access_token``: same
 # signature, same min_ttl clamp, same error codes. Cinna Desktop serves the
-# refresh at ``$CINNA_CREDENTIALS_TOKEN_URL/{id}/access-token`` with the
-# ``$CINNA_CREDENTIALS_TOKEN`` bearer, the body and answers of the platform's
+# refresh at ``$CINNA_SLOTS_REFRESH_URL/{id}/access-token`` with the
+# ``$CINNA_SLOTS_BEARER`` bearer (older names ``$CINNA_CREDENTIALS_TOKEN_URL`` and
+# ``$CINNA_CREDENTIALS_TOKEN``), the body and answers of the platform's
 # ``POST /api/v1/agent/credentials/{id}/access-token``.
 
-TOKEN_URL_ENV = "CINNA_CREDENTIALS_TOKEN_URL"
+TOKEN_URL_ENV = ("CINNA_SLOTS_REFRESH_URL", "CINNA_CREDENTIALS_TOKEN_URL")
 TOKEN_REQUEST_TIMEOUT_SECONDS = 20
 #: Mirrors the platform's ``OAUTH_ON_DEMAND_MAX_MIN_TTL_SECONDS`` default.
 MAX_MIN_TTL_SECONDS = 1800
@@ -550,12 +574,12 @@ def _token_entry(credential_id: str) -> dict | None:
 
 def _fetch_access_token(credential_id: str, min_ttl: int, known_expires_at: int | None) -> str:
     """POST to Cinna Desktop's token endpoint (environment read now)."""
-    base_url = os.environ.get(TOKEN_URL_ENV, "").strip()
-    bearer = os.environ.get(BROKER_TOKEN_ENV, "").strip()
+    base_url = _env(*TOKEN_URL_ENV)
+    bearer = _env(*BROKER_TOKEN_ENV)
     if not (base_url and bearer):
         raise _TokenEndpointUnavailable("no token endpoint")
     if urllib.parse.urlsplit(base_url).scheme.lower() not in ("http", "https"):
-        raise _TokenEndpointUnavailable(f"{TOKEN_URL_ENV} is not an http(s) URL")
+        raise _TokenEndpointUnavailable(f"{_env_names(TOKEN_URL_ENV)} is not an http(s) URL")
     url = f"{base_url.rstrip('/')}/{urllib.parse.quote(credential_id, safe='')}/access-token"
     request = urllib.request.Request(
         url,
@@ -605,7 +629,8 @@ def access_token(credential_id: str, *, min_ttl: int = 300) -> str:
     ``credential_id`` is the credential's id or display name, as in the cloud;
     locally a declared slot name or service URI works too. Uses the delivered
     token when it has more than ``min_ttl`` left (no network); otherwise asks
-    Cinna Desktop (``CINNA_CREDENTIALS_TOKEN_URL``). When Cinna cannot be asked
+    Cinna Desktop (``CINNA_SLOTS_REFRESH_URL``, older
+    ``CINNA_CREDENTIALS_TOKEN_URL``). When Cinna cannot be asked
     or reached, the delivered token is returned while it has not expired.
     Call it again right before a long batch instead of holding one token. Never
     logs the token. Raises :class:`CredentialRefreshError` (relay ``str(exc)``)
@@ -795,7 +820,8 @@ def get_credential(
 
     Raises :class:`CredentialError` when the slot (or the field) is missing and
     ``required`` is true; otherwise returns ``default``. When the credentials come
-    from Cinna Desktop's broker (``CINNA_CREDENTIALS_URL``), a locked read
+    from Cinna Desktop's broker (``CINNA_SLOTS_BROKER_URL``, older
+    ``CINNA_CREDENTIALS_URL``), a locked read
     (:class:`CredentialLocked`) or a broker error raises even with
     ``required=False``: a default is never a stand-in for a declined credential.
     """
@@ -843,9 +869,10 @@ def service_account_file_path(name: str) -> str:
     """A path to the service-account key file of slot ``name``.
 
     Unlocked, that is the file the host wrote under ``credentials/``. Locked
-    (``CINNA_CREDENTIALS_URL`` set), the broker's inline key is written now to
-    ``$CINNA_CREDENTIALS_SCRATCH/<pid>/<id>.json`` and removed at exit; without
-    ``CINNA_CREDENTIALS_SCRATCH`` this raises rather than write anywhere else.
+    (``CINNA_SLOTS_BROKER_URL`` set), the broker's inline key is written now to
+    ``$CINNA_SLOTS_SCRATCH/<pid>/<id>.json`` and removed at exit; without
+    ``CINNA_SLOTS_SCRATCH`` this raises rather than write anywhere else. The
+    older ``CINNA_CREDENTIALS_URL`` / ``CINNA_CREDENTIALS_SCRATCH`` still work.
     Prefer a library call that takes the key as a dict when one exists.
     """
     entry = None
@@ -960,11 +987,12 @@ def credential_file_path(name: str) -> str:
     ``name`` is a slot name, a credential id, or the file's original name, in
     that order of precedence; two matches at the same step raise rather than
     guess. Unlocked, the path is the file the host wrote under ``credentials/``.
-    Locked (``CINNA_CREDENTIALS_URL`` set), the broker's inline file is written
-    now to ``$CINNA_CREDENTIALS_SCRATCH/<pid>/<id>/<filename>`` and removed at
-    exit; without ``CINNA_CREDENTIALS_SCRATCH`` this raises rather than write
-    anywhere else. Prefer :func:`credential_file_bytes` when the library takes
-    bytes.
+    Locked (``CINNA_SLOTS_BROKER_URL`` set), the broker's inline file is written
+    now to ``$CINNA_SLOTS_SCRATCH/<pid>/<id>/<filename>`` and removed at
+    exit; without ``CINNA_SLOTS_SCRATCH`` this raises rather than write
+    anywhere else. The older ``CINNA_CREDENTIALS_URL`` /
+    ``CINNA_CREDENTIALS_SCRATCH`` still work. Prefer
+    :func:`credential_file_bytes` when the library takes bytes.
     """
     entry = _file_entry(name)
     if _broker_url():

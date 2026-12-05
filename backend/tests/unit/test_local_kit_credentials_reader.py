@@ -69,9 +69,9 @@ def reader(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setattr(module, "CLOUD_CREDENTIALS", tmp_path / "credentials" / "credentials.json")
     monkeypatch.setattr(module, "LOCAL_ENV", tmp_path / "credentials" / ".env")
     monkeypatch.setattr(module, "MANIFEST", tmp_path / "cinna-agent.json")
-    for var in ("CINNA_CREDENTIALS_PATH", "CINNA_CREDENTIALS_URL",
-                "CINNA_CREDENTIALS_TOKEN", "CINNA_CREDENTIALS_SCRATCH"):
-        monkeypatch.delenv(var, raising=False)
+    for var in list(os.environ):
+        if var.startswith(("CINNA_SLOTS_", "CINNA_CREDENTIALS_")):
+            monkeypatch.delenv(var)
     module._broker_cache.clear()
     for key in list(os.environ):
         if key.startswith(("GMAIL_", "ERP_", "CRM_", "API_TOKEN_", "VENDOR_")):
@@ -1196,3 +1196,126 @@ def test_locked_secret_file_with_unsafe_inline_filename_is_refused(
         with pytest.raises(locked.CredentialError, match="not a safe file name"):
             locked.credential_file_path("file-1")
     assert list(scratch.rglob("*")) == []
+
+
+# --- CINNA_SLOTS_* names, with the older CINNA_CREDENTIALS_* as fallback ------
+
+
+@pytest.mark.parametrize(
+    "new_value,old_value,expected",
+    [
+        ("new", None, "new"),
+        ("new", "old", "new"),
+        (None, "old", "old"),
+        ("", "old", "old"),
+        ("   ", "old", "old"),
+    ],
+)
+def test_injected_file_variable_names(
+    locked, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, new_value, old_value, expected
+) -> None:
+    for name, value, var in (
+        ("new", new_value, "CINNA_SLOTS_FILE"),
+        ("old", old_value, "CINNA_CREDENTIALS_PATH"),
+    ):
+        if value is None:
+            continue
+        path = tmp_path / f"{name}.json"
+        path.write_text(json.dumps([_erp_entry(f"from-{name}")]))
+        monkeypatch.setenv(var, str(path) if value.strip() else value)
+    assert locked.get_credential("ERP DB", "password") == f"from-{expected}"
+
+
+@pytest.mark.parametrize("old_url", [None, "http://127.0.0.1:1/old"])
+def test_new_broker_url_and_bearer_are_read_and_win(
+    locked, monkeypatch: pytest.MonkeyPatch, old_url
+) -> None:
+    monkeypatch.delenv("CINNA_CREDENTIALS_TOKEN")
+    if old_url:
+        monkeypatch.setenv("CINNA_CREDENTIALS_URL", old_url)
+        monkeypatch.setenv("CINNA_CREDENTIALS_TOKEN", "old-bearer")
+    monkeypatch.setenv("CINNA_SLOTS_BEARER", _TOKEN)
+    with _broker([_erp_entry()]) as httpd:
+        monkeypatch.setenv("CINNA_SLOTS_BROKER_URL", _url(httpd))
+        assert locked.get_credential("ERP DB", "password") == "from-broker"
+        assert [hit["authorization"] for hit in httpd.hits] == [f"Bearer {_TOKEN}"]
+
+
+@pytest.mark.parametrize("status", [None, 423, 401])  # None: nothing listens
+def test_new_broker_url_alone_locks_out_every_file_and_env_source(
+    locked, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, status
+) -> None:
+    monkeypatch.delenv("CINNA_CREDENTIALS_TOKEN")
+    injected = tmp_path / "injected.json"
+    injected.write_text(json.dumps([_erp_entry("from-slots-file")]))
+    monkeypatch.setenv("CINNA_SLOTS_FILE", str(injected))
+    locked.CLOUD_CREDENTIALS.write_text(json.dumps([_erp_entry("from-cloud-file")]))
+    (tmp_path / "credentials.json").write_text(
+        json.dumps({"ERP DB": {"password": "from-legacy"}})
+    )
+    locked.LOCAL_ENV.write_text("ERP_PASSWORD=from-dotenv\n")
+    monkeypatch.setenv("CINNA_SLOTS_BEARER", _TOKEN)
+    error = locked.CredentialLocked if status in (None, 423) else locked.CredentialError
+
+    def assert_raises() -> None:
+        with pytest.raises(error):
+            locked.get_credential("ERP DB", "password")
+        with pytest.raises(error):
+            locked.get_credential("ERP DB", "password", required=False, default="d")
+
+    if status is None:
+        monkeypatch.setenv(
+            "CINNA_SLOTS_BROKER_URL", f"http://127.0.0.1:{_free_port()}/credentials"
+        )
+        assert_raises()
+    else:
+        with _broker(status=status) as httpd:
+            monkeypatch.setenv("CINNA_SLOTS_BROKER_URL", _url(httpd))
+            assert_raises()
+            assert httpd.hits
+    assert locked._broker_cache == {}
+
+
+def test_new_broker_url_with_the_old_bearer(
+    locked, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    with _broker([_erp_entry()]) as httpd:
+        monkeypatch.setenv("CINNA_SLOTS_BROKER_URL", _url(httpd))
+        assert locked.get_credential("ERP DB", "password") == "from-broker"
+        assert [hit["authorization"] for hit in httpd.hits] == [f"Bearer {_TOKEN}"]
+
+
+def test_empty_new_broker_url_and_bearer_fall_back_to_the_old(
+    locked, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("CINNA_SLOTS_BROKER_URL", "  ")
+    monkeypatch.setenv("CINNA_SLOTS_BEARER", "")
+    with _broker([_erp_entry()]) as httpd:
+        monkeypatch.setenv("CINNA_CREDENTIALS_URL", _url(httpd))
+        assert locked.get_credential("ERP DB", "password") == "from-broker"
+        assert [hit["authorization"] for hit in httpd.hits] == [f"Bearer {_TOKEN}"]
+
+
+@pytest.mark.parametrize(
+    "new_value,old_set,expected",
+    [
+        ("new", False, "new"),
+        ("new", True, "new"),
+        (None, True, "old"),
+        ("", True, "old"),
+        ("   ", True, "old"),
+    ],
+)
+def test_scratch_variable_names(
+    locked, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, new_value, old_set, expected
+) -> None:
+    for name in ("new", "old"):
+        (tmp_path / name).mkdir()
+    if new_value is not None:
+        value = str(tmp_path / "new") if new_value.strip() else new_value
+        monkeypatch.setenv("CINNA_SLOTS_SCRATCH", value)
+    if old_set:
+        monkeypatch.setenv("CINNA_CREDENTIALS_SCRATCH", str(tmp_path / "old"))
+    path = locked._write_scratch_file("gcp", "cred-1", {"k": "v"})
+    assert path.parent.parent == tmp_path / expected
+    locked._remove_scratch_files()

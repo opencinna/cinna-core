@@ -83,8 +83,9 @@ def reader(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setattr(module, "CLOUD_CREDENTIALS", tmp_path / "credentials" / "credentials.json")
     monkeypatch.setattr(module, "LOCAL_ENV", tmp_path / "credentials" / ".env")
     monkeypatch.setattr(module, "MANIFEST", tmp_path / "cinna-agent.json")
-    for var in ("CINNA_CREDENTIALS_PATH", "CINNA_CREDENTIALS_URL", "CINNA_CREDENTIALS_SCRATCH"):
-        monkeypatch.delenv(var, raising=False)
+    for var in list(os.environ):
+        if var.startswith(("CINNA_SLOTS_", "CINNA_CREDENTIALS_")):
+            monkeypatch.delenv(var)
     monkeypatch.setenv("CINNA_CREDENTIALS_TOKEN_URL", TOKEN_URL)
     monkeypatch.setenv("CINNA_CREDENTIALS_TOKEN", BEARER)
     monkeypatch.setattr(module.time, "sleep", lambda _s: None)
@@ -196,6 +197,35 @@ def test_access_token_unknown_credential_raises_not_linked(reader, monkeypatch) 
     with pytest.raises(reader.CredentialRefreshError) as exc:
         reader.access_token("nope")
     assert exc.value.code == "credential_not_linked"
+
+
+@pytest.mark.parametrize(
+    "new_url,new_bearer,old_set,url,bearer",
+    [
+        ("http://127.0.0.1:9/new", "new-bearer", False, "http://127.0.0.1:9/new", "new-bearer"),
+        ("http://127.0.0.1:9/new", "new-bearer", True, "http://127.0.0.1:9/new", "new-bearer"),
+        (None, None, True, TOKEN_URL, BEARER),
+        ("", "", True, TOKEN_URL, BEARER),
+        ("   ", "   ", True, TOKEN_URL, BEARER),
+    ],
+)
+def test_access_token_endpoint_variable_names(
+    reader, monkeypatch, new_url, new_bearer, old_set, url, bearer
+) -> None:
+    if not old_set:
+        monkeypatch.delenv("CINNA_CREDENTIALS_TOKEN_URL")
+        monkeypatch.delenv("CINNA_CREDENTIALS_TOKEN")
+    for var, value in (("CINNA_SLOTS_REFRESH_URL", new_url), ("CINNA_SLOTS_BEARER", new_bearer)):
+        if value is not None:
+            monkeypatch.setenv(var, value)
+    _deliver(reader, expires_in=-10)
+    opener = _use(reader, monkeypatch, {"access_token": "fresh"})
+
+    assert reader.access_token(CRED_ID) == "fresh"
+
+    (request,) = opener.requests
+    assert request.full_url == f"{url}/{CRED_ID}/access-token"
+    assert request.get_header("Authorization") == f"Bearer {bearer}"
 
 
 # -- cinna-plugin.schema.json ---------------------------------------------------

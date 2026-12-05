@@ -61,7 +61,7 @@
 - `docs/local_agent_kit/templates/agent/scripts/cinna_credentials.py` (mirrored to
   `backend/app/env-templates/platform-knowledge-env/app/workspace/knowledge/local-kit/templates/agent/scripts/cinna_credentials.py`
   by `sync_platform_knowledge.py`) — `HELPER_VERSION = "1.29.1"` (kit contract 1.29.0 adds the Credentials Lock broker reader, below, and 1.29.1 stops it re-creating the scratch root; 1.23.0: an `api_token` slot from env/`.env` also gets `http_header_name` / `http_header_value`, derived as core's `_process_api_token_credential` does; `api_token_headers(slot)`). Reads, in order:
-  `CINNA_CREDENTIALS_PATH` (if set), then `credentials/credentials.json` (array or `{"credentials":
+  `CINNA_SLOTS_FILE`, else the older `CINNA_CREDENTIALS_PATH` (if set), then `credentials/credentials.json` (array or `{"credentials":
   [...]}` envelope), then the legacy root object, then environment variables, then
   `credentials/.env`. `by_slot` / `require_slot` match on `service_uri` only, never on name or
   type. An attached entry the host could not deliver carries `unavailable_reason` (the Core refusal
@@ -74,10 +74,12 @@ Cinna Desktop owns the broker and the env it sets; the kit reader is the consume
 own `core.cinna_api` fork is separate, and core's env-side reader (a cloud environment) is
 unchanged: the cloud never sets these variables.
 
-- **Env** (set by Desktop for a locked agent): `CINNA_CREDENTIALS_URL` (full URL of the
-  loopback `POST /credentials/all`), `CINNA_CREDENTIALS_TOKEN` (per-agent bearer),
-  `CINNA_CREDENTIALS_SCRATCH` (a `0700` directory). `CINNA_CREDENTIALS_PATH` is not set, and
-  is ignored if it is. With the URL set and the token missing, or a non-http(s) URL, the
+- **Env** (what the kit reader reads for a locked agent; each by its new name, then the older
+  one when the new is unset or empty): `CINNA_SLOTS_BROKER_URL`, older `CINNA_CREDENTIALS_URL`
+  (full URL of the loopback `POST /credentials/all`); `CINNA_SLOTS_BEARER`, older
+  `CINNA_CREDENTIALS_TOKEN` (per-agent bearer); `CINNA_SLOTS_SCRATCH`, older
+  `CINNA_CREDENTIALS_SCRATCH` (a `0700` directory). The injected file variable
+  (`CINNA_SLOTS_FILE` / `CINNA_CREDENTIALS_PATH`) is ignored when a broker URL is set. With the URL set and the token missing, or a non-http(s) URL, the
   reader raises `CredentialError`.
 - **Request:** `POST {URL}`, body `{}`, bearer token, never through a proxy, 120 s timeout.
 - **Status mapping** (the status decides; `detail.message` / `detail.code` only add to the
@@ -92,7 +94,7 @@ unchanged: the cloud never sets these variables.
 - **Precedence:** a slot the answer covers is never filled from the environment or `.env`,
   which still fill a slot it does not cover; no credential file is read.
 - **Scratch files:** `service_account_file_path(slot)` writes the inline key to
-  `$CINNA_CREDENTIALS_SCRATCH/<pid>/<id>.json` (directory `0700`, file `0600`), removed at
+  `$CINNA_SLOTS_SCRATCH/<pid>/<id>.json` (older `$CINNA_CREDENTIALS_SCRATCH`; directory `0700`, file `0600`), removed at
   exit by the writing pid only (a forked child leaves its parent's); without the scratch
   variable it raises. Only `<pid>/` is created: the scratch root is Desktop's (removed at lock)
   and never re-created, so a missing root raises `CredentialLocked` (contract 1.29.1). The entry id must be a safe file name.

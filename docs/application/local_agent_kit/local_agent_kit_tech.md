@@ -66,12 +66,14 @@ content sync, frontend surfaces, and tests.
 #### The credential reader (`templates/agent/scripts/cinna_credentials.py`, `HELPER_VERSION` 1.30.0)
 
 Ships in every agent folder and is copied to `knowledge/local-kit/` by the sync. Besides the
-file chain (`CINNA_CREDENTIALS_PATH`, `credentials/credentials.json`, legacy root object,
-environment, `credentials/.env`) it has a broker source, used when `CINNA_CREDENTIALS_URL` is
-set (contract 1.29.0, Cinna Desktop's Credentials Lock; cloud never sets it). Contract 1.30.0 adds `credential_file_path(name)` and `credential_file_bytes(name)` for `file` credentials: `name` is looked up among `file` entries only (a declared slot via `service_uri`, else name, else its `filename`; with no declared slot the credential's display name and type are tried first; then credential id, then the file's original name), two usable matches raise `CredentialError` naming the ids. Unlocked, the path is the file the host wrote (must resolve under `credentials/`); locked, the broker entry's inline `secret_file` is written to `$CINNA_CREDENTIALS_SCRATCH/<pid>/<id>/<filename>` (0700/0600, removed at exit) or, for `credential_file_bytes`, decoded with no file written. The schema allows `credentials[].type = "file"` and a slot `filename` (`^[A-Za-z0-9._-]{1,128}$`). See [Secret File Credentials](../../agents/agent_credentials/file_credentials_tech.md). The broker source, as before:
+file chain (`CINNA_SLOTS_FILE`, older `CINNA_CREDENTIALS_PATH`; `credentials/credentials.json`, legacy root object,
+environment, `credentials/.env`) it has a broker source, used when `CINNA_SLOTS_BROKER_URL` (older `CINNA_CREDENTIALS_URL`) is
+set (contract 1.29.0, Cinna Desktop's Credentials Lock; cloud never sets it). Contract 1.30.0 adds `credential_file_path(name)` and `credential_file_bytes(name)` for `file` credentials: `name` is looked up among `file` entries only (a declared slot via `service_uri`, else name, else its `filename`; with no declared slot the credential's display name and type are tried first; then credential id, then the file's original name), two usable matches raise `CredentialError` naming the ids. Unlocked, the path is the file the host wrote (must resolve under `credentials/`); locked, the broker entry's inline `secret_file` is written to `$CINNA_SLOTS_SCRATCH/<pid>/<id>/<filename>` (older `$CINNA_CREDENTIALS_SCRATCH`) (0700/0600, removed at exit) or, for `credential_file_bytes`, decoded with no file written. The schema allows `credentials[].type = "file"` and a slot `filename` (`^[A-Za-z0-9._-]{1,128}$`). See [Secret File Credentials](../../agents/agent_credentials/file_credentials_tech.md). The broker source, as before:
 
-- **Env vars:** `CINNA_CREDENTIALS_URL`, `CINNA_CREDENTIALS_TOKEN`, `CINNA_CREDENTIALS_SCRATCH`;
-  `CINNA_CREDENTIALS_PATH` is ignored.
+- **Env vars** (each read by its new name, then the older one when the new is unset or empty):
+  `CINNA_SLOTS_BROKER_URL` (`CINNA_CREDENTIALS_URL`), `CINNA_SLOTS_BEARER`
+  (`CINNA_CREDENTIALS_TOKEN`), `CINNA_SLOTS_SCRATCH` (`CINNA_CREDENTIALS_SCRATCH`);
+  `CINNA_SLOTS_FILE` and `CINNA_CREDENTIALS_PATH` are ignored.
 - **`_broker_entries(url, label)`:** `POST {}` with the bearer, no proxy (`ProxyHandler({})`),
   120 s timeout. Status -> error: `423` or connection refused -> `CredentialLocked`; `401`,
   `403`, `404` (lock off, unknown agent), other statuses, unreachable or truncated answers, a body without a `credentials`
