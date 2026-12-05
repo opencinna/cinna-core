@@ -1606,7 +1606,9 @@ class LLMPluginService:
                 # Update existing plugin
                 plugin = existing_plugins[name]
                 plugin.description = plugin_data.get("description")
-                plugin.version = plugin_data.get("version")
+                # Absent: the snapshot worker owns the column (see the planner).
+                if "version" in plugin_data:
+                    plugin.version = plugin_data["version"]
                 plugin.author_name = plugin_data.get("author_name")
                 plugin.author_email = plugin_data.get("author_email")
                 plugin.category = plugin_data.get("category")

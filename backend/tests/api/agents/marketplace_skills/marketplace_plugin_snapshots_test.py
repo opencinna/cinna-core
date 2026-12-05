@@ -23,6 +23,7 @@ import json
 from pathlib import Path
 from unittest.mock import patch
 
+import pytest
 from fastapi.testclient import TestClient
 
 from app.core.config import settings
@@ -33,12 +34,17 @@ from tests.utils.llm_plugin import (
     entries_by_name,
     expire_snapshot_lease,
     hold_snapshot_lease,
+    install_agent_plugin,
+    list_agent_plugins,
     list_marketplace_entries,
+    make_components_pre_manifest_version,
     retry_snapshots,
     snapshot_lease_seconds_left,
     stubbed_plugin_fetch,
     sync_marketplace,
+    upgrade_agent_plugin,
 )
+from tests.utils.background_tasks import drain_tasks
 from tests.utils.marketplace_skills import (
     archive_file,
     entry_dir,
@@ -46,6 +52,7 @@ from tests.utils.marketplace_skills import (
     sha_of,
     tar_members,
 )
+from tests.utils.skill_catalog import make_agent_with_env, make_developer
 from tests.utils.user import create_random_user, user_authentication_headers
 
 EXT_URL = "https://github.com/acme/ext-plugin.git"
@@ -443,3 +450,245 @@ def test_retry_never_queues_skills_marketplace_rows(
     rows = list_marketplace_entries(client, h, m["id"])
     assert rows["counts"]["pending"] == 0
     assert rows["counts"]["ready"] == 1
+
+
+# ── Claude plugin version: marketplace entry, else plugin.json, else "" ──────
+
+
+def _manifest_json(version) -> str:
+    return json.dumps({"name": "p"} if version is None else {"name": "p", "version": version})
+
+
+def _versioned_tree(version) -> dict:
+    return _ext_tree(**{".claude-plugin/plugin.json": _manifest_json(version)})
+
+
+def _local_files(**versions) -> dict:
+    """Local plugin trees, name -> manifest version (None: manifest without one)."""
+    files: dict = {}
+    for name, version in versions.items():
+        files[f"plugins/{name}/commands/go.md"] = "# go"
+        files[f"plugins/{name}/.claude-plugin/plugin.json"] = _manifest_json(version)
+    return files
+
+
+def test_local_version_is_the_entrys_else_the_manifests_and_follows_upstream(
+    client: TestClient, superuser_token_headers: dict[str, str]
+) -> None:
+    """
+    1. Entry version wins; without one the manifest's is used; with neither, "".
+    2. Entries, discover and an install (installed_version) all agree.
+    3. Resync: the manifest version changes, then disappears; the rows follow.
+    """
+    h = superuser_token_headers
+    entries = [_local_entry("pinned", version="9.0"), _local_entry("own"), _local_entry("none")]
+    m = _new_market(
+        client, h,
+        claude_repo(entries, _local_files(pinned="1.0", own="1.0", none=None), name="ver-local"),
+        tag="ver-local",
+    )
+    rows = entries_by_name(list_marketplace_entries(client, h, m["id"]))
+    assert {n: r["version"] for n, r in rows.items()} == {"pinned": "9.0", "own": "1.0", "none": ""}
+    found = discover_plugins(client, h, marketplace_id=m["id"])["data"]
+    assert {r["name"]: r["version"] for r in found} == {"pinned": "9.0", "own": "1.0", "none": ""}
+
+    _user, dev = make_developer(client, h)
+    agent_id, _env = make_agent_with_env(client, dev, "Version-Local")
+    install_agent_plugin(client, dev, agent_id, rows["own"]["id"])
+    drain_tasks()
+    assert list_agent_plugins(client, dev, agent_id)[0]["installed_version"] == "1.0"
+
+    for version, commit in (("2.0", "c0ffee000002"), (None, "c0ffee000003")):
+        sync_marketplace(
+            client, h, m["id"], commit_hash=commit,
+            populate=claude_repo(
+                entries, _local_files(pinned=version, own=version, none=None), name="ver-local"
+            ),
+        )
+        assert _row(client, h, m["id"], "own")["version"] == (version or "")
+        assert _row(client, h, m["id"], "pinned")["version"] == "9.0"
+
+
+def test_sha_pinned_version_survives_resync_and_follows_the_sha_and_the_entry(
+    client: TestClient, superuser_token_headers: dict[str, str]
+) -> None:
+    """
+    1. The fetched manifest gives the row its version.
+    2. An unchanged resync fetches nothing and does not blank it.
+    3. Adding an entry version overrides it; dropping it falls back, still no fetch.
+    4. A new sha changes the version; another removes it.
+    """
+    h = superuser_token_headers
+    trees = {EXT_URL: _versioned_tree("1.0")}
+    populate = claude_repo([_ext_entry("ext")])
+    with stubbed_plugin_fetch(trees) as fetch:
+        m = _new_market(client, h, populate, tag="ver-sha")
+
+        def resync(entry: dict, commit: str) -> str:
+            sync_marketplace(
+                client, h, m["id"], populate=claude_repo([entry]), commit_hash=commit
+            )
+            row = _row(client, h, m["id"], "ext")
+            assert row["snapshot_status"] == "ready"
+            return row["version"]
+
+        assert _row(client, h, m["id"], "ext")["version"] == "1.0"
+        assert resync(_ext_entry("ext"), "c0ffee000002") == "1.0"
+        assert resync(_ext_entry("ext", version="7.7"), "c0ffee000003") == "7.7"
+        assert resync(_ext_entry("ext"), "c0ffee000004") == "1.0"
+        assert len(fetch.fetch_calls) == 1
+
+        trees[EXT_URL] = _versioned_tree("2.0")
+        assert resync(_ext_entry("ext", SHA2), "c0ffee000005") == "2.0"
+        trees[EXT_URL] = _versioned_tree(None)
+        assert resync(_ext_entry("ext", "3" * 40), "c0ffee000006") == ""
+        assert len(fetch.fetch_calls) == 3
+
+
+def test_ref_following_version_survives_resync_and_follows_the_commit(
+    client: TestClient, superuser_token_headers: dict[str, str]
+) -> None:
+    """Same remote commit keeps the version without a fetch; a moved ref changes or removes it."""
+    h = superuser_token_headers
+    trees = {EXT_URL: _versioned_tree("1.0")}
+    populate = claude_repo([_ext_entry("floaty", sha=None)])
+    with stubbed_plugin_fetch(trees, commits_by_url={EXT_URL: "a" * 40}) as fetch:
+        m = _new_market(client, h, populate, tag="ver-ref")
+        assert _row(client, h, m["id"], "floaty")["version"] == "1.0"
+
+        sync_marketplace(client, h, m["id"], populate=populate, commit_hash="c0ffee000002")
+        assert len(fetch.fetch_calls) == 1
+        assert _row(client, h, m["id"], "floaty")["version"] == "1.0"
+
+        for sha_char, version, commit in (("b", "2.0", "c0ffee000003"), ("c", None, "c0ffee000004")):
+            trees[EXT_URL] = _versioned_tree(version)
+            fetch.commits_by_url[EXT_URL] = sha_char * 40
+            sync_marketplace(client, h, m["id"], populate=populate, commit_hash=commit)
+            assert _row(client, h, m["id"], "floaty")["version"] == (version or "")
+        assert len(fetch.fetch_calls) == 3
+
+
+@pytest.mark.parametrize("sha", [SHA1, None], ids=["sha-pinned", "ref-following"])
+def test_row_analysed_before_the_manifest_version_is_refetched_once(
+    client: TestClient, superuser_token_headers: dict[str, str], db, sha
+) -> None:
+    """
+    An old row (no ``manifest_version`` in components, no version) is fetched
+    again by the next sync even though its commit did not move, and only then.
+    An old row whose entry names a version is left alone.
+    """
+    h = superuser_token_headers
+    url_named = "https://github.com/acme/named.git"
+    populate = claude_repo(
+        [_ext_entry("old", sha), _ext_entry("named", sha, url=url_named, version="5.0")]
+    )
+    trees = {EXT_URL: _versioned_tree("1.0"), url_named: _versioned_tree("1.0")}
+    with stubbed_plugin_fetch(trees) as fetch:
+        m = _new_market(client, h, populate, tag=f"ver-old-{bool(sha)}")
+        for name in ("old", "named"):
+            make_components_pre_manifest_version(db, _row(client, h, m["id"], name)["id"])
+        assert _row(client, h, m["id"], "old")["version"] == ""
+        fetch.fetch_calls.clear()
+
+        sync_marketplace(client, h, m["id"], populate=populate, commit_hash="c0ffee000002")
+        assert fetch.fetch_urls() == [EXT_URL]
+        healed = _row(client, h, m["id"], "old")
+        assert (healed["snapshot_status"], healed["version"]) == ("ready", "1.0")
+        assert _row(client, h, m["id"], "named")["version"] == "5.0"
+
+        sync_marketplace(client, h, m["id"], populate=populate, commit_hash="c0ffee000003")
+        assert fetch.fetch_urls() == [EXT_URL], "re-read once, not on every sync"
+        assert _row(client, h, m["id"], "old")["version"] == "1.0"
+
+
+def test_version_follows_the_served_archive_through_failures(
+    client: TestClient, superuser_token_headers: dict[str, str], db
+) -> None:
+    """
+    1. A new sha whose fetch fails keeps the old version, also across a further resync.
+    2. A new sha whose content is not deliverable clears the archive and the version.
+    """
+    h = superuser_token_headers
+    trees = {EXT_URL: _versioned_tree("1.0")}
+    with stubbed_plugin_fetch(trees) as fetch:
+        m = _new_market(client, h, claude_repo([_ext_entry("ext")]), tag="ver-fail")
+        fetch.fail_urls.add(EXT_URL)
+        for commit in ("c0ffee000002", "c0ffee000003"):
+            sync_marketplace(
+                client, h, m["id"], populate=claude_repo([_ext_entry("ext", SHA2)]),
+                commit_hash=commit,
+            )
+            row = _row(client, h, m["id"], "ext")
+            assert (row["snapshot_status"], row["version"]) == ("pending", "1.0")
+
+        fetch.fail_urls.clear()
+        trees[EXT_URL] = {"README.md": "nothing here"}
+        expire_snapshot_lease(db, row["id"])  # the failed fetch's backoff elapsed
+        sync_marketplace(
+            client, h, m["id"], populate=claude_repo([_ext_entry("ext", "3" * 40)]),
+            commit_hash="c0ffee000004",
+        )
+    row = _row(client, h, m["id"], "ext")
+    assert (row["snapshot_reason"], row["version"]) == ("no_components", "")
+
+
+def test_unusable_plugin_manifest_does_not_fail_the_sync(
+    client: TestClient, superuser_token_headers: dict[str, str]
+) -> None:
+    """Broken JSON, NUL, over-long and non-string versions: ready rows with version ""."""
+    h = superuser_token_headers
+    manifests = {
+        "broken": "{not json",
+        "deep": "[" * 100_000,
+        "nul": json.dumps({"version": "1\u00000"}),
+        "long": json.dumps({"version": "v" * 101}),
+        "number": json.dumps({"version": 3}),
+    }
+    ext_url = "https://github.com/acme/bad-ext.git"
+    files: dict = {}
+    for name, text in manifests.items():
+        files[f"plugins/{name}/commands/go.md"] = "# go"
+        files[f"plugins/{name}/.claude-plugin/plugin.json"] = text
+    entries = [_local_entry(n) for n in manifests] + [_ext_entry("ext", url=ext_url)]
+    trees = {ext_url: _ext_tree(**{".claude-plugin/plugin.json": manifests["nul"]})}
+    with stubbed_plugin_fetch(trees):
+        m = _new_market(client, h, claude_repo(entries, files), tag="ver-bad")
+    rows = entries_by_name(list_marketplace_entries(client, h, m["id"]))
+    assert {n: (r["snapshot_status"], r["version"]) for n, r in rows.items()} == {
+        n: ("ready", "") for n in [*manifests, "ext"]
+    }
+
+
+def test_installed_version_changes_only_on_update(
+    client: TestClient, superuser_token_headers: dict[str, str]
+) -> None:
+    """
+    1. Install an external plugin: installed_version is the manifest's.
+    2. Upstream releases a new version: the link keeps its own, offers the new one.
+    3. Update moves installed_version.
+    """
+    h = superuser_token_headers
+    trees = {EXT_URL: _versioned_tree("1.0")}
+    with stubbed_plugin_fetch(trees):
+        m = _new_market(
+            client, h, claude_repo([_ext_entry("ext")], name="ver-link"), tag="ver-link"
+        )
+        _user, dev = make_developer(client, h)
+        agent_id, _env = make_agent_with_env(client, dev, "Version-Link")
+        install_agent_plugin(client, dev, agent_id, _row(client, h, m["id"], "ext")["id"])
+        drain_tasks()
+
+        trees[EXT_URL] = _versioned_tree("2.0")
+        sync_marketplace(
+            client, h, m["id"],
+            populate=claude_repo([_ext_entry("ext", SHA2)], name="ver-link"),
+            commit_hash="c0ffee000002",
+        )
+        link = list_agent_plugins(client, dev, agent_id)[0]
+        assert link["installed_version"] == "1.0"
+        assert link["latest_version"] == "2.0" and link["has_update"] is True
+
+        upgrade_agent_plugin(client, dev, agent_id, link["id"])
+        drain_tasks()
+    link = list_agent_plugins(client, dev, agent_id)[0]
+    assert link["installed_version"] == "2.0" and link["has_update"] is False

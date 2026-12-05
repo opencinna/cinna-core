@@ -45,6 +45,12 @@ MAX_JSON_BYTES = 1024 * 1024
 
 _PLACEHOLDER_RE = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)(?::-[^}]*)?\}")
 _SECRET_NAME_RE = re.compile(r"KEY|TOKEN|SECRET|PASSWORD", re.IGNORECASE)
+#: ``components`` key of a claude snapshot: the ``version`` of the plugin's own
+#: ``.claude-plugin/plugin.json`` (None when it has none). Present means the
+#: manifest was read for it; rows analysed before that lack the key.
+MANIFEST_VERSION_KEY = "manifest_version"
+MAX_VERSION_LENGTH = 100
+
 #: Plugin-root variables the engine fills in itself; never a user need.
 _ENGINE_VARS_PREFIX = "CLAUDE_PLUGIN_"
 
@@ -139,7 +145,7 @@ def _read_json(path: Path) -> Any:
         if not path.is_file() or path.stat().st_size > MAX_JSON_BYTES:
             return None
         return json.loads(path.read_text(encoding="utf-8-sig"))
-    except (OSError, ValueError):
+    except (OSError, ValueError, RecursionError):
         return None
 
 
@@ -556,6 +562,35 @@ def _manifest(root: Path, fmt: str) -> dict[str, Any]:
     return {}
 
 
+def _claude_manifest_version(root: Path) -> str | None:
+    """``version`` of ``.claude-plugin/plugin.json``, when it is a usable string.
+
+    Call only after :func:`walk_plugin_tree` accepted ``root`` (no symlinks).
+    """
+    data = _read_json(root / ".claude-plugin" / "plugin.json")
+    version = data.get("version") if isinstance(data, dict) else None
+    if not isinstance(version, str):
+        return None
+    version = version.strip()
+    # Unprintable characters include NUL, which Postgres refuses to store.
+    if len(version) > MAX_VERSION_LENGTH or not version.isprintable():
+        return None
+    return version or None
+
+
+def effective_claude_version(
+    entry_version: Any, components: dict[str, Any] | None
+) -> Any:
+    """The marketplace entry's ``version``, else the plugin manifest's, else "".
+
+    A non-string entry value (a number in ``marketplace.json``) counts as
+    absent, like a non-string manifest value: the column is a string.
+    """
+    if not isinstance(entry_version, str):
+        entry_version = None
+    return entry_version or (components or {}).get(MANIFEST_VERSION_KEY) or ""
+
+
 # -- entry point ---------------------------------------------------------------
 
 
@@ -596,6 +631,8 @@ def analyse_plugin_tree(
             for key in COMPONENT_KEYS
         }
         components = empty_components()
+        if fmt == "claude":
+            components[MANIFEST_VERSION_KEY] = _claude_manifest_version(root)
         skills, skill_slots, skill_warnings = _skills(root, declared["skills"], name)
         components["skills"] = skills
         plugin_slots, manifest_warnings, has_cinna = _cinna_manifest(root)

@@ -630,6 +630,23 @@ def make_components_pre_feature(db: Session, plugin_id: str) -> None:
     db.commit()
 
 
+def make_components_pre_manifest_version(db: Session, plugin_id: str) -> None:
+    """Make a claude row look analysed before the plugin manifest's version was read.
+
+    A documented DB seam: such rows have no ``manifest_version`` key in
+    ``components`` (and an empty ``version`` when the entry names none), and no
+    endpoint can produce one any more.
+    """
+    db.expire_all()
+    row = _plugin_row(db, plugin_id)
+    components = dict(row.components or {})
+    components.pop("manifest_version")
+    row.components = components
+    row.version = (row.config or {}).get("version") or ""
+    db.add(row)
+    db.commit()
+
+
 def make_link_pre_feature(db: Session, link_id: str) -> None:
     """Null one install's frozen ``snapshot_credential_specs``, as a pre-feature install left it.
 

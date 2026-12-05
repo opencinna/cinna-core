@@ -51,7 +51,11 @@ from app.services.plugins.marketplace_skill_snapshots import (
     MarketplaceSkillSnapshots,
     StagedArchive,
 )
-from app.services.plugins.plugin_components import analyse_plugin_tree
+from app.services.plugins.plugin_components import (
+    MANIFEST_VERSION_KEY,
+    analyse_plugin_tree,
+    effective_claude_version,
+)
 from app.services.plugins.plugin_snapshot_source import (
     SnapshotSource,
     Unsupported,
@@ -123,6 +127,9 @@ class PluginSnapshotPlanner:
         now = _utcnow()
         for entry in plugins_data:
             name = entry["name"]
+            if fmt == "claude":
+                # Also covers entries that never reach a snapshot below.
+                entry["version"] = effective_claude_version(entry.get("version"), None)
             src = resolve_source(entry, fmt)
             if isinstance(src, Unsupported):
                 PluginSnapshotPlanner._set_failed(entry, src.reason, None, now)
@@ -151,8 +158,33 @@ class PluginSnapshotPlanner:
                     components=components,
                     runs_code=runs_code,
                 )
+                if fmt == "claude":
+                    entry["version"] = effective_claude_version(
+                        entry.get("version"), components
+                    )
                 continue
-            PluginSnapshotPlanner._plan_external(entry, src, existing_rows.get(name))
+            existing = existing_rows.get(name)
+            PluginSnapshotPlanner._plan_external(entry, src, existing, fmt)
+            if fmt == "claude" and existing is not None:
+                if (
+                    not entry["version"]
+                    and existing.snapshot_status == "pending"
+                    and not effective_claude_version(
+                        (existing.config or {}).get("version"), None
+                    )
+                ):
+                    # The worker owns the row and may finish before the
+                    # upsert: ``existing`` is an unlocked read, so leave the
+                    # column alone. (A catalog version dropped by this sync
+                    # still has to be replaced, below.)
+                    del entry["version"]
+                    continue
+                # Nothing is fetched here: keep what the snapshot the row
+                # still serves said, so the upsert does not blank it. The
+                # worker moves it when it snapshots other content.
+                entry["version"] = effective_claude_version(
+                    entry["version"], existing.components
+                )
         return staged
 
     @staticmethod
@@ -175,8 +207,20 @@ class PluginSnapshotPlanner:
 
     @staticmethod
     def _plan_external(
-        entry: dict, src: SnapshotSource, existing: LLMPluginMarketplacePlugin | None
+        entry: dict,
+        src: SnapshotSource,
+        existing: LLMPluginMarketplacePlugin | None,
+        fmt: str,
     ) -> None:
+        # A claude row that needs its manifest's version but was analysed
+        # before it was read: re-analyse it once.
+        version_unread = (
+            fmt == "claude"
+            and not entry.get("version")
+            and existing is not None
+            and existing.components is not None
+            and MANIFEST_VERSION_KEY not in existing.components
+        )
         same_source = existing is not None and existing.snapshot_source_key == src.key
         if same_source and existing.snapshot_status == "pending":
             # Already queued (or in flight) for this source: leave attempts,
@@ -191,6 +235,7 @@ class PluginSnapshotPlanner:
                 existing.snapshot_status == "ready"
                 and existing.archive_sha256
                 and "credentials" in (existing.components or {})
+                and not version_unread
                 and MarketplaceSkillSnapshots.existing_archive(
                     existing.marketplace_id, existing.id, existing.archive_sha256
                 )
@@ -210,14 +255,14 @@ class PluginSnapshotPlanner:
             snapshot_claim_id=None,
             snapshot_lease_until=None,
         )
-        if not same_source or (
+        if not same_source or version_unread or (
             existing is not None
             and existing.snapshot_status == "ready"
             and "credentials" not in (existing.components or {})
         ):
             # The kept commit describes another source, or the row predates
-            # credential slots and must be re-analysed: the worker must not
-            # short-circuit on the commit.
+            # credential slots or the manifest version and must be
+            # re-analysed: the worker must not short-circuit on the commit.
             entry["snapshot_commit"] = None
 
 
@@ -701,6 +746,11 @@ class PluginSnapshotWorker:
                     row.components = None
                     row.runs_code = None
                     prune = True
+            if row.plugin_type == "claude":
+                # ``components`` now describes what the row serves.
+                row.version = effective_claude_version(
+                    (row.config or {}).get("version"), row.components
+                )
             session.add(row)
             session.commit()
         if prune:

@@ -9,7 +9,10 @@ from pathlib import Path
 import pytest
 
 from app.services.agents.skill_manifest import DEFAULT_MAX_TOTAL_BYTES
-from app.services.plugins.plugin_components import analyse_plugin_tree
+from app.services.plugins.plugin_components import (
+    analyse_plugin_tree,
+    effective_claude_version,
+)
 
 
 def _put(root: Path, files: dict) -> Path:
@@ -339,3 +342,71 @@ def test_skill_components_report_has_dashboards(tmp_path: Path) -> None:
     by_name = {s["name"]: s for s in a.components["skills"]}
     assert by_name["with-dash"]["has_dashboards"] is True
     assert by_name["plain"]["has_dashboards"] is False
+
+
+_MANIFEST = ".claude-plugin/plugin.json"
+
+
+@pytest.mark.parametrize(
+    ("manifest", "expected"),
+    [
+        ({"version": "2.3.4"}, "2.3.4"),
+        ({"version": "  1.0.0\n"}, "1.0.0"),
+        ({"version": "v" * 100}, "v" * 100),
+        ({"version": "v" * 101}, None),
+        ({"version": "1.0\u00000"}, None),
+        ({"version": "1.0\n2.0"}, None),
+        ({"version": "   "}, None),
+        ({"version": 2}, None),
+        ({"version": ["1.0"]}, None),
+        ({"name": "p"}, None),
+        (["1.0"], None),
+        ("{not json", None),
+        ("[" * 100_000, None),
+        (None, None),
+    ],
+    ids=[
+        "plain", "stripped", "100-chars", "101-chars", "nul", "newline", "blank",
+        "number", "list", "no-version", "not-an-object", "invalid-json",
+        "deeply-nested", "no-manifest",
+    ],
+)
+def test_claude_manifest_version(tmp_path: Path, manifest, expected) -> None:
+    """The key is always present for claude; an unusable value is None, never an error."""
+    files: dict = {"commands/go.md": "# go"}
+    if manifest is not None:
+        files[_MANIFEST] = manifest
+    a = analyse_plugin_tree(_put(tmp_path, files), {"name": "p"}, "claude")
+    assert a.reason is None
+    assert a.components["manifest_version"] == expected
+
+
+def test_manifest_version_is_claude_only(tmp_path: Path) -> None:
+    _put(
+        tmp_path,
+        {
+            _MANIFEST: {"version": "1.0"},
+            ".codex-plugin/plugin.json": {"version": "2.0"},
+            "skills/alpha/SKILL.md": _skill_md("alpha"),
+        },
+    )
+    a = analyse_plugin_tree(tmp_path, {"name": "p"}, "codex")
+    assert a.reason is None
+    assert "manifest_version" not in a.components
+
+
+@pytest.mark.parametrize(
+    ("entry_version", "components", "expected"),
+    [
+        ("1.0", {"manifest_version": "2.0"}, "1.0"),
+        ("", {"manifest_version": "2.0"}, "2.0"),
+        (None, {"manifest_version": "2.0"}, "2.0"),
+        (None, {"manifest_version": None}, ""),
+        (3, {"manifest_version": "2.0"}, "2.0"),
+        (3, None, ""),
+        ("", {}, ""),
+        (None, None, ""),
+    ],
+)
+def test_effective_claude_version(entry_version, components, expected) -> None:
+    assert effective_claude_version(entry_version, components) == expected
