@@ -7,6 +7,7 @@ import {
 } from "@tanstack/react-query"
 
 import { AdminOauthAppsService, type OAuthAppAdminPublic } from "@/client"
+import { OAUTH_APP_MATCH_KEY } from "@/components/Admin/MarketplacePlugin/PluginCinnaManifestSlotRow"
 import { ENABLED_OAUTH_APPS_KEY } from "@/components/Credentials/useEnabledOauthApps"
 import useCustomToast from "@/hooks/useCustomToast"
 import { getErrorMessage } from "@/utils"
@@ -21,6 +22,8 @@ type App = OAuthAppAdminPublic
 export function invalidateOauthApps(queryClient: QueryClient) {
   void queryClient.invalidateQueries({ queryKey: ADMIN_OAUTH_APPS_KEY })
   void queryClient.invalidateQueries({ queryKey: ENABLED_OAUTH_APPS_KEY })
+  // Which app a plugin's slot resolves to (plugin page, S4).
+  void queryClient.invalidateQueries({ queryKey: [OAUTH_APP_MATCH_KEY] })
 }
 
 export function useAdminOauthApps() {

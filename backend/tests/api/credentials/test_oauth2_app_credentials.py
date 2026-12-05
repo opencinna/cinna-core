@@ -245,7 +245,7 @@ def test_granted_email_falls_back_to_preferred_username(
     meta = get_oauth_metadata(client, uh, cred["id"])
     assert meta["user_email"] == "jdoe"
     assert meta["identity"]["email"] is None
-    assert meta["identity"]["company_name"] == "ShowHeroes"
+    assert meta["identity"]["company_name"] == "Example Co"
 
 
 def test_app_without_userinfo_endpoint_stores_empty_identity(

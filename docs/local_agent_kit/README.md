@@ -32,6 +32,7 @@ Kit version `{{KIT_VERSION}}` · contract version in `CONTRACT_VERSION` · insta
 | `assistants/cinna-desktop.md` | You are the assistant building agents inside Cinna Desktop. |
 | `assistants/other.md` | You are anything else. |
 | `schema/cinna-agent.schema.json` | You need the exact manifest contract. |
+| `schema/cinna-plugin.schema.json` | You author a marketplace plugin that declares credential slots in `.cinna-plugin/plugin.json` (guide 08). |
 | `protocols/tasks.schema.json` | You implement a host's `cinna` task tools, or need their exact names and schemas — the Cinna Task Protocol. |
 | `skills/cinna-tasks/` | The skill that teaches agents the task protocol. Hosts deliver it; it is not part of an agent folder. |
 | `protocols/artifacts.schema.json` | You implement a host's `artifacts_publish` tool on the same `cinna` server, or need its exact schema. |

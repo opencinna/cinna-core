@@ -317,13 +317,14 @@ export function slotOutcomeStatus(
 export function slotOutcomeSummary(
   items: ReadonlyArray<ProvisionState>,
   phase: SlotPhase,
+  noun: "skill" | "plugin" = "skill",
 ): string {
   const count = countSlotsNeedingSetup(items)
   if (count === 0) return "Ready to use on this agent."
   if (phase === "preview") {
     return `${count} ${plural(count, "needs", "need")} setup after install.`
   }
-  return `${count} ${plural(count, "credential needs", "credentials need")} setup before the skill can use ${plural(count, "it", "them")}.`
+  return `${count} ${plural(count, "credential needs", "credentials need")} setup before the ${noun} can use ${plural(count, "it", "them")}.`
 }
 
 /** The Addons row's dot label for `status_code === "credential_missing"`. */

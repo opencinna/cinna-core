@@ -42,6 +42,14 @@ it by path::
     pem = credential_file_bytes("client-cert")          # the bytes, no file written
     ctx.load_cert_chain(credential_file_path("client-cert"))
 
+An OAuth slot (Google, ``oauth2_app``) is used through a fresh access token,
+asked for right before each batch, never held::
+
+    from cinna_credentials import access_token, require_credential
+
+    odoo = require_credential("odoo")              # identity, agent_params, api_base_url
+    tok = access_token("odoo", min_ttl=300)        # slot name, service URI or credential id
+
 Call another agent's REST API through an issued ``agent_api`` key::
 
     from cinna_credentials import agent_api_session
@@ -70,7 +78,7 @@ from pathlib import Path
 from typing import Any
 
 AGENT_ROOT = Path(__file__).resolve().parents[1]
-HELPER_VERSION = "1.30.0"
+HELPER_VERSION = "1.35.0"
 CLOUD_CREDENTIALS = AGENT_ROOT / "credentials" / "credentials.json"
 LOCAL_ENV = AGENT_ROOT / "credentials" / ".env"
 MANIFEST = AGENT_ROOT / "cinna-agent.json"
@@ -437,6 +445,204 @@ def require_slot(slot: str, credential_type: str | None = None) -> dict:
             raise CredentialError(f"credential slot {slot!r} is unavailable: {hint}.")
         raise CredentialError(f"credential slot {slot!r} is not configured. Attach a filled credential to this agent.")
     return result
+
+
+# --- OAuth access tokens (contract 1.35.0) -------------------------------------
+#
+# The local stand-in for the cloud SDK's ``credentials.access_token``: same
+# signature, same min_ttl clamp, same error codes. Cinna Desktop serves the
+# refresh at ``$CINNA_CREDENTIALS_TOKEN_URL/{id}/access-token`` with the
+# ``$CINNA_CREDENTIALS_TOKEN`` bearer, the body and answers of the platform's
+# ``POST /api/v1/agent/credentials/{id}/access-token``.
+
+TOKEN_URL_ENV = "CINNA_CREDENTIALS_TOKEN_URL"
+TOKEN_REQUEST_TIMEOUT_SECONDS = 20
+#: Mirrors the platform's ``OAUTH_ON_DEMAND_MAX_MIN_TTL_SECONDS`` default.
+MAX_MIN_TTL_SECONDS = 1800
+_IN_PROGRESS_RETRY_DELAY_SECONDS = 1.5
+
+_REFRESH_ERROR_MESSAGES = {
+    "credential_not_linked": (
+        "credential '{cid}' is not attached to this agent. Fix: attach it in Cinna."
+    ),
+    "not_refreshable": (
+        "credential '{cid}' is not an OAuth credential, so it has no access token to fetch."
+    ),
+    "pending_authorization": (
+        "the account behind credential '{cid}' has not been connected yet. "
+        "Fix: ask the user to authorize it in Cinna."
+    ),
+    "reauthorization_required": (
+        "the OAuth provider no longer accepts the authorization for credential '{cid}'. "
+        "Fix: ask the user to re-authorize it in Cinna."
+    ),
+    "provider_error": (
+        "the OAuth provider could not issue a new access token for credential '{cid}' "
+        "right now. Try again in a minute."
+    ),
+    "oauth_not_configured": (
+        "OAuth is not configured on the platform, so the token for credential '{cid}' "
+        "cannot be refreshed. Ask a platform administrator."
+    ),
+    "oauth_app_disabled": (
+        "the OAuth application behind credential '{cid}' is disabled by an "
+        "administrator, so no access token can be issued. Tell the user."
+    ),
+    "refresh_in_progress": (
+        "another refresh of credential '{cid}' is in progress. Try again in a few seconds."
+    ),
+    "unauthorized": (
+        "Cinna did not accept this agent's token request for credential '{cid}' "
+        "(the agent is not held by a Cinna turn right now)."
+    ),
+    "unavailable": (
+        "no fresh access token for credential '{cid}': Cinna could not be reached "
+        "and the delivered token has expired. Run it from Cinna Desktop, or try again shortly."
+    ),
+}
+
+
+class CredentialRefreshError(CredentialError):
+    """An OAuth access token could not be obtained.
+
+    ``code`` is one of the cloud SDK's codes (``credential_not_linked``,
+    ``not_refreshable``, ``reauthorization_required``, ``provider_error``,
+    ``refresh_in_progress``, ``oauth_not_configured``, ``oauth_app_disabled``,
+    ``unauthorized``, ``unavailable``) or the entry's refusal reason (e.g.
+    ``pending_authorization``). ``str(exc)`` is written for a person: relay it.
+    A :class:`CredentialError`, so ``except CredentialError`` catches it.
+    """
+
+    def __init__(self, code: str, credential_id: str, message: str | None = None):
+        super().__init__(code, credential_id)
+        self.code = code
+        self.credential_id = credential_id
+        self._message = message
+
+    def __str__(self) -> str:
+        if self._message:
+            return f"{self.code}: {self._message}"
+        template = _REFRESH_ERROR_MESSAGES.get(
+            self.code, "could not get an access token for credential '{cid}' ({code})."
+        )
+        return f"{self.code}: " + template.format(cid=self.credential_id, code=self.code)
+
+
+class _TokenEndpointUnavailable(Exception):
+    """The token endpoint could not answer; the caller may fall back."""
+
+
+def _token_entry(credential_id: str) -> dict | None:
+    """The entry ``credential_id`` names: its id, its display name (as the cloud
+    SDK resolves it), then a declared slot name or service URI (local only)."""
+    _broker_cache.clear()  # a token read always takes the broker's current answer
+    entries = _entries(credential_id)
+    for entry in entries:
+        if str(entry.get("id")) == credential_id or entry.get("name") == credential_id:
+            return entry
+    for candidates in _candidate_groups(credential_id):
+        if candidates:
+            usable = [e for e in candidates if not e.get("is_placeholder")
+                      and not e.get("unavailable_reason")]
+            return (usable or candidates)[0]
+    return None
+
+
+def _fetch_access_token(credential_id: str, min_ttl: int, known_expires_at: int | None) -> str:
+    """POST to Cinna Desktop's token endpoint (environment read now)."""
+    base_url = os.environ.get(TOKEN_URL_ENV, "").strip()
+    bearer = os.environ.get(BROKER_TOKEN_ENV, "").strip()
+    if not (base_url and bearer):
+        raise _TokenEndpointUnavailable("no token endpoint")
+    if urllib.parse.urlsplit(base_url).scheme.lower() not in ("http", "https"):
+        raise _TokenEndpointUnavailable(f"{TOKEN_URL_ENV} is not an http(s) URL")
+    url = f"{base_url.rstrip('/')}/{urllib.parse.quote(credential_id, safe='')}/access-token"
+    request = urllib.request.Request(
+        url,
+        data=json.dumps({"min_ttl": min_ttl, "known_expires_at": known_expires_at}).encode("utf-8"),
+        method="POST",
+        headers={"Content-Type": "application/json"},
+    )
+    request.add_unredirected_header("Authorization", f"Bearer {bearer}")
+    try:
+        with _BROKER_OPENER.open(request, timeout=TOKEN_REQUEST_TIMEOUT_SECONDS) as resp:
+            body = json.loads(resp.read().decode("utf-8"))
+    except urllib.error.HTTPError as err:
+        try:
+            raw = err.read() or b""
+        except (OSError, http.client.HTTPException):
+            raw = b""
+        finally:
+            err.close()
+        if err.code == 423:
+            raise CredentialLocked(_locked_message(
+                credential_id, "the user declined or did not unlock Cinna in time")) from None
+        if err.code in (401, 403):
+            raise CredentialRefreshError("unauthorized", credential_id) from None
+        try:
+            detail = json.loads(raw.decode("utf-8")).get("detail")
+        except (AttributeError, UnicodeDecodeError, ValueError):
+            detail = None
+        code = detail.get("code") if isinstance(detail, dict) else None
+        if not isinstance(code, str) or not code:
+            raise _TokenEndpointUnavailable(f"HTTP {err.code}") from None
+        message = detail.get("message") if code == "provider_error" else None
+        raise CredentialRefreshError(
+            code, credential_id, message if isinstance(message, str) else None) from None
+    except (urllib.error.URLError, OSError, ValueError, http.client.HTTPException) as err:
+        raise _TokenEndpointUnavailable(type(err).__name__) from None
+    token = body.get("access_token") if isinstance(body, dict) else None
+    if not isinstance(token, str) or not token:
+        raise _TokenEndpointUnavailable("the answer had no access token")
+    return token
+
+
+def access_token(credential_id: str, *, min_ttl: int = 300) -> str:
+    """Return an OAuth access token (Google or ``oauth2_app``) valid for at least
+    ``min_ttl`` seconds (clamped to 0..1800), as the cloud SDK's
+    ``credentials.access_token`` does.
+
+    ``credential_id`` is the credential's id or display name, as in the cloud;
+    locally a declared slot name or service URI works too. Uses the delivered
+    token when it has more than ``min_ttl`` left (no network); otherwise asks
+    Cinna Desktop (``CINNA_CREDENTIALS_TOKEN_URL``). When Cinna cannot be asked
+    or reached, the delivered token is returned while it has not expired.
+    Call it again right before a long batch instead of holding one token. Never
+    logs the token. Raises :class:`CredentialRefreshError` (relay ``str(exc)``)
+    and, with Credentials Lock on, :class:`CredentialLocked`.
+    """
+    cid = str(credential_id)
+    min_ttl = max(0, min(int(min_ttl), MAX_MIN_TTL_SECONDS))
+    entry = _token_entry(cid)
+    if entry is None:
+        raise CredentialRefreshError("credential_not_linked", cid)
+    data = entry.get("credential_data")
+    data = data if isinstance(data, dict) else {}
+    local_token = data.get("access_token")
+    expires_at = data.get("expires_at")
+    remaining = expires_at - time.time() if isinstance(expires_at, (int, float)) else None
+    if local_token and remaining is not None and remaining > min_ttl:
+        return local_token
+
+    real_id = str(entry.get("id") or cid)
+    known_expires_at = int(expires_at) if isinstance(expires_at, (int, float)) else None
+    try:
+        try:
+            token = _fetch_access_token(real_id, min_ttl, known_expires_at)
+        except CredentialRefreshError as err:
+            if err.code != "refresh_in_progress":
+                raise
+            time.sleep(_IN_PROGRESS_RETRY_DELAY_SECONDS)  # one short retry
+            token = _fetch_access_token(real_id, min_ttl, known_expires_at)
+        _broker_cache.clear()  # never shadow a renewed token with an older answer
+        return token
+    except _TokenEndpointUnavailable:
+        if local_token and remaining is not None and remaining > 0:
+            return local_token
+        reason = entry.get("unavailable_reason")
+        if isinstance(reason, str) and reason:
+            raise CredentialRefreshError(reason, real_id) from None
+        raise CredentialRefreshError("unavailable", real_id) from None
 
 
 def _candidate_groups(name: str) -> tuple[list[dict], ...]:

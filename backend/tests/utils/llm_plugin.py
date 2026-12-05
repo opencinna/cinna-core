@@ -39,8 +39,16 @@ def create_marketplace(
     marketplace_type: str | None = None,
     access_mode: str | None = "allow_all",
     expected_status: int = 200,
+    run_initial_sync: bool = False,
 ) -> dict:
     """Register a plugin marketplace. Superuser-only route.
+
+    The route schedules the first sync as a FastAPI background task
+    (``run_marketplace_sync``), which the TestClient runs right after the
+    response — against the real git clone. By default that task is replaced by
+    a no-op, so the marketplace stays as created and the test drives its own
+    ``sync_marketplace(populate=...)``. Pass ``run_initial_sync=True`` only
+    with the clone stubbed (``stubbed_clone``) around the call.
 
     ``marketplace_type`` is the repository format (``claude`` | ``codex`` |
     ``skills``). Omitted, the route's own default (``claude``) applies, so an
@@ -57,9 +65,15 @@ def create_marketplace(
         payload["access_mode"] = access_mode
     if marketplace_type is not None:
         payload["type"] = marketplace_type
-    r = client.post(
-        f"{PLUGINS_BASE}/marketplaces", headers=superuser_headers, json=payload
-    )
+    if run_initial_sync:
+        r = client.post(
+            f"{PLUGINS_BASE}/marketplaces", headers=superuser_headers, json=payload
+        )
+    else:
+        with patch("app.api.routes.llm_plugins.run_marketplace_sync"):
+            r = client.post(
+                f"{PLUGINS_BASE}/marketplaces", headers=superuser_headers, json=payload
+            )
     assert r.status_code == expected_status, (
         f"create marketplace: expected {expected_status}, got "
         f"{r.status_code}: {r.text}"
@@ -600,6 +614,39 @@ def hold_snapshot_lease(db: Session, plugin_id: str, *, seconds: int = 3600) -> 
     db.commit()
 
 
+def make_components_pre_feature(db: Session, plugin_id: str) -> None:
+    """Drop the credential keys from a row's ``components``, as a pre-feature sync wrote it.
+
+    A documented DB seam: rows analysed before credential slots existed have
+    no ``credentials`` / ``has_cinna_manifest`` / ``warnings`` keys, and no
+    endpoint can produce such a row any more.
+    """
+    row = _plugin_row(db, plugin_id)
+    components = dict(row.components or {})
+    for key in ("credentials", "has_cinna_manifest", "warnings"):
+        components.pop(key, None)
+    row.components = components
+    db.add(row)
+    db.commit()
+
+
+def make_link_pre_feature(db: Session, link_id: str) -> None:
+    """Null one install's frozen ``snapshot_credential_specs``, as a pre-feature install left it.
+
+    A documented DB seam, and a narrow one: links installed before credential
+    slots existed carry no frozen specs, and every install written since
+    freezes them, so the state is unreachable through any endpoint. Only the
+    model is imported, and only this one column is written.
+    """
+    from app.models.plugins.llm_plugin import AgentPluginLink
+
+    link = db.get(AgentPluginLink, uuid.UUID(str(link_id)))
+    assert link is not None, f"plugin link {link_id} not found"
+    link.snapshot_credential_specs = None
+    db.add(link)
+    db.commit()
+
+
 def expire_snapshot_lease(db: Session, plugin_id: str) -> None:
     """Move a row's lease into the past (a worker that died / a backoff elapsed)."""
     from datetime import UTC, datetime, timedelta
@@ -678,3 +725,109 @@ def get_plugin_archive(
         headers=headers,
         params={"sha256": sha256} if sha256 is not None else {},
     )
+
+
+# ── Plugin credential slots and the env archive (credential-slots plan §3) ───
+
+
+def cinna_plugin_files(
+    name: str,
+    credentials: list[dict] | None = None,
+    *,
+    skill_credentials: dict[str, list[dict]] | None = None,
+) -> dict[str, str]:
+    """Files of a local claude plugin under ``plugins/<name>/``.
+
+    ``credentials`` go into ``.cinna-plugin/plugin.json`` (``schema: 1``);
+    ``skill_credentials`` maps a skill name to the ``credentials:`` block of
+    its ``SKILL.md``. A command is always present so the entry has components.
+    """
+    import json
+
+    files: dict[str, str] = {f"plugins/{name}/commands/go.md": "# go\n"}
+    if credentials is not None:
+        files[f"plugins/{name}/.cinna-plugin/plugin.json"] = json.dumps(
+            {"schema": 1, "credentials": credentials}
+        )
+    for skill, creds in (skill_credentials or {}).items():
+        front = f"name: {skill}\ndescription: Does {skill} things.\n"
+        if creds:
+            front += "credentials:\n"
+            for c in creds:
+                front += f"  - slot: {c['slot']}\n    type: {c['type']}\n"
+                if c.get("description"):
+                    front += f"    description: {c['description']}\n"
+        files[f"plugins/{name}/skills/{skill}/SKILL.md"] = f"---\n{front}---\n\n# {skill}\n"
+    return files
+
+
+def get_plugin_install_preview(
+    client: TestClient,
+    headers: dict[str, str],
+    agent_id: str,
+    plugin_id: str,
+    *,
+    expected_status: int = 200,
+) -> dict:
+    """GET ``/llm-plugins/agents/{agent_id}/plugins/install-preview?plugin_id=``."""
+    r = client.get(
+        f"{PLUGINS_BASE}/agents/{agent_id}/plugins/install-preview",
+        headers=headers,
+        params={"plugin_id": plugin_id},
+    )
+    assert r.status_code == expected_status, (
+        f"install preview: expected {expected_status}, got {r.status_code}: {r.text}"
+    )
+    return r.json()
+
+
+def get_env_plugin_archive(
+    client: TestClient,
+    headers: dict[str, str],
+    plugin_id: str,
+    sha256: str | None,
+):
+    """GET ``/llm-plugins/env/plugins/{id}/archive`` — the raw response."""
+    return client.get(
+        f"{PLUGINS_BASE}/env/plugins/{plugin_id}/archive",
+        headers=headers,
+        params={"sha256": sha256} if sha256 is not None else {},
+    )
+
+
+def age_marketplace_status(
+    db: Session,
+    marketplace_id: str,
+    *,
+    status: str,
+    sync_started_ago_minutes: float | None = None,
+    created_ago_minutes: float | None = None,
+    clear_sync_markers: bool = False,
+) -> None:
+    """Put a marketplace row into a status it was left in *minutes ago*.
+
+    A documented DB seam, and a narrow one: ``repair_stale_status`` acts on
+    rows a killed server left behind (``syncing`` for longer than 15 minutes,
+    ``pending`` and never synced for longer than 2). Real time cannot pass in a
+    test and no endpoint writes a back-dated ``sync_started_at`` /
+    ``created_at``, so the state is unreachable through the API. Only the model
+    is imported; only status, ``sync_started_at``, ``created_at`` and (with
+    ``clear_sync_markers``) ``last_sync_at`` / ``sync_started_at`` are written.
+    """
+    from datetime import UTC, datetime, timedelta
+
+    from app.models.plugins.llm_plugin import LLMPluginMarketplace
+
+    marketplace = db.get(LLMPluginMarketplace, uuid.UUID(str(marketplace_id)))
+    assert marketplace is not None, f"marketplace {marketplace_id} not found"
+    now = datetime.now(UTC)
+    marketplace.status = status
+    if clear_sync_markers:
+        marketplace.last_sync_at = None
+        marketplace.sync_started_at = None
+    if sync_started_ago_minutes is not None:
+        marketplace.sync_started_at = now - timedelta(minutes=sync_started_ago_minutes)
+    if created_ago_minutes is not None:
+        marketplace.created_at = now - timedelta(minutes=created_ago_minutes)
+    db.add(marketplace)
+    db.commit()

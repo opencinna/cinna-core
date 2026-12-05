@@ -1,5 +1,6 @@
 import { Label } from "@/components/ui/label"
 import { Textarea } from "@/components/ui/textarea"
+import { OAuthAppMatchUrisField } from "./OAuthAppMatchUrisField"
 import { FieldError, OAuthAppTextField } from "./OAuthAppTextField"
 import type { OAuthAppDraft, OAuthAppErrors } from "./oauthAppDraft"
 
@@ -8,11 +9,13 @@ interface OAuthAppListingFieldsProps {
   onChange: (patch: Partial<OAuthAppDraft>) => void
   errors: OAuthAppErrors
   idPrefix: string
+  mode: "create" | "edit"
 }
 
 /**
  * What users and agents see: the name users pick from, its description, the
- * API base URL and the agent parameters agents read. The Add wizard's step 3
+ * API base URL, the URLs that route plugin credential slots here, and the
+ * agent parameters agents read. The Add wizard's step 3
  * and the Edit Sheet's Listing section.
  */
 export function OAuthAppListingFields({
@@ -20,6 +23,7 @@ export function OAuthAppListingFields({
   onChange,
   errors,
   idPrefix,
+  mode,
 }: OAuthAppListingFieldsProps) {
   const id = (name: string) => `${idPrefix}-${name}`
   return (
@@ -54,6 +58,13 @@ export function OAuthAppListingFields({
         error={errors.apiBaseUrl}
         help="Where agents send API calls with the granted token."
         mono
+      />
+      <OAuthAppMatchUrisField
+        draft={draft}
+        onChange={onChange}
+        errors={errors}
+        idPrefix={idPrefix}
+        mode={mode}
       />
       <div className="grid min-w-0 gap-1.5">
         <Label htmlFor={id("agent-params")}>Agent parameters</Label>

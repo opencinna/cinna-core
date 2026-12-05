@@ -1870,9 +1870,12 @@ class AgentEnvService:
         Steps:
           1. Write ``plugins/manifest.json`` (the persisted SSOT).
           2. For each entry ensure files are present at the pinned ref:
-             - ``marketplace``: git clone @ ref into /tmp, copy subdir into
-               ``plugins/<mkt>/<plugin>/``; skip when the ``.cinna_plugin_ref``
-               marker already matches the ref.
+             - ``marketplace``: with ``archive`` coordinates, download the
+               sync-time snapshot from the backend with this env's token,
+               verify its sha256 and safe-extract it (git as the fallback);
+               otherwise git clone @ ref into /tmp, copy subdir into
+               ``plugins/<mkt>/<plugin>/``. Skip when the ``.cinna_plugin_ref``
+               marker already matches the ref (digest or commit).
              - ``bundle``: verify snapshot-seeded files exist (no git fetch).
              - ``catalog``: download the pinned skill-package revision archive
                from the backend with this env's token, verify its sha256, and
@@ -2034,7 +2037,132 @@ class AgentEnvService:
     def _ensure_marketplace_plugin(
         self, plugin_dir: Path, entry: dict
     ) -> tuple[str, Optional[str]]:
-        """Ensure a marketplace plugin's files exist on disk at the pinned ref.
+        """Ensure a marketplace plugin's files exist on disk.
+
+        An entry carrying ``archive`` coordinates installs from the backend's
+        sync-time snapshot (no git, no repository key in the container); one
+        without them — an older backend — clones from ``git``. When the
+        archive cannot be installed and the entry also has ``git``, the clone
+        is tried; the archive error is reported only if that fails too.
+        """
+        archive = entry.get("archive") or {}
+        if not (archive.get("url") and archive.get("sha256") and archive.get("ref")):
+            return self._ensure_marketplace_git_plugin(plugin_dir, entry)
+
+        status, error = self._ensure_marketplace_archive_plugin(
+            plugin_dir, entry, archive
+        )
+        if status != "failed" or not (entry.get("git") or {}).get("url"):
+            return status, error
+
+        logger.warning(
+            "Plugin %s: archive install failed (%s); falling back to git",
+            plugin_dir.name, error,
+        )
+        git_status, git_error = self._ensure_marketplace_git_plugin(
+            plugin_dir, entry
+        )
+        if git_status != "failed" or git_error == self._MANIFEST_WRITE_FAILED:
+            return git_status, git_error
+        return "failed", f"{git_error} (archive: {error})"
+
+    def _ensure_marketplace_archive_plugin(
+        self, plugin_dir: Path, entry: dict, archive: dict
+    ) -> tuple[str, Optional[str]]:
+        """Materialize a marketplace plugin from its sync-time archive.
+
+        Same steps as the catalog install: skip when the on-disk marker names
+        this digest (content-addressed, so the marker can be trusted); download
+        with this environment's token; verify the sha256; safe-extract into
+        staging. A ``claude`` / ``codex`` archive holds ``<plugin-name>/<rel>``
+        and that single top-level directory is stripped; a ``skills`` archive
+        already has the ``skills/<name>/`` layout. Then the manifest
+        normaliser runs, exactly as after a clone, before the swap.
+        """
+        import shutil as _shutil
+        import tarfile
+        import tempfile
+
+        ref = archive["ref"]
+        marker = plugin_dir / self._PLUGIN_REF_MARKER
+        if plugin_dir.exists() and marker.exists():
+            try:
+                already_at_ref = marker.read_text(encoding="utf-8").strip() == ref
+            except OSError:
+                already_at_ref = False  # unreadable marker → re-download
+            if already_at_ref:
+                manifest_error = self._ensure_plugin_manifest(
+                    plugin_dir, entry, ref=ref
+                )
+                if manifest_error:
+                    return "failed", manifest_error
+                return "skipped", None
+
+        data, error = self._download_verified_archive(
+            archive["url"], (archive.get("sha256") or "").lower(), plugin_dir.name
+        )
+        if error:
+            return "failed", error
+
+        tmp = Path(tempfile.mkdtemp(prefix="cinna_plugin_"))
+        try:
+            extracted_root = tmp / "extract"
+            extracted_root.mkdir()
+            try:
+                with tarfile.open(fileobj=io.BytesIO(data), mode="r:gz") as tar:
+                    extracted = self._safe_extract_tar(tar, extracted_root)
+            except tarfile.TarError as e:
+                return "failed", f"Archive could not be read: {e}"
+            except ValueError as e:
+                return "failed", f"Archive rejected: {e}"
+            if extracted == 0:
+                return "failed", "Archive contained no usable files"
+
+            if self._plugin_type(entry) == self._PLUGIN_TYPE_SKILLS:
+                src = extracted_root
+            else:
+                top = list(extracted_root.iterdir())
+                if len(top) != 1 or not top[0].is_dir() or top[0].is_symlink():
+                    return "failed", (
+                        "Archive layout not recognised: expected one "
+                        "top-level plugin directory"
+                    )
+                src = top[0]
+
+            # The normaliser names a synthesised manifest after the directory,
+            # so the staged tree carries the final directory name.
+            staged = tmp / "stage" / plugin_dir.name
+            staged.parent.mkdir()
+            _shutil.move(str(src), str(staged))
+
+            # Before the swap: a tree the engine could not load must never
+            # replace the version already installed and working.
+            manifest_error = self._ensure_plugin_manifest(staged, entry, ref=ref)
+            if manifest_error:
+                return "failed", manifest_error
+
+            if plugin_dir.exists():
+                _shutil.rmtree(plugin_dir, ignore_errors=True)
+            plugin_dir.parent.mkdir(parents=True, exist_ok=True)
+            _shutil.move(str(staged), str(plugin_dir))
+
+            try:
+                (plugin_dir / self._PLUGIN_REF_MARKER).write_text(
+                    ref, encoding="utf-8"
+                )
+            except OSError as e:
+                logger.warning(f"Could not write plugin ref marker: {e}")
+
+            return "installed", None
+        except Exception as e:
+            return "failed", str(e)
+        finally:
+            _shutil.rmtree(tmp, ignore_errors=True)
+
+    def _ensure_marketplace_git_plugin(
+        self, plugin_dir: Path, entry: dict
+    ) -> tuple[str, Optional[str]]:
+        """Ensure a marketplace plugin's files exist on disk at the pinned git ref.
 
         Where the fetched tree lands depends on the entry's ``plugin_type``:
 
@@ -2299,55 +2427,11 @@ class AgentEnvService:
                     return "failed", manifest_error
                 return "skipped", None
 
-        token = current_agent_token()
-        env_id = os.getenv("ENV_ID")
-        if not token or not env_id:
-            return "failed", "Environment is not configured to reach the backend"
-
-        try:
-            import httpx
-        except ImportError:
-            return "failed", "httpx is not available in this environment"
-
-        headers = {
-            "Authorization": f"Bearer {token}",
-            "X-Agent-Env-Id": env_id,
-        }
-        chunks: list[bytes] = []
-        received = 0
-        try:
-            with httpx.Client(timeout=120.0, follow_redirects=False) as client:
-                # Streamed so the cap bounds MEMORY and not just the extraction:
-                # buffering first and measuring afterwards would let an
-                # oversized response be fully resident before it is refused.
-                with client.stream("GET", url, headers=headers) as response:
-                    if response.status_code != 200:
-                        return "failed", (
-                            f"Archive download failed with HTTP {response.status_code}"
-                        )
-                    for chunk in response.iter_bytes():
-                        received += len(chunk)
-                        if received > self._CATALOG_ARCHIVE_MAX_BYTES:
-                            limit_mb = self._CATALOG_ARCHIVE_MAX_BYTES // (1024 * 1024)
-                            return "failed", (
-                                f"Archive is larger than the {limit_mb} MB limit"
-                            )
-                        chunks.append(chunk)
-        except Exception as e:
-            return "failed", f"Archive download failed: {e}"
-
-        data = b"".join(chunks)
-
-        actual_sha = hashlib.sha256(data).hexdigest()
-        if actual_sha != expected_sha:
-            # Never extract unverified bytes: the whole trust story of a
-            # catalog skill is that the files match the revision the user
-            # installed.
-            logger.error(
-                "Catalog archive sha256 mismatch for %s (expected %s, got %s)",
-                plugin_dir.name, expected_sha, actual_sha,
-            )
-            return "failed", "Archive checksum mismatch — files were not installed"
+        data, error = self._download_verified_archive(
+            url, expected_sha, plugin_dir.name
+        )
+        if error:
+            return "failed", error
 
         staging = Path(tempfile.mkdtemp(prefix="cinna_skill_"))
         try:
@@ -2388,6 +2472,64 @@ class AgentEnvService:
             return "failed", str(e)
         finally:
             _shutil.rmtree(staging, ignore_errors=True)
+
+    def _download_verified_archive(
+        self, url: str, expected_sha: str, label: str
+    ) -> tuple[bytes, Optional[str]]:
+        """Download an archive with this environment's token and verify it.
+
+        Returns ``(data, None)`` or ``(b"", error)``. Streamed under
+        ``_CATALOG_ARCHIVE_MAX_BYTES`` so the cap bounds memory, and never
+        hands back bytes whose sha256 differs from ``expected_sha``: the whole
+        trust story of an archive install is that the files are exactly the
+        snapshot the user installed.
+        """
+        token = current_agent_token()
+        env_id = os.getenv("ENV_ID")
+        if not token or not env_id:
+            return b"", "Environment is not configured to reach the backend"
+
+        try:
+            import httpx
+        except ImportError:
+            return b"", "httpx is not available in this environment"
+
+        headers = {
+            "Authorization": f"Bearer {token}",
+            "X-Agent-Env-Id": env_id,
+        }
+        chunks: list[bytes] = []
+        received = 0
+        try:
+            with httpx.Client(timeout=120.0, follow_redirects=False) as client:
+                # Streamed so the cap bounds MEMORY and not just the extraction:
+                # buffering first and measuring afterwards would let an
+                # oversized response be fully resident before it is refused.
+                with client.stream("GET", url, headers=headers) as response:
+                    if response.status_code != 200:
+                        return b"", (
+                            f"Archive download failed with HTTP {response.status_code}"
+                        )
+                    for chunk in response.iter_bytes():
+                        received += len(chunk)
+                        if received > self._CATALOG_ARCHIVE_MAX_BYTES:
+                            limit_mb = self._CATALOG_ARCHIVE_MAX_BYTES // (1024 * 1024)
+                            return b"", (
+                                f"Archive is larger than the {limit_mb} MB limit"
+                            )
+                        chunks.append(chunk)
+        except Exception as e:
+            return b"", f"Archive download failed: {e}"
+
+        data = b"".join(chunks)
+        actual_sha = hashlib.sha256(data).hexdigest()
+        if actual_sha != expected_sha:
+            logger.error(
+                "Archive sha256 mismatch for %s (expected %s, got %s)",
+                label, expected_sha, actual_sha,
+            )
+            return b"", "Archive checksum mismatch — files were not installed"
+        return data, None
 
     def _safe_extract_tar(self, tar: "tarfile.TarFile", dest: Path) -> int:
         """Extract a tarball into ``dest``, refusing anything but plain files.

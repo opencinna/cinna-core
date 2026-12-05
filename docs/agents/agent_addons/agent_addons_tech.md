@@ -61,7 +61,7 @@ correct.
 | `skills` | `list[AddonSkillPublic]` | Local row: itself. Catalog row: its one skill. Plugin row: every skill it ships. Empty when the index could not be read |
 | `status` | `str` | `ok` \| `warning` \| `error` |
 | `status_code` | `str \| None` | The offending skill's issue code, or a link-level code: `orphan` / `source_unavailable` / `not_materialized` / `unverified` / `credential_missing`. Client sentences for the link-level codes live in `frontend/src/utils/addons.ts::LINK_STATUS_COPY` |
-| `credential_issues` | `list[AddonCredentialIssuePublic]` | `[]`. One `{slot, type, reason}` per credential slot that is not usable yet — for a catalog row the slots of its pinned revision, for any other non-orphan row the slots its skills declare (deduplicated by slot and type) — `reason` ∈ `not_linked` / `not_configured` / `access_revoked`. The client deep-links each one to the agent's Credentials tab |
+| `credential_issues` | `list[AddonCredentialIssuePublic]` | `[]`. One `{slot, type, reason, credential_id, oauth_app}` per credential slot that is not usable yet (`credential_id`: the placeholder, `not_configured` only; `oauth_app: OAuthAppRef \| None`: `oauth2_app` slots, resolved by `_CredentialIssueProjector` — the placeholder's `oauth_app_id`, else `rank_apps` first match) — for a catalog row the slots of its pinned revision, for a marketplace row with frozen specs (`AgentPluginLink.snapshot_credential_specs`) those specs, for any other non-orphan row the slots its skills declare (deduplicated by slot and type) — `reason` ∈ `not_linked` / `not_configured` / `access_revoked`. The client deep-links each one to the agent's Credentials tab |
 | `orphan` | `bool` | `False` |
 | `can_share` | `bool` | `False`. Local skills only |
 | `can_manage` | `bool` | `False` |
@@ -181,7 +181,7 @@ the second case. A catalog row's issues come from
 revision each link pins**, never the environment's skill index, so its status is
 identical for a pre-feature container and a fresh one.
 
-Every other non-orphan row — a local skill, a marketplace or bundle plugin — is
+A marketplace link that froze specs at install (`slot_index.specs_for_link(link.id)` non-empty) is judged the same way as a catalog row, from those specs (`SkillSlotIndex.build_for_agent` now also reads marketplace links; the index is built when any catalog or marketplace link exists), and the declarations pass skips it. Every other non-orphan row — a local skill, a bundle plugin or a marketplace plugin installed before specs were frozen — is
 judged once its skills are folded in, on the `(slot, type)` pairs those skills
 declare (deduplicated, so two skills of one plugin sharing a slot give one
 issue), through `slot_index.issues_for_declarations`. Its `SKILL.md` is the only

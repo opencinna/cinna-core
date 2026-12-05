@@ -14,6 +14,7 @@ from typing import Literal, Optional
 
 import sqlalchemy as sa
 from sqlalchemy import Column, Index, JSON
+from sqlalchemy.dialects.postgresql import JSONB
 from sqlmodel import Field, Relationship, SQLModel
 
 from app.models.skills.schemas import SkillCredentialProvisionPublic
@@ -48,6 +49,9 @@ class MarketplaceStatus(str, Enum):
     """Status of a plugin marketplace."""
 
     pending = "pending"
+    #: A sync is running (``sync_started_at`` says since when). Clients that
+    #: switch on the status treat unknown values as ``pending``.
+    syncing = "syncing"
     connected = "connected"
     error = "error"
     disconnected = "disconnected"
@@ -98,6 +102,9 @@ class LLMPluginMarketplace(LLMPluginMarketplaceBase, table=True):
         nullable=False,
         sa_column_kwargs={"server_default": "allow_all"},
     )
+    #: When the running (or last) sync started; a ``syncing`` row whose start
+    #: is too old is a killed run and gets repaired.
+    sync_started_at: Optional[datetime] = None
     created_at: datetime = Field(default_factory=lambda: datetime.now(UTC))
     updated_at: datetime = Field(default_factory=lambda: datetime.now(UTC))
 
@@ -125,6 +132,8 @@ class LLMPluginMarketplacePublic(SQLModel):
     status_message: Optional[str]
     last_sync_at: Optional[datetime]
     sync_commit_hash: Optional[str]
+    #: When the running (or last) sync started; set with ``status=syncing``.
+    sync_started_at: Optional[datetime] = None
     user_id: uuid.UUID
     access_mode: str = "allow_all"
     created_at: datetime
@@ -171,6 +180,62 @@ class LLMPluginMarketplacesPublic(SQLModel):
 
     data: list[LLMPluginMarketplacePublic]
     count: int
+
+
+#: Problem codes of the marketplace connection check. Clients treat an unknown
+#: code as a plain problem (message, no special control).
+MarketplaceCheckCode = Literal[
+    "https_with_ssh_key",
+    "branch_not_found",
+    "auth_failed",
+    "public_repo_over_ssh",
+    "repo_not_found",
+    "no_marketplace_manifest",
+    "timeout",
+    "ssh_key_not_found",
+    "egress_blocked",
+    "unreachable",
+]
+
+
+class MarketplaceCheckRequest(SQLModel):
+    """Body of ``POST /llm-plugins/marketplaces/check``.
+
+    Without ``id``: ``url`` is required, the rest default like create does.
+    With ``id``: the saved row fills every field the body leaves unset; a field
+    the body sets (including ``ssh_key_id: null``) wins over the saved value.
+    """
+
+    id: Optional[uuid.UUID] = None
+    url: Optional[str] = None
+    git_branch: Optional[str] = None
+    ssh_key_id: Optional[uuid.UUID] = None
+    type: Optional[MarketplaceType] = None
+
+
+class MarketplaceCheckFix(SQLModel):
+    """One-click fix: set ``field`` to ``value`` and check again."""
+
+    field: Literal["url", "git_branch"]
+    value: str
+    label: str
+
+
+class MarketplaceCheckProblem(SQLModel):
+    code: MarketplaceCheckCode
+    message: str
+    fix: Optional[MarketplaceCheckFix] = None
+
+
+class MarketplaceCheckResult(SQLModel):
+    """Connection check result: ``ok`` is ``not problems``."""
+
+    ok: bool
+    problems: list[MarketplaceCheckProblem] = Field(default_factory=list)
+    #: The remote's ``HEAD`` branch, when the remote could be listed.
+    default_branch: Optional[str] = None
+    #: Every ``refs/heads/*`` branch, sorted; empty when unlisted.
+    branches: list[str] = Field(default_factory=list)
 
 
 # =============================================================================
@@ -370,6 +435,27 @@ class PluginHooksComponent(SQLModel):
     events: list[str] = Field(default_factory=list)
 
 
+class PluginCredentialSlot(SQLModel):
+    """One credential slot a plugin declares (``.cinna-plugin/plugin.json`` or a skill)."""
+
+    slot: str
+    type: str
+    description: Optional[str] = None
+    #: ``"plugin"`` (``.cinna-plugin/plugin.json``) or ``"skill:<name>"``.
+    source: str
+
+
+class PluginComponentWarning(SQLModel):
+    """A problem found while reading a plugin that did not fail the entry.
+
+    Codes: ``cinna_manifest_invalid``, ``cinna_manifest_schema_unsupported``,
+    ``skill_credentials_invalid``.
+    """
+
+    code: str
+    message: str
+
+
 class PluginComponents(SQLModel):
     """What a marketplace entry's snapshot contains (README §3.1 ``components``)."""
 
@@ -379,6 +465,10 @@ class PluginComponents(SQLModel):
     hooks: Optional[PluginHooksComponent] = None
     mcp_servers: list[PluginMcpServer] = Field(default_factory=list)
     lsp_servers: list[str] = Field(default_factory=list)
+    #: Declared slots, not deduped (``merged_credential_slots`` merges them).
+    credentials: list[PluginCredentialSlot] = Field(default_factory=list)
+    has_cinna_manifest: bool = False
+    warnings: list[PluginComponentWarning] = Field(default_factory=list)
 
 
 class LLMPluginMarketplacePluginPublic(SQLModel):
@@ -661,6 +751,15 @@ class AgentPluginLink(AgentPluginLinkBase, table=True):
     snapshot_config: Optional[dict] = Field(default=None, sa_column=Column(JSON))
     installed_version: Optional[str] = None  # Version string at installation time
     installed_commit_hash: Optional[str] = None  # Git commit hash for reproducibility
+    #: Digest of the sync-time plugin archive this install was made from
+    #: (marketplace links). The env fetches exactly these bytes, and snapshot
+    #: pruning keeps every digest some link still pins.
+    installed_archive_sha256: Optional[str] = Field(default=None, max_length=64)
+    #: Credential specs provisioned at install (frozen ``slots_to_specs``
+    #: output), so uninstall releases exactly what install provisioned.
+    snapshot_credential_specs: Optional[list] = Field(
+        default=None, sa_column=Column(JSONB, nullable=True)
+    )
     created_at: datetime = Field(default_factory=lambda: datetime.now(UTC))
     updated_at: datetime = Field(default_factory=lambda: datetime.now(UTC))
 
@@ -812,6 +911,14 @@ class PluginSyncResponse(SQLModel):
     # only remedy that works (rebuild) instead of the one that never could
     # (restart) — and so it can say the link write itself was fine.
     unsupported_syncs: int = 0
-    # Catalog skill install only: what happened to each credential slot the
-    # installed revision requires. Empty for every other plugin operation.
+    # Catalog skill and marketplace plugin install: what happened to each
+    # credential slot the install requires (a marketplace item also carries
+    # ``source`` and ``oauth_app``). Empty for every other plugin operation.
     credential_provisioning: list[SkillCredentialProvisionPublic] = []
+
+
+class PluginInstallPreview(SQLModel):
+    """What installing a marketplace plugin would do for each credential slot."""
+
+    plugin_id: uuid.UUID
+    credentials: list[SkillCredentialProvisionPublic] = []

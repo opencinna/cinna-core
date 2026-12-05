@@ -174,7 +174,7 @@ Credentials automatically sync to running agent environments when:
 
 ### OAuth Refresh Rules
 
-- Refresh threshold: tokens expiring within 1800 seconds (30 minutes, `OAUTH_REFRESH_THRESHOLD_SECONDS`)
+- Refresh threshold: `OAUTH_REFRESH_THRESHOLD_SECONDS` (1800) for every OAuth type, plus a 300 s new-token guard; details in [OAuth Credentials](oauth_credentials.md)
 - Refresh runs on sync, per stream turn and in a background sweep; see [OAuth Credentials](oauth_credentials.md)
 - Refresh failures are recorded on the credential but don't block streaming (graceful degradation); a rejected refresh token stops automatic retries until re-authorization
 - Supported OAuth types: gmail_oauth, gmail_oauth_readonly, gdrive_oauth, gdrive_oauth_readonly, gcalendar_oauth, gcalendar_oauth_readonly, gmeet_oauth, gmeet_oauth_readonly, gtasks_oauth

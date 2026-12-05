@@ -835,6 +835,10 @@ class CredentialIssue:
     slot: str
     type: str
     reason: CredentialIssueReason
+    #: The placeholder to fill in when ``reason == "not_configured"``.
+    credential_id: uuid.UUID | None = None
+    #: That placeholder's OAuth app (``oauth2_app`` slots), when it has one.
+    oauth_app_id: uuid.UUID | None = None
 
 
 @dataclass(frozen=True)
@@ -846,12 +850,14 @@ class _SlotState:
 
 
 class SkillSlotIndex:
-    """How the credential slots of an agent's catalog skills stand.
+    """How the credential slots of an agent's catalog skills and plugins stand.
 
-    Built from the frozen specs of the revisions the agent's ``source=catalog``
-    links pin — never from the environment's skill index, which a pre-feature
-    container reports without credentials — and from the agent's linked
-    credentials. One instance answers the Addons row status, the readiness
+    Built from frozen specs — the revisions the agent's ``source=catalog``
+    links pin, and the ``snapshot_credential_specs`` a ``source=marketplace``
+    link froze at install or upgrade — never from the environment's skill
+    index, which a pre-feature container reports without credentials — and
+    from the agent's linked credentials. A marketplace link installed before
+    the column existed has no specs here until it is upgraded or reinstalled. One instance answers the Addons row status, the readiness
     gate's D1 exclusion and uninstall's released/retained split.
 
     A spec is satisfied when one of its candidates is filled in and either
@@ -892,20 +898,37 @@ class SkillSlotIndex:
     ) -> SkillSlotIndex:
         """Load the index with a constant number of queries (I11).
 
-        The agent's catalog links, their revisions' specs, the agent's linked
+        The agent's catalog and marketplace links (a marketplace link carries
+        its frozen specs), the catalog revisions' specs, the agent's linked
         credentials, the share rows of the foreign ones with the agent owner,
         and — only for an agent with an installed bundle revision — that
-        revision. The last three are skipped when no catalog link declares a
-        slot, unless ``with_declarations`` says the caller will also judge
+        revision. The last three are skipped when no link declares a slot, unless ``with_declarations`` says the caller will also judge
         declarations read from the skill index
         (:meth:`issues_for_declarations`).
         """
-        links = session.exec(
-            select(AgentPluginLink.id, AgentPluginLink.skill_package_revision_id).where(
+        rows = session.exec(
+            select(
+                AgentPluginLink.id,
+                AgentPluginLink.source,
+                AgentPluginLink.skill_package_revision_id,
+                AgentPluginLink.snapshot_credential_specs,
+            ).where(
                 AgentPluginLink.agent_id == agent.id,
-                AgentPluginLink.source == PluginSource.catalog,
+                col(AgentPluginLink.source).in_(
+                    [PluginSource.catalog, PluginSource.marketplace]
+                ),
             )
         ).all()
+        links = [
+            (link_id, revision_id)
+            for link_id, source, revision_id, _ in rows
+            if source == PluginSource.catalog
+        ]
+        plugin_specs = {
+            link_id: frozen
+            for link_id, source, _, frozen in rows
+            if source == PluginSource.marketplace
+        }
         revision_ids = {
             revision_id for _, revision_id in links if revision_id is not None
         }
@@ -925,6 +948,10 @@ class SkillSlotIndex:
             )
             for link_id, revision_id in links
         }
+        specs_by_link.update(
+            (link_id, SkillCredentialRequirements.parse_specs(frozen))
+            for link_id, frozen in plugin_specs.items()
+        )
         if not with_declarations and not any(specs_by_link.values()):
             return cls(
                 owner_id=agent.owner_id,
@@ -967,7 +994,7 @@ class SkillSlotIndex:
         return list(self._specs_by_link.get(link_id, []))
 
     def specs_except_link(self, link_id: uuid.UUID) -> list[ParsedCredentialSpec]:
-        """The specs of every other catalog link on the agent."""
+        """The specs of every other catalog or marketplace link on the agent."""
         return [
             parsed
             for other_link_id, specs in self._specs_by_link.items()
@@ -996,8 +1023,21 @@ class SkillSlotIndex:
         for slot, credential_type in declarations:
             state = self._slot_state(slot, credential_type)
             if state is not None and state.reason is not None:
+                placeholder = (
+                    next(
+                        (c for c in state.candidates if c.is_placeholder), None
+                    )
+                    if state.reason == "not_configured"
+                    else None
+                )
                 issues.append(
-                    CredentialIssue(slot=slot, type=credential_type, reason=state.reason)
+                    CredentialIssue(
+                        slot=slot,
+                        type=credential_type,
+                        reason=state.reason,
+                        credential_id=placeholder.id if placeholder else None,
+                        oauth_app_id=placeholder.oauth_app_id if placeholder else None,
+                    )
                 )
         return issues
 

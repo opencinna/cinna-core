@@ -309,7 +309,7 @@ def test_user_list_shows_only_enabled_apps_with_four_fields(
     client: TestClient, superuser_token_headers
 ) -> None:
     """
-    1. Enabled app listed with exactly {id, name, description, api_base_url}
+    1. Enabled app listed with exactly {id, name, description, api_base_url, match_uris}
     2. A disabled app is not listed; re-enabling lists it again
     3. No endpoint, client or agent_params data leaks to users
     """
@@ -329,10 +329,95 @@ def test_user_list_shows_only_enabled_apps_with_four_fields(
         "name": enabled["name"],
         "description": "Company ERP",
         "api_base_url": enabled["api_base_url"],
+        "match_uris": enabled["match_uris"],
     }
+    assert by_id[enabled["id"]]["match_uris"] == [enabled["api_base_url"]]
     for leaked in ("client_id", "token_endpoint", "agent_params", "odoo_test", CLIENT_SECRET):
         assert leaked not in r.text
 
     update_oauth_app(client, su, disabled["id"], enabled=True)
     ids = [a["id"] for a in client.get(OAUTH_APPS_URL, headers=uh).json()["data"]]
     assert disabled["id"] in ids
+
+
+def test_admin_issuer_and_match_uris_lifecycle(
+    client: TestClient, superuser_token_headers
+) -> None:
+    """
+    Plan: docs/plans/plugin_credential_slots_plan.md §1 (T3).
+      1. Create with issuer + api_base_url → match_uris defaults to both; issuer round-trips
+      2. Same host in issuer and api_base_url → one default entry (normalised dedupe)
+      3. An explicit list on create is kept (trimmed, deduped on the normalised form)
+      4. PATCH api_base_url leaves match_uris alone; PATCH null leaves it alone
+      5. PATCH a list replaces it; PATCH [] resets to [issuer, api_base_url]
+      6. PATCH issuer round-trips and drives the next reset
+      7. > 20 entries, an unnormalisable entry, a non-http issuer → 422 on create and PATCH
+    """
+    su = superuser_token_headers
+    issuer = "https://sso.example.com"
+    api = "https://api.example.com/v1"
+
+    # ── Phase 1: defaults from issuer + api_base_url ──────────────────
+    app = create_oauth_app(client, su, issuer=issuer, api_base_url=api)
+    assert app["issuer"] == issuer
+    assert app["match_uris"] == [issuer, api]
+    got = client.get(f"{ADMIN_OAUTH_APPS_URL}/{app['id']}", headers=su).json()
+    assert got["issuer"] == issuer and got["match_uris"] == [issuer, api]
+    listed = client.get(ADMIN_OAUTH_APPS_URL, headers=su).json()["data"]
+    assert next(a for a in listed if a["id"] == app["id"])["match_uris"] == [issuer, api]
+
+    # ── Phase 2: issuer equal to api_base_url (after normalisation) ───
+    same = create_oauth_app(
+        client, su, issuer="https://odoo.example.com", api_base_url="https://ODOO.example.com/"
+    )
+    assert same["match_uris"] == ["https://odoo.example.com"]
+    no_issuer = create_oauth_app(client, su, api_base_url=api)
+    assert no_issuer["issuer"] is None and no_issuer["match_uris"] == [api]
+
+    # ── Phase 3: explicit list kept ───────────────────────────────────
+    explicit = create_oauth_app(
+        client,
+        su,
+        issuer=issuer,
+        match_uris=[" https://do.example.com ", "do.example.com/", "erp.example.com:8069"],
+    )
+    assert explicit["match_uris"] == ["https://do.example.com", "erp.example.com:8069"]
+
+    # ── Phase 4: api_base_url edit (and null) leaves match_uris ───────
+    moved = update_oauth_app(client, su, app["id"], api_base_url="https://api2.example.com")
+    assert moved["api_base_url"] == "https://api2.example.com"
+    assert moved["match_uris"] == [issuer, api]
+    assert update_oauth_app(client, su, app["id"], match_uris=None)["match_uris"] == [issuer, api]
+
+    # ── Phase 5: replace, then reset with [] ──────────────────────────
+    replaced = update_oauth_app(client, su, app["id"], match_uris=["https://x.example.com/a"])
+    assert replaced["match_uris"] == ["https://x.example.com/a"]
+    reset = update_oauth_app(client, su, app["id"], match_uris=[])
+    assert reset["match_uris"] == [issuer, "https://api2.example.com"]
+
+    # ── Phase 6: issuer edit round-trips and feeds the next reset ─────
+    new_issuer = "https://login.example.com"
+    reissued = update_oauth_app(client, su, app["id"], issuer=new_issuer)
+    assert reissued["issuer"] == new_issuer
+    assert reissued["match_uris"] == [issuer, "https://api2.example.com"]
+    reset = update_oauth_app(client, su, app["id"], match_uris=[])
+    assert reset["match_uris"] == [new_issuer, "https://api2.example.com"]
+
+    # ── Phase 7: validation ───────────────────────────────────────────
+    too_many = [f"https://h{i}.example.com" for i in range(21)]
+    for body in (
+        {"match_uris": too_many},
+        {"match_uris": ["https://"]},
+        {"match_uris": ["a.example.com/" + "x" * 2048]},
+        {"issuer": "ftp://sso.example.com"},
+    ):
+        r = client.post(ADMIN_OAUTH_APPS_URL, headers=su, json=oauth_app_payload(**body))
+        assert r.status_code == 422, (body, r.text)
+        r = client.patch(f"{ADMIN_OAUTH_APPS_URL}/{app['id']}", headers=su, json=body)
+        assert r.status_code == 422, (body, r.text)
+    exactly_20 = create_oauth_app(client, su, match_uris=too_many[:20])
+    assert len(exactly_20["match_uris"]) == 20
+    # The rejected PATCHes changed nothing.
+    final = client.get(f"{ADMIN_OAUTH_APPS_URL}/{app['id']}", headers=su).json()
+    assert final["match_uris"] == [new_issuer, "https://api2.example.com"]
+    assert final["issuer"] == new_issuer

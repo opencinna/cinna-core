@@ -1,14 +1,15 @@
 import { zodResolver } from "@hookform/resolvers/zod"
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
+import { useMutation, useQueryClient } from "@tanstack/react-query"
 import { Plus } from "lucide-react"
-import { useState } from "react"
+import { useEffect, useState } from "react"
 import { useForm } from "react-hook-form"
 import { z } from "zod"
 
 import {
   type LLMPluginMarketplaceCreate,
   LlmPluginsService,
-  SshKeysService,
+  type MarketplaceCheckFix,
+  type SSHKeyPublic,
 } from "@/client"
 import { AdvancedDisclosure } from "@/components/Common/AdvancedDisclosure"
 import { Button } from "@/components/ui/button"
@@ -41,6 +42,12 @@ import {
   SelectValue,
 } from "@/components/ui/select"
 import useCustomToast from "@/hooks/useCustomToast"
+import {
+  checkOutcomeOk,
+  checkOutcomeProblemCount,
+  type MarketplaceCheckOutcome,
+  useMarketplaceCheck,
+} from "@/hooks/useMarketplaceCheck"
 import { handleError } from "@/utils"
 import {
   MARKETPLACE_ACCESS_MODE_VALUES,
@@ -49,6 +56,13 @@ import {
   marketplaceFormatHelp,
 } from "@/utils/marketplace"
 import { MarketplaceAccessModeField } from "./MarketplaceAccessModeField"
+import { ConnectionCheckResult } from "./MarketplaceConnection/ConnectionCheckResult"
+import {
+  type MarketplaceCheckValues,
+  problemsNeedAdvanced,
+} from "./MarketplaceConnection/connectionValues"
+import { MarketplaceKeyField } from "./MarketplaceConnection/MarketplaceKeyField"
+import { ProceedWithProblemsDialog } from "./MarketplaceConnection/ProceedWithProblemsDialog"
 
 // Validates both HTTPS and SSH git URLs
 const gitUrlPattern = /^(https?:\/\/.+|git@[^:]+:.+)$/
@@ -77,7 +91,10 @@ const formSchema = z.object({
       }
       return value
     }),
-  ssh_key_id: z.string().optional(),
+  // Empty = the repository's default branch (the check reports it, and the
+  // create sends it so the first sync reads the branch the check read).
+  git_branch: z.string().optional(),
+  ssh_key_id: z.string().nullable().optional(),
 })
 
 type FormValues = z.input<typeof formSchema>
@@ -87,12 +104,16 @@ const AddMarketplace = () => {
   const [isOpen, setIsOpen] = useState(false)
   const queryClient = useQueryClient()
   const { showSuccessToast, showErrorToast } = useCustomToast()
-
-  const { data: sshKeys } = useQuery({
-    queryKey: ["ssh-keys"],
-    queryFn: () => SshKeysService.readSshKeys(),
-    enabled: isOpen,
-  })
+  const checker = useMarketplaceCheck()
+  // The key "New key…" created in this dialog (S6): its public key shows
+  // under the select, and `auth_failed` reads as "not added yet".
+  const [generatedKey, setGeneratedKey] = useState<SSHKeyPublic | null>(null)
+  // Which footer action the running check belongs to ("Checking…" label).
+  const [checkingVia, setCheckingVia] = useState<"check" | "add" | null>(null)
+  const [confirmData, setConfirmData] = useState<FormData | null>(null)
+  // Advanced stays open once a problem pointed into it, even after its fix
+  // hides the block: the field the admin just changed must not vanish.
+  const [keepAdvancedOpen, setKeepAdvancedOpen] = useState(false)
 
   const form = useForm<FormValues, unknown, FormData>({
     resolver: zodResolver(formSchema),
@@ -102,19 +123,46 @@ const AddMarketplace = () => {
       url: "",
       type: "claude",
       access_mode: undefined,
-      ssh_key_id: undefined,
+      git_branch: "",
+      ssh_key_id: null,
     },
   })
+
+  const readCheckValues = (): MarketplaceCheckValues => {
+    const v = form.getValues()
+    return {
+      url: v.url ?? "",
+      git_branch: v.git_branch ?? "",
+      ssh_key_id: v.ssh_key_id ?? null,
+      type: v.type,
+    }
+  }
+  const [url, gitBranch, sshKeyId, type] = form.watch([
+    "url",
+    "git_branch",
+    "ssh_key_id",
+    "type",
+  ])
+  const outcome = checker.outcomeFor({
+    url: url ?? "",
+    git_branch: gitBranch ?? "",
+    ssh_key_id: sshKeyId ?? null,
+    type,
+  })
+  const needsAdvanced =
+    outcome !== null &&
+    "result" in outcome &&
+    problemsNeedAdvanced(outcome.result.problems ?? [])
+  useEffect(() => {
+    if (needsAdvanced) setKeepAdvancedOpen(true)
+  }, [needsAdvanced])
 
   const mutation = useMutation({
     mutationFn: (data: LLMPluginMarketplaceCreate) =>
       LlmPluginsService.createMarketplace({ requestBody: data }),
     onSuccess: () => {
-      showSuccessToast(
-        "Marketplace created successfully. Syncing repository...",
-      )
-      form.reset()
-      setIsOpen(false)
+      showSuccessToast("Marketplace added. Syncing…")
+      handleOpenChange(false)
     },
     onError: handleError.bind(showErrorToast),
     onSettled: () => {
@@ -122,18 +170,72 @@ const AddMarketplace = () => {
     },
   })
 
-  const onSubmit = (data: FormData) => {
-    const submitData: LLMPluginMarketplaceCreate = {
-      url: data.url,
-      type: data.type,
-      access_mode: data.access_mode,
-      ssh_key_id: data.ssh_key_id === "none" ? undefined : data.ssh_key_id,
+  function handleOpenChange(open: boolean) {
+    setIsOpen(open)
+    if (!open) {
+      form.reset()
+      checker.reset()
+      setGeneratedKey(null)
+      setConfirmData(null)
+      setKeepAdvancedOpen(false)
     }
-    mutation.mutate(submitData)
   }
 
+  const runCheck = async (via: "check" | "add") => {
+    setCheckingVia(via)
+    try {
+      return await checker.check(readCheckValues())
+    } finally {
+      setCheckingVia(null)
+    }
+  }
+
+  const onCheckConnection = async () => {
+    if (!(await form.trigger("url"))) return
+    const result = await runCheck("check")
+    if (checkOutcomeOk(result)) showSuccessToast("Connection works")
+  }
+
+  const applyFix = async (
+    field: MarketplaceCheckFix["field"],
+    value: string,
+  ) => {
+    form.setValue(field, value, { shouldDirty: true, shouldValidate: true })
+    const result = await runCheck("check")
+    if (checkOutcomeOk(result)) showSuccessToast("Connection works")
+  }
+
+  const create = (data: FormData, checked: MarketplaceCheckOutcome | null) => {
+    const branch =
+      data.git_branch?.trim() ||
+      (checked && "result" in checked ? checked.result.default_branch : null)
+    mutation.mutate({
+      url: data.url.trim(),
+      type: data.type,
+      access_mode: data.access_mode,
+      ...(branch ? { git_branch: branch } : {}),
+      ssh_key_id: data.ssh_key_id || null,
+    })
+  }
+
+  // Add checks first when the current values are unchecked; it creates only
+  // on a passing check, and problems on screen take an explicit "Add anyway".
+  const onSubmit = async (data: FormData) => {
+    const shown = checker.outcomeFor(readCheckValues())
+    if (shown) {
+      if (checkOutcomeOk(shown)) create(data, shown)
+      else setConfirmData(data)
+      return
+    }
+    const result = await runCheck("add")
+    if (checkOutcomeOk(result)) create(data, result)
+  }
+
+  const isChecking = checker.isChecking
+  const busy = isChecking || mutation.isPending
+
   return (
-    <Dialog open={isOpen} onOpenChange={setIsOpen}>
+    <Dialog open={isOpen} onOpenChange={handleOpenChange}>
       <DialogTrigger asChild>
         <Button className="my-4">
           <Plus className="mr-2" />
@@ -141,8 +243,9 @@ const AddMarketplace = () => {
         </Button>
       </DialogTrigger>
       <DialogContent
-        className="sm:max-w-lg"
-        // A create in flight is not abandoned by a stray Escape (§6).
+        className="max-h-[85vh] overflow-y-auto overflow-x-hidden sm:max-w-lg [&>*]:min-w-0"
+        // A create in flight is not abandoned by a stray Escape (§6); a
+        // check is read-only and may be.
         onEscapeKeyDown={(e) => {
           if (mutation.isPending) e.preventDefault()
         }}
@@ -245,53 +348,104 @@ const AddMarketplace = () => {
                 )}
               />
 
-              <AdvancedDisclosure>
-                <FormField
-                  control={form.control}
-                  name="ssh_key_id"
-                  render={({ field }) => (
-                    <FormItem>
-                      <FormLabel>SSH Key (for private repos)</FormLabel>
-                      <Select
-                        onValueChange={field.onChange}
-                        value={field.value || "none"}
-                      >
+              <AdvancedDisclosure
+                forceOpen={keepAdvancedOpen || generatedKey !== null}
+              >
+                <div className="grid gap-4">
+                  <FormField
+                    control={form.control}
+                    name="git_branch"
+                    render={({ field }) => (
+                      <FormItem>
+                        <FormLabel>Branch</FormLabel>
                         <FormControl>
-                          <SelectTrigger>
-                            <SelectValue placeholder="None (for public repos)" />
-                          </SelectTrigger>
+                          <Input
+                            placeholder="Default branch"
+                            {...field}
+                            value={field.value ?? ""}
+                          />
                         </FormControl>
-                        <SelectContent>
-                          <SelectItem value="none">
-                            None (public repo)
-                          </SelectItem>
-                          {sshKeys?.data?.map((key) => (
-                            <SelectItem key={key.id} value={key.id}>
-                              {key.name} ({key.fingerprint.substring(0, 16)}...)
-                            </SelectItem>
-                          ))}
-                        </SelectContent>
-                      </Select>
-                      <FormMessage />
-                    </FormItem>
-                  )}
-                />
+                        <FormMessage />
+                      </FormItem>
+                    )}
+                  />
+                  <FormField
+                    control={form.control}
+                    name="ssh_key_id"
+                    render={({ field }) => (
+                      <FormItem>
+                        <MarketplaceKeyField
+                          id="add-marketplace-ssh-key"
+                          value={field.value ?? null}
+                          onChange={field.onChange}
+                          repoUrl={url ?? ""}
+                          generatedKey={generatedKey}
+                          onGenerated={setGeneratedKey}
+                        />
+                        <FormMessage />
+                      </FormItem>
+                    )}
+                  />
+                </div>
               </AdvancedDisclosure>
+
+              <ConnectionCheckResult
+                outcome={outcome}
+                isChecking={isChecking}
+                newKeySelected={
+                  generatedKey !== null && sshKeyId === generatedKey.id
+                }
+                onApplyFix={(field, value) => void applyFix(field, value)}
+                onRecheck={() => void runCheck("check")}
+              />
             </div>
 
             <DialogFooter>
               <DialogClose asChild>
-                <Button variant="outline" disabled={mutation.isPending}>
+                <Button
+                  type="button"
+                  variant="outline"
+                  disabled={mutation.isPending}
+                >
                   Cancel
                 </Button>
               </DialogClose>
-              <LoadingButton type="submit" loading={mutation.isPending}>
-                Add marketplace
+              <LoadingButton
+                type="button"
+                variant="outline"
+                loading={checkingVia === "check"}
+                disabled={busy}
+                onClick={() => void onCheckConnection()}
+              >
+                {checkingVia === "check" ? "Checking…" : "Check connection"}
+              </LoadingButton>
+              <LoadingButton
+                type="submit"
+                loading={checkingVia === "add" || mutation.isPending}
+                disabled={busy}
+              >
+                {checkingVia === "add"
+                  ? "Checking…"
+                  : mutation.isPending
+                    ? "Adding…"
+                    : "Add marketplace"}
               </LoadingButton>
             </DialogFooter>
           </form>
         </Form>
       </DialogContent>
+      <ProceedWithProblemsDialog
+        open={confirmData !== null}
+        onOpenChange={(open) => {
+          if (!open) setConfirmData(null)
+        }}
+        verb="Add"
+        problemCount={outcome ? checkOutcomeProblemCount(outcome) : null}
+        onConfirm={() => {
+          if (confirmData) create(confirmData, outcome)
+          setConfirmData(null)
+        }}
+      />
     </Dialog>
   )
 }

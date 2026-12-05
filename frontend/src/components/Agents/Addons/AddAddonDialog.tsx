@@ -32,6 +32,7 @@ import { countSlotsNeedingSetup } from "@/utils/skillCredentials"
 import { AddAddonChooseStep } from "./AddAddonChooseStep"
 import { AddAddonModesStep } from "./AddAddonModesStep"
 import type { SyncReporter } from "./AddonRow"
+import { PluginProvisionRow } from "./PluginCredentialSlots"
 
 /** The server page this dialog asks for, and the line it prints at the edge. */
 const RESULT_LIMIT = 50
@@ -98,6 +99,7 @@ export function AddAddonDialog({
   // setup panel it opened is closed.
   const [setup, setSetup] = useState<{
     name: string
+    source: AddAddonResult["source"]
     result: PluginSyncResponse
   } | null>(null)
 
@@ -172,7 +174,11 @@ export function AddAddonDialog({
     onOpenChange(false)
   }
 
-  const handleInstalled = (result: PluginSyncResponse, name: string) => {
+  const handleInstalled = (
+    result: PluginSyncResponse,
+    name: string,
+    source: AddAddonResult["source"],
+  ) => {
     if (countSlotsNeedingSetup(result.credential_provisioning ?? []) === 0) {
       settleSync(result, name)
       return
@@ -180,7 +186,7 @@ export function AddAddonDialog({
     // Invalidate before the swap, so the Credentials tab the panel links to
     // is fresh when the user gets there.
     invalidateAddons(queryClient, agentId, { catalog: true, credentials: true })
-    setSetup({ name, result })
+    setSetup({ name, source, result })
   }
 
   // Done, the Credentials link, or Escape: close first, then report a partial
@@ -233,7 +239,11 @@ export function AddAddonDialog({
       })
     },
     onSuccess: (result) =>
-      handleInstalled(result, selected?.name ?? "The addon"),
+      handleInstalled(
+        result,
+        selected?.name ?? "The addon",
+        selected?.source ?? "catalog",
+      ),
     // No `onError`: both refusals are coded and belong in the dialog, where the
     // choice that caused them still is. A toast would take it off screen.
   })
@@ -289,6 +299,18 @@ export function AddAddonDialog({
             items={setup.result.credential_provisioning ?? []}
             onClose={finishSetup}
             onOpenCredentials={openCredentialsFromSetup}
+            noun={setup.source === "marketplace" ? "plugin" : "skill"}
+            renderRow={
+              setup.source === "marketplace"
+                ? (item) => (
+                    <PluginProvisionRow
+                      key={`${item.type}:${item.slot}`}
+                      item={item}
+                      phase="installed"
+                    />
+                  )
+                : undefined
+            }
           />
         ) : (
           <>

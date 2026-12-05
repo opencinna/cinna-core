@@ -51,6 +51,8 @@ export function QueryErrorAlert({
         {children}
         {onRetry && (
           <Button
+            // Inside a form (a dialog's check result) Retry must not submit it.
+            type="button"
             variant="outline"
             size="sm"
             className="mt-1 h-7 text-xs"

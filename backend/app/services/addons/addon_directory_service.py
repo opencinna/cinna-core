@@ -22,6 +22,7 @@ import threading
 import time
 import uuid
 from collections import OrderedDict
+from collections.abc import Callable
 from dataclasses import dataclass
 
 from sqlmodel import Session, select
@@ -42,7 +43,11 @@ from app.models.plugins.llm_plugin import (
     LLMPluginMarketplace,
     LLMPluginMarketplacePlugin,
 )
-from app.models.skills.schemas import SkillPackageEntry
+from app.models.credentials.oauth_app import OAuthApp, OAuthAppRef
+from app.models.skills.schemas import (
+    SkillCredentialRequirementPublic,
+    SkillPackageEntry,
+)
 from app.models.skills.skill_package_revision import SkillPackageRevision
 from app.models.users.user import User
 from app.services.addons.directory_version import AddonsDirectoryVersion
@@ -50,9 +55,15 @@ from app.services.credentials.desktop_credential_service import (
     LOCALLY_COMPATIBLE_TYPES,
 )
 from app.services.addons.summary import summary_line
+from app.services.credentials.oauth_app_match import rank_apps
+from app.services.credentials.oauth_app_service import OAuthAppService
 from app.services.mcp.mcp_directory_service import McpDirectoryService
 from app.services.plugins.llm_plugin_service import LLMPluginService
 from app.services.plugins.plugin_access_service import PluginAccessService
+from app.services.plugins.plugin_credential_slots import (
+    OAUTH2_APP_TYPE,
+    merged_credential_slots,
+)
 from app.services.server_config.server_config_service import ServerConfigService
 from app.services.skills.skill_catalog_service import SkillCatalogService
 
@@ -285,9 +296,10 @@ class AddonDirectoryService:
             .where(LLMPluginService._discoverable_clause(user.id))
             .where(PluginAccessService.entry_visible_clause())
         )
+        oauth_app_for = cls._oauth_app_resolver(session)
         return [
             _Indexed(
-                entry=cls._marketplace_entry(plugin, marketplace),
+                entry=cls._marketplace_entry(plugin, marketplace, oauth_app_for),
                 desktop_runnable=plugin.unsupported_reason
                 not in _DESKTOP_UNRUNNABLE_REASONS,
             )
@@ -295,8 +307,58 @@ class AddonDirectoryService:
         ]
 
     @staticmethod
+    def _oauth_app_resolver(session: Session) -> Callable[[str], OAuthAppRef | None]:
+        """Slot URI → best-matching enabled OAuth app, one lookup per slot.
+
+        The enabled apps are read once, on the first ``oauth2_app`` slot of
+        the build. OAuth app writes bump the directory version, which keys
+        the cache this index lives in.
+        """
+        apps: list[OAuthApp] | None = None
+        resolved: dict[str, OAuthAppRef | None] = {}
+
+        def resolve(slot: str) -> OAuthAppRef | None:
+            nonlocal apps
+            if slot not in resolved:
+                if apps is None:
+                    apps = OAuthAppService.list_enabled(session)
+                ranked = rank_apps(apps, slot)
+                resolved[slot] = (
+                    OAuthAppRef(id=ranked[0].id, name=ranked[0].name) if ranked else None
+                )
+            return resolved[slot]
+
+        return resolve
+
+    @staticmethod
+    def _marketplace_requires(
+        plugin: LLMPluginMarketplacePlugin,
+        oauth_app_for: Callable[[str], OAuthAppRef | None],
+    ) -> DirectoryRequires:
+        """The plugin's merged credential slots, ``oauth2_app`` ones resolved."""
+        return DirectoryRequires(
+            credentials=[
+                SkillCredentialRequirementPublic(
+                    slot=slot["slot"],
+                    type=slot["type"],
+                    description=slot["description"],
+                    provided_by="user",
+                    source=slot["source"],
+                    oauth_app=(
+                        oauth_app_for(slot["slot"])
+                        if slot["type"] == OAUTH2_APP_TYPE
+                        else None
+                    ),
+                )
+                for slot in merged_credential_slots(plugin.components)
+            ]
+        )
+
+    @staticmethod
     def _marketplace_entry(
-        plugin: LLMPluginMarketplacePlugin, marketplace: LLMPluginMarketplace
+        plugin: LLMPluginMarketplacePlugin,
+        marketplace: LLMPluginMarketplace,
+        oauth_app_for: Callable[[str], OAuthAppRef | None],
     ) -> DirectoryEntry:
         is_skill = marketplace.type == "skills"
         snapshot = plugin.snapshot_status
@@ -362,7 +424,7 @@ class AddonDirectoryService:
             version=_clean(plugin.version),
             digest=f"sha256:{plugin.archive_sha256}" if plugin.archive_sha256 else None,
             components=components,
-            requires=DirectoryRequires(),
+            requires=AddonDirectoryService._marketplace_requires(plugin, oauth_app_for),
             runs_code=bool(runs_code),
             status=status,
             unsupported_reason=reason,

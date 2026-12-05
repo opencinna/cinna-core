@@ -25,6 +25,7 @@ import {
 import { MessageInput } from "@/components/Chat/MessageInput"
 import { MessageList } from "@/components/Chat/MessageList"
 import { ComponentRefChatContext } from "@/components/Chat/componentRefContext"
+import { FinishSetupStrip } from "@/components/Chat/FinishSetupStrip"
 import { SubTasksPanel } from "@/components/Chat/SubTasksPanel"
 import { AnimatedPlaceholder } from "@/components/Common/AnimatedPlaceholder"
 import NotFound from "@/components/Common/NotFound"
@@ -936,6 +937,7 @@ function ChatInterface() {
           />
         )}
       </div>
+      {session?.agent_id && <FinishSetupStrip agentId={session.agent_id} />}
       <MessageInput
         ref={messageInputRef}
         onSend={handleSendMessage}

@@ -11,10 +11,15 @@ import uuid
 import logging
 from typing import Any, Literal
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query
 from fastapi.responses import FileResponse
 
-from app.api.deps import CurrentUser, SessionDep, get_current_active_superuser
+from app.api.deps import (
+    AgentEnvContextDep,
+    CurrentUser,
+    SessionDep,
+    get_current_active_superuser,
+)
 from app.models import (
     Message,
 )
@@ -27,6 +32,8 @@ from app.models.plugins.llm_plugin import (
     LLMPluginMarketplacePluginsPublic,
     LLMPluginMarketplaceEntriesPublic,
     MarketplaceAccessModeResult,
+    MarketplaceCheckRequest,
+    MarketplaceCheckResult,
     MarketplaceAccessModeUpdate,
     PluginAccessBulkResult,
     PluginAccessBulkUpdate,
@@ -35,14 +42,17 @@ from app.models.plugins.llm_plugin import (
     AgentPluginLinkCreate,
     AgentPluginLinkUpdate,
     AgentPluginLinksPublic,
-    PluginSource,
+    LLMPluginMarketplacePlugin,
+    PluginInstallPreview,
     PluginSyncResponse,
 )
 from app.services.credentials.credentials_service import CredentialsService
 from app.services.plugins.llm_plugin_service import (
     LLMPluginService,
     MarketplaceFormatError,
+    run_marketplace_sync,
 )
+from app.services.plugins.marketplace_check_service import MarketplaceCheckService
 from app.services.plugins.marketplace_skill_snapshots import (
     MarketplaceSkillSnapshots,
 )
@@ -65,11 +75,13 @@ def create_marketplace(
     session: SessionDep,
     current_user: CurrentUser,
     data: LLMPluginMarketplaceCreate,
+    background_tasks: BackgroundTasks,
 ) -> Any:
     """
-    Create a new plugin marketplace.
+    Create a new plugin marketplace and start its first sync.
 
-    Only superusers can create marketplaces.
+    Only superusers can create marketplaces. The row is returned as
+    ``syncing``; the sync runs after the response (``run_marketplace_sync``).
     """
     if not current_user.is_superuser:
         raise HTTPException(status_code=403, detail="Not enough permissions")
@@ -80,12 +92,60 @@ def create_marketplace(
             data=data,
             user_id=current_user.id,
         )
-        return LLMPluginService.get_marketplace_public(
+        public = LLMPluginService.get_marketplace_public(
             session, marketplace, is_superuser=current_user.is_superuser
         )
     except Exception as e:
         logger.error(f"Failed to create marketplace: {e}")
         raise HTTPException(status_code=400, detail=str(e))
+    background_tasks.add_task(run_marketplace_sync, marketplace.id, marketplace.user_id)
+    return public
+
+
+@router.post("/marketplaces/check", response_model=MarketplaceCheckResult)
+def check_marketplace(
+    *,
+    session: SessionDep,
+    current_user: CurrentUser,
+    data: MarketplaceCheckRequest,
+) -> Any:
+    """
+    Check that core can read a marketplace repository (superuser only).
+
+    Without ``id`` the body describes a draft (``url`` required). With ``id``
+    the saved marketplace fills every field the body leaves unset, and the
+    owner's SSH keys are used, as sync does. Read-only: nothing is saved.
+    Git failures are never an error status: they come back as coded
+    ``problems``, some with a one-click ``fix``.
+    """
+    if not current_user.is_superuser:
+        raise HTTPException(status_code=403, detail="Not enough permissions")
+
+    key_owner_id = current_user.id
+    url, git_branch, ssh_key_id, marketplace_type = (
+        data.url, data.git_branch, data.ssh_key_id, data.type
+    )
+    if data.id is not None:
+        saved = LLMPluginService.get_marketplace_with_access_check(
+            session, data.id, current_user, require_write=True
+        )
+        key_owner_id = saved.user_id
+        url = url if url is not None else saved.url
+        git_branch = git_branch if git_branch is not None else saved.git_branch
+        if "ssh_key_id" not in data.model_fields_set:
+            ssh_key_id = saved.ssh_key_id
+        marketplace_type = marketplace_type or saved.type
+    if not url or not url.strip():
+        raise HTTPException(status_code=422, detail={"code": "url_required"})
+
+    return MarketplaceCheckService.check(
+        session,
+        user_id=key_owner_id,
+        url=url,
+        git_branch=git_branch,
+        ssh_key_id=ssh_key_id,
+        type=marketplace_type or "claude",
+    )
 
 
 @router.get("/marketplaces", response_model=LLMPluginMarketplacesPublic)
@@ -105,6 +165,8 @@ def list_marketplaces(
         user_id=current_user.id,
         include_public=include_public,
     )
+    for marketplace in marketplaces:
+        LLMPluginService.repair_stale_status(session, marketplace)
     public_marketplaces = [
         LLMPluginService.get_marketplace_public(
             session, m, is_superuser=current_user.is_superuser
@@ -130,6 +192,7 @@ def get_marketplace(
     marketplace = LLMPluginService.get_marketplace_with_access_check(
         session, marketplace_id, current_user
     )
+    LLMPluginService.repair_stale_status(session, marketplace)
     return LLMPluginService.get_marketplace_public(
             session, marketplace, is_superuser=current_user.is_superuser
         )
@@ -589,6 +652,58 @@ def get_plugin_archive(
     )
 
 
+@router.get(
+    "/env/plugins/{plugin_id}/archive",
+    response_class=FileResponse,
+    responses={
+        200: {"content": {"application/gzip": {}}},
+        403: {"description": "The environment has no install pinning that digest"},
+        404: {"description": "`snapshot_missing`"},
+    },
+)
+def get_env_plugin_archive(
+    session: SessionDep,
+    env_context: AgentEnvContextDep,
+    plugin_id: uuid.UUID,
+    sha256: str = Query(pattern="^[0-9a-f]{64}$"),
+) -> Any:
+    """
+    Serve a marketplace entry's sync-time archive to an agent container.
+
+    Authenticated by the scoped env token and authorised by one question:
+    does the calling environment's agent hold a marketplace link to this
+    entry pinning exactly this digest (`installed_archive_sha256`)? The
+    discover visibility rule does not apply, and the repository's deploy key
+    never leaves the backend. The digest is in `X-Archive-Sha256` and
+    `X-Content-SHA256`; the container verifies the bytes against it.
+
+    Errors: 403 (no such install), 404 `snapshot_missing` (that digest is
+    not kept).
+    """
+    plugin = LLMPluginService.env_archive_for_link(
+        session,
+        agent_id=env_context.agent.id,
+        plugin_id=plugin_id,
+        sha256=sha256,
+    )
+    if plugin is None:
+        # 403, not 404: the environment authenticated fine; it simply has no
+        # install of that digest.
+        raise HTTPException(
+            status_code=403,
+            detail="This environment has no install of that plugin archive",
+        )
+    response = _serve_archive(
+        plugin,
+        plugin.marketplace_id,
+        sha256,
+        env_context.agent.owner_id,
+        event="marketplace_plugin_env_archive_download",
+    )
+    response.headers["X-Content-SHA256"] = sha256
+    return response
+
+
 def _serve_archive(
     plugin: Any,
     marketplace_id: uuid.UUID,
@@ -692,6 +807,32 @@ def list_agent_plugins(
     return AgentPluginLinksPublic(data=plugins, count=len(plugins))
 
 
+# Declared before any ``/agents/{agent_id}/plugins/{link_id}`` route so the
+# literal segment is never read as a link id.
+@router.get(
+    "/agents/{agent_id}/plugins/install-preview",
+    response_model=PluginInstallPreview,
+)
+def preview_agent_plugin_install(
+    session: SessionDep,
+    current_user: CurrentUser,
+    agent_id: uuid.UUID,
+    plugin_id: uuid.UUID,
+) -> Any:
+    """
+    What installing a marketplace plugin would do for each credential slot.
+
+    Read-only; runs the same decision tree as the install, so each item's
+    `outcome` is what the install would report now. Items also carry the
+    slot's `source` (`plugin` or `skill:<name>`) and, for `oauth2_app`, the
+    `oauth_app` the match rule picks (`null` when none on this server serves
+    the slot). Same access checks as the install.
+    """
+    agent = LLMPluginService.verify_agent_access(session, agent_id, current_user)
+    plugin = _plugin_for_install(session, plugin_id, current_user)
+    return LLMPluginService.install_preview(session, agent=agent, plugin=plugin)
+
+
 @router.post("/agents/{agent_id}/plugins", response_model=PluginSyncResponse)
 async def install_agent_plugin(
     *,
@@ -710,10 +851,44 @@ async def install_agent_plugin(
 
     Returns sync status for all environments.
     """
-    LLMPluginService.verify_agent_access(session, agent_id, current_user)
+    agent = LLMPluginService.verify_agent_access(session, agent_id, current_user)
+    plugin = _plugin_for_install(session, data.plugin_id, current_user)
 
-    # Verify plugin access
-    plugin = LLMPluginService.get_plugin(session, data.plugin_id)
+    try:
+        result = LLMPluginService.install_plugin_for_agent(
+            session=session,
+            agent_id=agent_id,
+            data=data,
+        )
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
+    credential_provisioning = LLMPluginService.plugin_provisions_to_public(
+        session, agent=agent, plugin=plugin, items=result.provisioning.items
+    )
+    # Plugin sync does not carry credentials: push the links and placeholders
+    # the install created first.
+    if result.provisioning.changed:
+        await CredentialsService.sync_credentials_to_agent_environments(
+            session, agent_id
+        )
+
+    # Sync to running/suspended environments
+    sync_response = await LLMPluginService.sync_plugins_to_agent_environments(
+        session=session,
+        agent_id=agent_id,
+        user_id=current_user.id,
+        plugin_link=result.link,
+    )
+    sync_response.credential_provisioning = credential_provisioning
+    return sync_response
+
+
+def _plugin_for_install(
+    session: SessionDep, plugin_id: uuid.UUID, current_user: CurrentUser
+) -> LLMPluginMarketplacePlugin:
+    """The plugin ``current_user`` may install, or 404 / 403."""
+    plugin = LLMPluginService.get_plugin(session, plugin_id)
     if not plugin:
         raise HTTPException(status_code=404, detail="Plugin not found")
 
@@ -726,25 +901,7 @@ async def install_agent_plugin(
         if marketplace.user_id != current_user.id and not marketplace.public_discovery:
             if not current_user.is_superuser:
                 raise HTTPException(status_code=403, detail="Not enough permissions to access this plugin")
-
-    try:
-        link = LLMPluginService.install_plugin_for_agent(
-            session=session,
-            agent_id=agent_id,
-            data=data,
-        )
-
-        # Sync to running/suspended environments
-        sync_response = await LLMPluginService.sync_plugins_to_agent_environments(
-            session=session,
-            agent_id=agent_id,
-            user_id=current_user.id,
-            plugin_link=link,
-        )
-
-        return sync_response
-    except ValueError as e:
-        raise HTTPException(status_code=400, detail=str(e))
+    return plugin
 
 
 @router.delete("/agents/{agent_id}/plugins/{link_id}", response_model=PluginSyncResponse)
@@ -770,8 +927,8 @@ async def uninstall_agent_plugin(
     if not result.deleted:
         raise HTTPException(status_code=404, detail="Plugin link not found")
 
-    # A catalog skill's released placeholders leave the agent: plugin sync
-    # does not carry credentials, so push them first.
+    # Released placeholders (catalog skill or marketplace plugin slots) leave
+    # the agent: plugin sync does not carry credentials, so push them first.
     if result.credentials_changed:
         await CredentialsService.sync_credentials_to_agent_environments(
             session, agent_id
@@ -840,7 +997,7 @@ async def upgrade_agent_plugin(
     LLMPluginService.verify_agent_access(session, agent_id, current_user)
 
     try:
-        link = LLMPluginService.upgrade_agent_plugin(
+        result = LLMPluginService.upgrade_agent_plugin(
             session=session,
             agent_id=agent_id,
             link_id=link_id,
@@ -851,12 +1008,14 @@ async def upgrade_agent_plugin(
         # word for ("the catalog entry is gone"). Map the code rather than
         # letting it read as a missing link.
         raise http_error_for(exc)
-    if not link:
+    if not result:
         raise HTTPException(status_code=404, detail="Plugin link not found")
+    link = result.link
 
-    # A catalog re-pin may provision the credential slots the new revision
-    # adds. Plugin sync does not carry credentials, so push them first.
-    if link.source == PluginSource.catalog:
+    # An upgrade may provision the slots the new version adds (and release
+    # the ones it dropped). Plugin sync does not carry credentials, so push
+    # them first.
+    if result.credentials_changed:
         await CredentialsService.sync_credentials_to_agent_environments(
             session, agent_id
         )

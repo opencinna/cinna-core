@@ -174,6 +174,7 @@ export function EditOAuthAppSheet({ app, onClose }: EditOAuthAppSheetProps) {
                   onChange={patch}
                   errors={errors}
                   idPrefix="edit-oauth-app"
+                  mode="edit"
                 />
               </section>
 
@@ -188,6 +189,7 @@ export function EditOAuthAppSheet({ app, onClose }: EditOAuthAppSheetProps) {
                   idPrefix="edit-oauth-app"
                   // The stored auth method is a choice already made.
                   clientTouched
+                  mode="edit"
                 />
               </section>
 

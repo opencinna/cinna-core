@@ -11,9 +11,10 @@ digest that was ever current is kept until the entry or the marketplace goes,
 so a desktop pin to an older digest keeps resolving.
 
 Plugin entries (``claude`` / ``codex`` formats) share the layout, with the
-whole plugin tree archived under ``<plugin-name>/``; they keep exactly one
-digest, older files being pruned after the row naming the new one commits
-(:meth:`MarketplaceSkillSnapshots.prune_except`).
+whole plugin tree archived under ``<plugin-name>/``; they keep the current
+digest plus every digest an agent install still pins
+(``AgentPluginLink.installed_archive_sha256``), older files being pruned after
+the row naming the new one commits (:meth:`MarketplaceSkillSnapshots.prune_except`).
 
 Archives are first built into ``marketplace-skills/<marketplace_id>/.staging/
 <sync uuid>/`` on the same volume and promoted by ``os.replace`` just before
@@ -145,21 +146,21 @@ class MarketplaceSkillSnapshots:
 
     @staticmethod
     def prune_except(
-        marketplace_id: uuid.UUID, plugin_id: uuid.UUID, keep_sha: str | None
+        marketplace_id: uuid.UUID, plugin_id: uuid.UUID, keep: set[str]
     ) -> None:
-        """Best effort: drop every archive of one entry but ``keep_sha``.
+        """Best effort: drop every archive of one entry whose digest is not in ``keep``.
 
-        ``keep_sha=None`` drops them all. Plugin entries only — skills-format
+        An empty ``keep`` drops them all. Plugin entries only — skills-format
         entries keep their digest history. Never raises.
         """
         entry = MarketplaceSkillSnapshots.entry_dir(marketplace_id, plugin_id)
-        keep = f"{keep_sha}.tar.gz" if keep_sha else None
+        keep_names = {f"{sha}.tar.gz" for sha in keep if sha}
         try:
             children = list(entry.iterdir())
         except OSError:
             return
         for child in children:
-            if child.name == keep or not child.name.endswith(".tar.gz"):
+            if child.name in keep_names or not child.name.endswith(".tar.gz"):
                 continue
             try:
                 child.unlink()

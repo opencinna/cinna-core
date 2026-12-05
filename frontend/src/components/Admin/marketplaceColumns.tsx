@@ -41,6 +41,11 @@ const STATUS_VARIANTS: Record<
     className: "border-transparent bg-warning text-warning-foreground",
     label: "Pending",
   },
+  syncing: {
+    icon: Clock,
+    className: "border-transparent bg-warning text-warning-foreground",
+    label: "Syncing",
+  },
   error: {
     icon: AlertCircle,
     className: "border-transparent bg-destructive text-white",
@@ -53,10 +58,11 @@ const STATUS_VARIANTS: Record<
   },
 }
 
-// Typed by the generated union rather than `string`, so a fifth marketplace
-// status is a compile error here instead of silently rendering "Disconnected".
+// Typed by the generated union rather than `string`, so a new marketplace
+// status is a compile error here. A value from a newer server than this
+// client renders as Pending (contract: unknown statuses read as pending).
 function StatusBadge({ status }: { status: MarketplaceStatus }) {
-  const variant = STATUS_VARIANTS[status] ?? STATUS_VARIANTS.disconnected
+  const variant = STATUS_VARIANTS[status] ?? STATUS_VARIANTS.pending
   const Icon = variant.icon
 
   return (

@@ -1,6 +1,10 @@
 import { useMutation, useQueryClient } from "@tanstack/react-query"
 
-import { CredentialsService, type OAuthMetadataApp } from "@/client"
+import {
+  CredentialsService,
+  type OAuthAppRef,
+  type OAuthMetadataApp,
+} from "@/client"
 import { useEnabledOauthApps } from "@/components/Credentials/useEnabledOauthApps"
 import {
   Select,
@@ -24,17 +28,28 @@ export function OAuthAppSelect({
   credentialId,
   current,
   labelId,
+  candidates,
+  onChanged,
+  triggerClassName = "h-8 w-full min-w-0",
 }: {
   credentialId: string
   current: OAuthMetadataApp | null | undefined
   /** The fact label's id, so the trigger is announced as "Application". */
   labelId: string
+  /**
+   * The apps to offer instead of every enabled one — e.g. only those that
+   * serve the credential's slot (`OauthAppsService.matchOauthApps`).
+   */
+  candidates?: ReadonlyArray<OAuthAppRef>
+  /** After a successful save, for callers that cache other reads. */
+  onChanged?: () => void
+  triggerClassName?: string
 }) {
   const queryClient = useQueryClient()
   const { user } = useAuth()
   const { showSuccessToast, showErrorToast } = useCustomToast()
-  const apps = useEnabledOauthApps()
-  const options = apps.data?.data ?? []
+  const apps = useEnabledOauthApps({ enabled: !candidates })
+  const options = candidates ?? apps.data?.data ?? []
   // A disabled current app is not in the enabled list; keep it visible.
   const currentMissing =
     current && !options.some((app) => app.id === current.id)
@@ -50,6 +65,7 @@ export function OAuthAppSelect({
       showSuccessToast(
         name ? `Application changed to ${name}` : "Application changed",
       )
+      onChanged?.()
     },
     onError: (error) => {
       showErrorToast(getErrorMessage(error, "Couldn't change the application"))
@@ -75,9 +91,9 @@ export function OAuthAppSelect({
       onValueChange={(value) => {
         if (value && value !== current?.id) mutation.mutate(value)
       }}
-      disabled={mutation.isPending || apps.isLoading}
+      disabled={mutation.isPending || (!candidates && apps.isLoading)}
     >
-      <SelectTrigger aria-labelledby={labelId} className="h-8 w-full min-w-0">
+      <SelectTrigger aria-labelledby={labelId} className={triggerClassName}>
         {mutation.isPending ? (
           <span className="text-muted-foreground">Saving…</span>
         ) : (
@@ -87,7 +103,7 @@ export function OAuthAppSelect({
       <SelectContent>
         {currentMissing && current && (
           <SelectItem value={current.id} disabled>
-            {current.name} (disabled)
+            {candidates ? current.name : `${current.name} (disabled)`}
           </SelectItem>
         )}
         {options.map((app) => (
@@ -95,18 +111,21 @@ export function OAuthAppSelect({
             {app.name}
           </SelectItem>
         ))}
-        {apps.isError && (
+        {!candidates && apps.isError && (
           <p className="px-2 py-1.5 text-xs text-muted-foreground">
             Couldn't load OAuth applications.
           </p>
         )}
-        {apps.data && options.length === 0 && !currentMissing && (
-          <p className="px-2 py-1.5 text-xs text-muted-foreground">
-            {user?.is_superuser
-              ? "No OAuth applications yet — add one in Admin › OAuth Applications."
-              : "No OAuth applications yet — ask an administrator to add one."}
-          </p>
-        )}
+        {!candidates &&
+          apps.data &&
+          options.length === 0 &&
+          !currentMissing && (
+            <p className="px-2 py-1.5 text-xs text-muted-foreground">
+              {user?.is_superuser
+                ? "No OAuth applications yet — add one in Admin › OAuth Applications."
+                : "No OAuth applications yet — ask an administrator to add one."}
+            </p>
+          )}
       </SelectContent>
     </Select>
   )

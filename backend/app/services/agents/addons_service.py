@@ -46,6 +46,7 @@ from app.models.agents.addons import (
     AgentAddonsPublic,
 )
 from app.models.agents.agent import Agent
+from app.models.credentials.oauth_app import OAuthApp, OAuthAppRef
 from app.models.environments.environment import AgentEnvironment
 from app.models.plugins.llm_plugin import (
     AgentPluginLinkWithUpdateInfo,
@@ -63,7 +64,13 @@ from app.services.agents.agent_skills_service import AgentSkillsService
 from app.services.agents.agent_status_service import AgentStatusService
 from app.services.agents.skill_manifest import SkillEntry
 from app.services.plugins.llm_plugin_service import LLMPluginService
-from app.services.skills.skill_credential_requirements import SkillSlotIndex
+from app.services.credentials.oauth_app_match import rank_apps
+from app.services.credentials.oauth_app_service import OAuthAppService
+from app.services.plugins.plugin_credential_slots import OAUTH2_APP_TYPE
+from app.services.skills.skill_credential_requirements import (
+    CredentialIssue,
+    SkillSlotIndex,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -100,6 +107,45 @@ STATUS_ERROR = "error"
 #: broken plugin and a broken skill are equally urgent, and grouping by kind
 #: would push one of them off the preview.
 _STATUS_RANK = {STATUS_ERROR: 0, STATUS_WARNING: 1, STATUS_OK: 2}
+
+
+class _CredentialIssueProjector:
+    """Credential issues as wire rows, with the OAuth app an ``oauth2_app`` slot uses.
+
+    The app is the placeholder's own ``oauth_app_id`` when it has one, else
+    the enabled app the match rule ranks first for the slot. Enabled apps are
+    read once, and only when some issue is an ``oauth2_app`` slot.
+    """
+
+    def __init__(self, session: Session) -> None:
+        self._session = session
+        self._apps: list[OAuthApp] | None = None
+
+    def project(
+        self, issues: list[CredentialIssue]
+    ) -> list[AddonCredentialIssuePublic]:
+        return [
+            AddonCredentialIssuePublic(
+                slot=issue.slot,
+                type=issue.type,
+                reason=issue.reason,
+                credential_id=issue.credential_id,
+                oauth_app=self._oauth_app(issue),
+            )
+            for issue in issues
+        ]
+
+    def _oauth_app(self, issue: CredentialIssue) -> OAuthAppRef | None:
+        if issue.type != OAUTH2_APP_TYPE:
+            return None
+        if self._apps is None:
+            self._apps = list(OAuthAppService.list_enabled(self._session))
+        if issue.oauth_app_id is not None:
+            own = next((a for a in self._apps if a.id == issue.oauth_app_id), None)
+            if own is not None:
+                return OAuthAppRef(id=own.id, name=own.name)
+        ranked = rank_apps(self._apps, issue.slot)
+        return OAuthAppRef(id=ranked[0].id, name=ranked[0].name) if ranked else None
 
 
 class AddonsService:
@@ -163,14 +209,23 @@ class AddonsService:
         declares_outside_catalog = any(
             entry.credentials for entry in entries if entry.source != "catalog"
         )
+        # Catalog and marketplace links may carry frozen specs (a marketplace
+        # link froze its plugin's slots at install); the index reads them in
+        # one query and skips the rest when none declares anything.
         slot_index = (
             SkillSlotIndex.build_for_agent(
                 session, agent, with_declarations=declares_outside_catalog
             )
             if declares_outside_catalog
-            or any(link.source == PluginSource.catalog for link in links)
+            or any(
+                link.source in (PluginSource.catalog, PluginSource.marketplace)
+                for link in links
+            )
             else None
         )
+        issue_projector = _CredentialIssueProjector(session)
+        #: Rows judged on frozen specs; the declarations pass skips them.
+        judged_by_specs: set[int] = set()
 
         rows: list[AddonPublic] = []
         #: plugin_ref → the row its skills belong to.
@@ -192,13 +247,14 @@ class AddonsService:
                     else AddonsService._snapshot_repository_url(link)
                 ),
             )
-            if slot_index is not None and link.source == PluginSource.catalog:
-                row.credential_issues = [
-                    AddonCredentialIssuePublic(
-                        slot=issue.slot, type=issue.type, reason=issue.reason
-                    )
-                    for issue in slot_index.issues_for_link(link.id)
-                ]
+            if slot_index is not None and (
+                link.source == PluginSource.catalog
+                or slot_index.specs_for_link(link.id)
+            ):
+                row.credential_issues = issue_projector.project(
+                    slot_index.issues_for_link(link.id)
+                )
+                judged_by_specs.add(id(row))
             rows.append(row)
             ref = AddonsService._link_ref(link)
             if ref:
@@ -261,9 +317,7 @@ class AddonsService:
         # are skipped: they are errors already and the next sync prunes them.
         if slot_index is not None:
             for row in rows:
-                if row.orphan or (
-                    row.link is not None and row.link.source == PluginSource.catalog
-                ):
+                if row.orphan or id(row) in judged_by_specs:
                     continue
                 declarations = dict.fromkeys(
                     (credential.slot, credential.type)
@@ -271,12 +325,9 @@ class AddonsService:
                     for credential in skill.credentials
                 )
                 if declarations:
-                    row.credential_issues = [
-                        AddonCredentialIssuePublic(
-                            slot=issue.slot, type=issue.type, reason=issue.reason
-                        )
-                        for issue in slot_index.issues_for_declarations(declarations)
-                    ]
+                    row.credential_issues = issue_projector.project(
+                        slot_index.issues_for_declarations(declarations)
+                    )
 
         # Can a row's EMPTY skill list be trusted as evidence of absence?
         # Only when the index was actually read. ``None`` means we have nothing

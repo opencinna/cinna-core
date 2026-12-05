@@ -1,0 +1,62 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://opencinna.io/schema/cinna-plugin.schema.json",
+  "title": ".cinna-plugin/plugin.json",
+  "description": "Cinna's declaration file for one marketplace plugin: <plugin>/.cinna-plugin/plugin.json, beside the plugin's .claude-plugin/. Declares the credential slots the plugin needs, so Cinna can provision them when the plugin is installed. Never holds a secret. Contract 1.35.0.",
+  "$comment": "additionalProperties is true at both levels on purpose: other top-level keys are reserved for later Cinna use and ignored now, and unknown keys inside an entry are ignored. Rules JSON Schema cannot state: every slot is unique within the file; a reader that sees a schema value other than 1 ignores the file and warns. An invalid file never fails the plugin: it surfaces as a component warning and declares nothing. The slot entries merge with the plugin's skills' SKILL.md credentials on (type, slot), and this file's description wins.",
+  "type": "object",
+  "required": ["schema"],
+  "additionalProperties": true,
+  "properties": {
+    "schema": {
+      "description": "Format version of this file. Always the integer 1.",
+      "const": 1
+    },
+    "credentials": {
+      "description": "Credential slots the plugin needs, at most 20, each slot at most once. The same entry shape as a skill's SKILL.md credentials (guide 08).",
+      "type": "array",
+      "maxItems": 20,
+      "items": {
+        "type": "object",
+        "required": ["slot", "type"],
+        "additionalProperties": true,
+        "properties": {
+          "slot": {
+            "description": "The service URI the credential is matched by (Credential.service_uri), e.g. https://do.example.com. For an oauth2_app slot it also selects the OAuth application whose match_uris cover it.",
+            "type": "string",
+            "maxLength": 255,
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/@+\\-]*$"
+          },
+          "type": {
+            "description": "Platform credential type (guide 04).",
+            "enum": [
+              "email_imap",
+              "email_smtp",
+              "odoo",
+              "gmail_oauth",
+              "gmail_oauth_readonly",
+              "gdrive_oauth",
+              "gdrive_oauth_readonly",
+              "gcalendar_oauth",
+              "gcalendar_oauth_readonly",
+              "gmeet_oauth",
+              "gmeet_oauth_readonly",
+              "gtasks_oauth",
+              "oauth2_app",
+              "google_service_account",
+              "api_token",
+              "ssh_key",
+              "agent_api",
+              "file"
+            ]
+          },
+          "description": {
+            "description": "What the credential is for, shown to the user when they connect it. Plain text.",
+            "type": "string",
+            "maxLength": 1024
+          }
+        }
+      }
+    }
+  }
+}

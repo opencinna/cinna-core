@@ -91,9 +91,9 @@ cloud. These are the values `type` may take:
 
 **OAuth types need the platform.** The platform holds the Google refresh token and
 never hands it to the computer; only a short-lived access token arrives. Read it with
-`credentials.access_token("<credential id>")`, which refreshes it when it is close to
-expiry, in Cinna Desktop and in the cloud alike, instead of reading the `access_token`
-field once and holding it. Call it again right before a long batch. Until the user
+`access_token(...)` (§4), which refreshes it when it is close to expiry, in Cinna
+Desktop and in the cloud alike, instead of reading the `access_token` field once and
+holding it. Call it again right before a long batch. Until the user
 finishes Google consent the slot is unavailable with `pending_authorization`; after
 Google revokes the grant it is `reauthorization_required` until the user reconnects;
 `token_unavailable` means Google did not issue a token just now, so try again later.
@@ -103,16 +103,22 @@ example a company Odoo). It has the same refusals, plus `oauth_app_disabled` whe
 administrator switched the application off (the entry then has no `access_token`).
 `api_base_url` and `agent_params` come from the application, `identity` is the
 provider's userinfo for the user who granted access. There is no `.env` fallback for
-`oauth2_app`: OAuth types need the platform. Odoo example:
+`oauth2_app`: OAuth types need the platform. §4 has an Odoo example.
 
-```python
-from cinna_credentials import require_credential
-tok = credentials.access_token(cred_id, min_ttl=300)
-c = require_credential("<slot>")  # the whole entry, with identity and agent_params
-uid, db = int(c["identity"]["sub"]), c["agent_params"]["db"]
-xmlrpc.client.ServerProxy(f"{c['api_base_url']}/xmlrpc/2/object").execute_kw(
-    db, uid, tok, "res.partner", "search_read", [[]], {"fields": ["name"], "limit": 5})
-```
+**Which OAuth application an `oauth2_app` slot uses.** An `oauth2_app` slot selects
+the enabled OAuth application whose `match_uris` cover the slot URI. Both sides are
+compared as `host[:port]/path`: the scheme is ignored, the host is lowercased, default
+ports (80, 443) and a trailing `/` are dropped. A match URI covers the slot when it
+equals it or is a prefix of it ending at a `/` boundary (`do.example.com` covers
+`do.example.com/api`, but not `do.example.com.evil` or `do.example.comx`), and the
+longest match wins. An administrator sets `match_uris` on the application (by
+default its issuer and API base URL). So give the slot the provider's URL as its
+service URI (`service_uri` in `cinna-agent.json`, `slot` in a skill or plugin), for
+example `https://do.example.com`: with exactly one matching application Cinna
+connects with it and asks nothing, with several the user picks among them, and with
+none the user is told to ask an administrator. Cinna Desktop asks the platform
+(`GET /api/v1/oauth-apps/match?service_uri=<slot>`) rather than applying the rule
+itself.
 
 There is no consent flow inside the agent folder and nothing to type in `.env`. If the
 user has no platform account, use `google_service_account` instead, which works fully
@@ -208,6 +214,47 @@ headers = api_token_headers("vendor-api")   # {"Authorization": "Bearer …"}
 #     headers = {cfg["http_header_name"]: cfg["http_header_value"]}
 resp = requests.get(url, headers=headers, timeout=30)
 ```
+
+An OAuth slot (the Google types and `oauth2_app`) is used through a fresh access
+token. In the agent's own scripts:
+
+```python
+import xmlrpc.client
+from cinna_credentials import access_token, require_credential
+
+d = require_credential("odoo")            # the slot's fields: identity, agent_params, api_base_url
+tok = access_token("odoo", min_ttl=300)   # slot name, service URI, credential id or name
+uid, db, url = int(d["identity"]["sub"]), d["agent_params"]["db"], d["api_base_url"]
+xmlrpc.client.ServerProxy(f"{url}/xmlrpc/2/object").execute_kw(
+    db, uid, tok, "res.partner", "search_read", [[]], {"fields": ["name"], "limit": 5})
+```
+
+A skill script (cloud, and Cinna Desktop's skill runtime) uses the platform SDK
+instead. Its `require_slot` returns the **whole entry**; the whitelisted fields live
+under `credential_data`, and `access_token` takes the entry's `id`:
+
+```python
+from core.cinna_api import credentials
+
+e = credentials.require_slot("https://do.example.com")   # id, type, service_uri, credential_data
+d = e["credential_data"]
+tok = credentials.access_token(e["id"], min_ttl=300)
+```
+
+(`cinna_credentials.require_slot` / `require_credential` return those fields
+directly, with no `credential_data` level.) Both `access_token` calls have the same
+signature, `access_token(credential_id, *, min_ttl=300) -> str`: `min_ttl` is
+clamped to 0..1800 seconds; the delivered token is returned when it has more than
+`min_ttl` left, with no network; otherwise a fresh one is asked for (Cinna Desktop
+serves it at `$CINNA_CREDENTIALS_TOKEN_URL`, the cloud SDK asks the platform). When
+nothing can be asked or reached, the delivered token is returned while it has not
+expired. A refusal raises `CredentialRefreshError` (in `cinna_credentials`, a
+`CredentialError`) whose `code` is `credential_not_linked`, `not_refreshable`,
+`pending_authorization`, `reauthorization_required`, `provider_error`,
+`refresh_in_progress`, `oauth_not_configured`, `oauth_app_disabled`, `unauthorized`
+or `unavailable`; relay `str(exc)` to the person as it is. Outside Cinna Desktop
+(`CINNA_CREDENTIALS_TOKEN_URL` unset) the local helper never refreshes, so a script
+run by hand works only until the delivered token expires.
 
 A `file` slot is read as a file, never as fields, and never by opening a path
 yourself:
@@ -308,4 +355,6 @@ instead of being recreated.
 - `git check-ignore credentials/.env` matches, and `git status` never shows it.
 - Every script gets its secrets via `cinna_credentials.py`; `grep -rn "\.env" scripts/`
   finds nothing but that module.
+- An OAuth slot is read with `access_token(...)` right before each batch, never from
+  its `access_token` field.
 - No credential value appears anywhere in the conversation, the repo or `STATUS.md`.

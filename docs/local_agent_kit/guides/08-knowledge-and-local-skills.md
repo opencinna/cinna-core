@@ -154,7 +154,7 @@ credentials:
 | Key | Rule |
 |-----|------|
 | `slot` | Required. The **service URI** of the credential that fills it — the same value as a credential's *service URI* on the platform. Letters, digits and `. _ : / @ + -`, no spaces, at most 255 characters, and unique within the block. Quote it if it would read as a number. |
-| `type` | Required. A platform credential type: `email_imap`, `email_smtp`, `odoo`, `gmail_oauth`, `gmail_oauth_readonly`, `gdrive_oauth`, `gdrive_oauth_readonly`, `gcalendar_oauth`, `gcalendar_oauth_readonly`, `gmeet_oauth`, `gmeet_oauth_readonly`, `gtasks_oauth`, `oauth2_app`, `google_service_account`, `api_token`, `ssh_key`, `agent_api`. **Not `mcp_provider`** — that kind of credential never reaches a script. |
+| `type` | Required. A platform credential type: `email_imap`, `email_smtp`, `odoo`, `gmail_oauth`, `gmail_oauth_readonly`, `gdrive_oauth`, `gdrive_oauth_readonly`, `gcalendar_oauth`, `gcalendar_oauth_readonly`, `gmeet_oauth`, `gmeet_oauth_readonly`, `gtasks_oauth`, `oauth2_app`, `google_service_account`, `api_token`, `ssh_key`, `agent_api`, `file`. **Not `mcp_provider`** — that kind of credential never reaches a script. |
 | `description` | Optional, at most 1024 characters. What the account is for, in words the person setting the skill up recognises. |
 
 At most **20** entries. A slot is filled by a credential of exactly that type whose
@@ -163,6 +163,12 @@ attaches one, and the skill's scripts read it like any other credential of the
 agent (guide 04) — an `api_token` slot as the `http_header_name` /
 `http_header_value` pair, or `api_token_headers("<slot>")`. An
 invalid block makes the whole skill invalid, the same as a bad `name`.
+
+An `oauth2_app` slot selects the enabled OAuth application whose `match_uris` cover
+the slot URI: scheme ignored, host lowercased, default ports dropped, a prefix match
+only at a `/` boundary, longest match wins (guide 04 has the full rule). So name the
+provider's URL as the slot, for example `https://do.example.com`; Cinna Desktop asks
+the platform which application that is (`GET /api/v1/oauth-apps/match`).
 
 ### Referencing a skill from the workflow prompt
 
@@ -399,6 +405,48 @@ offers **Get Version N**, which brings that version into `skills/<name>/` and
 updates the record. Sharing from a folder that still holds an older version is
 refused, so nobody's changes are overwritten: get the newer version first, then
 share. Do not edit `publications.json` to get past that refusal.
+
+### Marketplace plugins: `.cinna-plugin/plugin.json`
+
+This is for the author of a plugin marketplace repository, not for an agent folder.
+A plugin whose skills need credentials declares them once, at the plugin level, in
+`<plugin>/.cinna-plugin/plugin.json` beside its `.claude-plugin/` (contract 1.35.0;
+`schema/cinna-plugin.schema.json`):
+
+```json
+{
+  "schema": 1,
+  "credentials": [
+    {
+      "slot": "https://do.example.com",
+      "type": "oauth2_app",
+      "description": "Your company Odoo account. Sign in with Odoo; the agent acts as you."
+    }
+  ]
+}
+```
+
+- `schema` is required and is the integer `1`. A file with any other value is
+  ignored with a warning, so a later format never breaks an older reader.
+- `credentials` entries follow the table in "Credentials a skill needs" above
+  (`slot`, `type`, optional `description`), at most 20, each `slot` at most once.
+  Unknown keys inside an entry are ignored; other top-level keys are reserved for
+  Cinna and ignored now.
+- An invalid file never fails the plugin: it shows as a warning on the plugin in
+  the marketplace views and declares nothing.
+- The plugin's skills may still declare `credentials:` in their SKILL.md. Cinna
+  merges both on `(type, slot)`; for a slot declared in both, this file's
+  `description` wins. Keeping the slots here lets each SKILL.md stay portable
+  (`name` and `description` only) and just name the slot URI in its connection
+  section.
+- Never a secret: the file names what is needed, the user connects the account.
+
+When the plugin is installed for an agent, each slot is filled with a connected
+credential of that type and service URI if the user has one, otherwise a
+placeholder is added that the user finishes in the agent's setup; an `oauth2_app`
+placeholder starts with the matching OAuth application when exactly one matches.
+The install never waits for credentials. Scripts read the slots like any other
+credential (guide 04).
 
 ### Components inside a skill
 

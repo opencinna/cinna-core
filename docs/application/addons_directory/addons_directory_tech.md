@@ -6,6 +6,7 @@
 - Migration: `backend/app/alembic/versions/ab48f9755987_addons_directory_and_mcp_directory.py` (table `mcp_directory_entry`, column `server_config.addons_directory_version`)
 - Routes: `backend/app/api/routes/addons.py`, `backend/app/api/routes/mcp_directory.py`
 - Services: `backend/app/services/addons/addon_directory_service.py`, `backend/app/services/addons/directory_version.py`, `backend/app/services/addons/summary.py`, `backend/app/services/mcp/mcp_directory_service.py`
+- Slot matching: `backend/app/services/plugins/plugin_credential_slots.py` (`merged_credential_slots`, `OAUTH2_APP_TYPE`), `backend/app/services/credentials/oauth_app_match.py` (`rank_apps`)
 - Config: `MCP_DIRECTORY_INDEX_URL` in `backend/app/core/config.py` (default `https://opencinna.io/.well-known/mcp_registry/index.json`)
 - Frontend: `frontend/src/routes/_layout/admin/mcp-directory.tsx`, `frontend/src/components/Admin/McpDirectory/`, entry in `frontend/src/components/Sidebar/AdminMenu.tsx`
 - Tests: `backend/tests/api/addons/` (`addons_directory_test.py`, `mcp_directory_test.py`, `marketplace_access_test.py`, `README.md`), helpers `backend/tests/utils/addons.py`
@@ -29,6 +30,7 @@ MCP directory errors are `detail = {code, message}`: 404 `entry_not_found`, 409 
 `AddonDirectoryService` (`addon_directory_service.py`):
 - `directory(session, user, DirectoryQuery)`: index, filter, rank, page, policy, ETag.
 - `build_index`: `_catalog_entries` (`SkillCatalogService.list_catalog`, drops unlisted unless `can_manage`, digest `sha256:<content_hash>`, archive path `/skills/packages/{id}/revisions/{n}/download`), `_marketplace_entries` (join with `LLMPluginMarketplace` under `LLMPluginService._discoverable_clause`, archive path `/llm-plugins/plugins/{id}/archive?sha256=`), MCP rows from `McpDirectoryService.visible_entries`.
+- `_marketplace_requires(plugin, oauth_app_for)` / `_oauth_app_resolver(session)`: marketplace rows get `DirectoryRequires(credentials=[SkillCredentialRequirementPublic(slot, type, description, provided_by="user", source, oauth_app)])` from `merged_credential_slots(plugin.components)`; the resolver reads enabled OAuth apps once per build, on the first `oauth2_app` slot, and ranks with `rank_apps`. `OAuthAppService` create/update/delete bump `AddonsDirectoryVersion`, which keys the cache.
 - `index_for`: cache `{(user_id, version): (built_at, entries)}`, TTL 60 s (`CACHE_TTL_SECONDS`), 256 entries LRU; `clear_cache()` for tests.
 - `apply_filters`, `match_tier`, `rank`, `policy_for` (reads the four `ServerConfig.addons_*` flags), `etag_of` (`"` + first 32 hex of sha256 of the sorted-key JSON of data, count, policy + `"`).
 - Catalog `runs_code` is cached per immutable revision id; a missing snapshot on disk is not cached.

@@ -15,7 +15,7 @@ Google is not the only OAuth provider users want their agents to reach. An admin
 ## Roles
 
 - **Administrator (superuser)** - manages the registry in the admin area (`/admin/oauth-apps`, sidebar entry in the admin menu). Registers, edits, disables and deletes applications.
-- **User** - sees only enabled applications (name, description, API base URL) in the Add Credential picker's "Applications" group and on the credential detail page. Never sees endpoints, client id or secret.
+- **User** - sees only enabled applications (name, description, API base URL, the Service URIs they serve) in the Add Credential picker's "Applications" group and on the credential detail page. Never sees endpoints, client id or secret.
 - **Agent** - receives the access token and the application's non-secret parameters, never the refresh token or client secret.
 
 ## Administrator flow
@@ -34,6 +34,17 @@ Google is not the only OAuth provider users want their agents to reach. An admin
 - `agent_params` is a non-secret JSON object (at most 4096 bytes serialized) handed to agents, for example the Odoo database name.
 - Browser-facing and backend-facing hosts may differ. Local Odoo example: the authorization endpoint is `http://localhost:9055/...` (opened in the user's browser) while the token and userinfo endpoints are `http://host.docker.internal:9055/...` (called by the backend inside Docker). Endpoints are stored verbatim.
 - There is no egress guard on these URLs: only superusers can set them.
+
+### Issuer and Service URIs (`match_uris`)
+
+Each application records the provider's `issuer` (optional; the create wizard posts the value it got from **Discover**, and the edit form can re-discover and save it) and a list of **Service URIs** (`match_uris`) it serves, for example `https://odoo.example.com`. They are how a credential slot that names a service (an `oauth2_app` slot in a plugin or skill) finds the right application.
+
+- On create, an omitted or empty list defaults to `[issuer, api_base_url]` (empty and duplicate entries dropped). After that the list is admin-owned: editing `api_base_url` does not rewrite it. On edit, omitting the field keeps it and sending `[]` resets it to the defaults. Existing applications were backfilled with `[api_base_url]`.
+- Limits: at most 20 entries, each at most 2048 characters and carrying a host; anything else is a 422.
+- **Match rule.** Both sides are normalised to `host[:port]/path` (scheme, userinfo, query and fragment dropped, host lowercased, ports 80/443 dropped, trailing `/` stripped). A slot matches a URI when it equals it or sits under it (`odoo.example.com/api` is under `odoo.example.com`). Only enabled applications match; the longest matching URI wins, ties go by name.
+- Users read the match through `GET /api/v1/oauth-apps/match?service_uri=...` (the ranked enabled applications, 422 `invalid_service_uri` when the value has no host).
+- **Auto-binding.** When a plugin or skill install creates an `oauth2_app` placeholder credential, the application is preselected only if exactly one enabled application matches the slot; with none or several, the user picks.
+- Creating, editing, enabling or deleting an application invalidates the addons directory cache, because the directory shows the matched application per slot ([Addons Directory](../../application/addons_directory/addons_directory.md)).
 
 ### Disable versus delete
 
@@ -94,6 +105,7 @@ OAuth types need the platform locally too (no `.env` fallback): Desktop brokers 
 
 - [OAuth Credentials](oauth_credentials.md) - authorize, callback, refresh, agent access-token endpoint are shared with Google; the provider is resolved per credential.
 - [Credentials Whitelist](credentials_whitelist.md) and [Credential Security Hardening](credential_security_hardening.md) - the whitelist row and the in-container token redaction.
+- [Agent Plugins](../agent_plugins/agent_plugins.md) and [Addons Directory](../../application/addons_directory/addons_directory.md) - an `oauth2_app` slot of a marketplace plugin is matched to an application by its Service URI.
 - [Add Credential Widget](add_credential_widget.md) - the Applications group.
 - [Credential Sharing](credential_sharing.md) and [Agent Bundles](../agent_bundles/agent_bundles.md) - force-private placeholders.
 - [Desktop Credentials](../../application/desktop_credentials/desktop_credentials.md) - `oauth2_app` is a Core-brokered compatible type.
@@ -107,4 +119,5 @@ OAuth types need the platform locally too (no `.env` fallback): Desktop brokers 
 
 ## Changelog
 
+- Plugin credential slots: `issuer`, `match_uris`, the match rule and `/oauth-apps/match`; placeholder auto-binding. See [Plugin Marketplaces](../../application/plugin_marketplaces/plugin_marketplaces.md).
 - Initial release: registry, discovery, `oauth2_app` credential type, PKCE, agent whitelist, desktop support, kit contract 1.34.0.

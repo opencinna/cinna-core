@@ -32,7 +32,9 @@ from app.models.credentials.oauth_app import (
     auth_method_rule_violation,
 )
 from app.models.users.user import User
+from app.services.addons.directory_version import AddonsDirectoryVersion
 from app.services.credentials import oauth_provider
+from app.services.credentials.oauth_app_match import default_match_uris, rank_apps
 
 logger = logging.getLogger(__name__)
 
@@ -100,6 +102,8 @@ class OAuthAppService:
             revocation_endpoint=app.revocation_endpoint,
             userinfo_endpoint=app.userinfo_endpoint,
             api_base_url=app.api_base_url,
+            issuer=app.issuer,
+            match_uris=list(app.match_uris or []),
             client_id=app.client_id,
             has_client_secret=bool(app.client_secret_encrypted),
             scopes=app.scopes,
@@ -143,6 +147,11 @@ class OAuthAppService:
                 .order_by(OAuthApp.name)
             ).all()
         )
+
+    @staticmethod
+    def match_enabled(session: Session, service_uri: str) -> list[OAuthApp]:
+        """Enabled apps serving ``service_uri``, longest matching URI first."""
+        return rank_apps(OAuthAppService.list_enabled(session), service_uri)
 
     @staticmethod
     def require_usable(
@@ -200,6 +209,8 @@ class OAuthAppService:
     @staticmethod
     def _commit(session: Session, app: OAuthApp) -> OAuthApp:
         session.add(app)
+        # The addons directory carries the apps matched to credential slots.
+        AddonsDirectoryVersion.bump(session)
         try:
             session.commit()
         except IntegrityError:
@@ -220,7 +231,9 @@ class OAuthAppService:
         )
         OAuthAppService._ensure_name_free(session, data.name)
         app = OAuthApp(
-            **data.model_dump(exclude={"client_secret"}),
+            **data.model_dump(exclude={"client_secret", "match_uris"}),
+            match_uris=data.match_uris
+            or default_match_uris(data.issuer, data.api_base_url),
             client_secret_encrypted=encrypt_field(secret) if secret else None,
             created_by_id=admin.id,
         )
@@ -237,6 +250,8 @@ class OAuthAppService:
         # client_secret: omitted / null = unchanged, "" = clear, value = replace.
         secret_change = changes.pop("client_secret", None)
         secret_encrypted = app.client_secret_encrypted
+        # match_uris: omitted / null = unchanged, [] = reset to the defaults.
+        match_uris = changes.pop("match_uris", None)
         if secret_change is not None:
             secret_encrypted = encrypt_field(secret_change) if secret_change else None
 
@@ -254,6 +269,10 @@ class OAuthAppService:
         )
         for field, value in changes.items():
             setattr(app, field, value)
+        if match_uris is not None:
+            app.match_uris = match_uris or default_match_uris(
+                app.issuer, app.api_base_url
+            )
         app.client_secret_encrypted = secret_encrypted
         app.updated_at = datetime.now(UTC)
         app = OAuthAppService._commit(session, app)
@@ -269,6 +288,7 @@ class OAuthAppService:
         if count > 0:
             raise OAuthAppService._in_use_error(count)
         session.delete(app)
+        AddonsDirectoryVersion.bump(session)
         try:
             session.commit()
         except IntegrityError:

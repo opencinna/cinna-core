@@ -1,6 +1,12 @@
+import { useMutation } from "@tanstack/react-query"
 import { GitBranch, RefreshCw } from "lucide-react"
+import { useState } from "react"
 
-import type { LLMPluginMarketplacePublic, MarketplaceStatus } from "@/client"
+import {
+  type LLMPluginMarketplacePublic,
+  LlmPluginsService,
+  type MarketplaceStatus,
+} from "@/client"
 import {
   CopyValueButton,
   Fact,
@@ -16,8 +22,14 @@ import {
   CardHeader,
   CardTitle,
 } from "@/components/ui/card"
+import { LoadingButton } from "@/components/ui/loading-button"
+import useCustomToast from "@/hooks/useCustomToast"
+import type { MarketplaceCheckOutcome } from "@/hooks/useMarketplaceCheck"
 import { useMarketplaceSync } from "@/hooks/useMarketplaceSync"
+import { handleError } from "@/utils"
 import { marketplaceFormatLabel, plural } from "@/utils/marketplace"
+import { checkValuesFromMarketplace } from "./MarketplaceConnection/connectionValues"
+import { MarketplaceConnectionDialog } from "./MarketplaceConnection/MarketplaceConnectionDialog"
 
 const STATUS_COPY: Record<
   MarketplaceStatus,
@@ -25,6 +37,7 @@ const STATUS_COPY: Record<
 > = {
   connected: { label: "Connected", tone: "on" },
   pending: { label: "Pending", tone: "off" },
+  syncing: { label: "Syncing", tone: "off" },
   error: { label: "Error", tone: "error" },
   disconnected: { label: "Disconnected", tone: "off" },
 }
@@ -42,7 +55,31 @@ export function MarketplaceRepositoryCard({
 }) {
   // Shared with the header menu and the marketplaces list's row menu.
   const syncMutation = useMarketplaceSync(marketplaceId)
-  const status = STATUS_COPY[marketplace.status] ?? STATUS_COPY.disconnected
+  const { showSuccessToast, showErrorToast } = useCustomToast()
+  // The check that found problems; the Connection dialog (S8) is open while
+  // it is set and starts with it loaded.
+  const [problemOutcome, setProblemOutcome] =
+    useState<MarketplaceCheckOutcome | null>(null)
+  const checkMutation = useMutation({
+    mutationFn: () =>
+      LlmPluginsService.checkMarketplace({
+        requestBody: { id: marketplaceId },
+      }),
+    onSuccess: (result) => {
+      if (result.ok) {
+        showSuccessToast("Connection works")
+        return
+      }
+      setProblemOutcome({
+        values: checkValuesFromMarketplace(marketplace),
+        result,
+      })
+    },
+    onError: handleError.bind(showErrorToast),
+  })
+  // An unknown status from a newer server reads as pending (contract note).
+  const status = STATUS_COPY[marketplace.status] ?? STATUS_COPY.pending
+  const syncing = syncMutation.isPending || marketplace.status === "syncing"
   const commit = marketplace.sync_commit_hash || null
   const owner = marketplace.owner_name || marketplace.owner_email
 
@@ -115,22 +152,29 @@ export function MarketplaceRepositoryCard({
           </p>
         )}
 
-        <div className="flex justify-end border-t pt-4">
-          <Button
-            onClick={() => syncMutation.mutate()}
-            disabled={syncMutation.isPending}
+        <div className="flex justify-end gap-2 border-t pt-4">
+          <LoadingButton
+            variant="outline"
+            loading={checkMutation.isPending}
+            onClick={() => checkMutation.mutate()}
           >
+            {checkMutation.isPending ? "Checking…" : "Check connection"}
+          </LoadingButton>
+          <Button onClick={() => syncMutation.mutate()} disabled={syncing}>
             <RefreshCw
-              className={
-                syncMutation.isPending
-                  ? "mr-2 h-4 w-4 animate-spin"
-                  : "mr-2 h-4 w-4"
-              }
+              className={syncing ? "mr-2 h-4 w-4 animate-spin" : "mr-2 h-4 w-4"}
             />
-            {syncMutation.isPending ? "Syncing…" : "Sync Marketplace"}
+            {syncing ? "Syncing…" : "Sync Marketplace"}
           </Button>
         </div>
       </CardContent>
+      {problemOutcome && (
+        <MarketplaceConnectionDialog
+          marketplace={marketplace}
+          initialOutcome={problemOutcome}
+          onClose={() => setProblemOutcome(null)}
+        />
+      )}
     </Card>
   )
 }

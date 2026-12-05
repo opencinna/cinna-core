@@ -117,6 +117,7 @@ Auto-generated from OpenAPI spec. Tag: `external`
 **Path parameters:**
 - `credential_id`: uuid
 
+
 **Response:** `DesktopOAuthAuthorizeResponse`
 
 ---

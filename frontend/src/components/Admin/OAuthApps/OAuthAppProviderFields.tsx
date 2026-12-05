@@ -25,11 +25,14 @@ interface OAuthAppProviderFieldsProps {
    * must not overwrite them.
    */
   clientTouched: boolean
+  /** Edit says a missing recorded issuer; create leaves it unsaid. */
+  mode: "create" | "edit"
 }
 
 /**
- * Where the provider lives: the issuer URL (Prefill only, never stored), the
- * four endpoints and the scopes. The Add wizard's step 1 and the Edit Sheet's
+ * Where the provider lives: the issuer URL (Prefill only, never stored) and
+ * the issuer the provider reported (stored), the four endpoints and the
+ * scopes. The Add wizard's step 1 and the Edit Sheet's
  * Provider section. Prefill fills only the endpoint fields that are still
  * empty; a failed discovery is said under the issuer field and touches
  * nothing.
@@ -40,6 +43,7 @@ export function OAuthAppProviderFields({
   errors,
   idPrefix,
   clientTouched,
+  mode,
 }: OAuthAppProviderFieldsProps) {
   const id = (name: string) => `${idPrefix}-${name}`
   const { showSuccessToast } = useCustomToast()
@@ -57,7 +61,7 @@ export function OAuthAppProviderFields({
         doc.scopes_supported?.length ? doc.scopes_supported : null,
       )
       const { patch, filled } = applyDiscovery(draft, doc, clientTouched)
-      onChange(patch)
+      onChange(doc.issuer ? { ...patch, issuer: doc.issuer } : patch)
       const source = doc.issuer || issuerUrl
       showSuccessToast(
         filled > 0
@@ -121,9 +125,21 @@ export function OAuthAppProviderFields({
           <FieldError id={id("issuer-help")} message={issuerMessage} />
         ) : (
           <p id={id("issuer-help")} className="text-xs text-muted-foreground">
-            Fills the empty endpoint fields from the provider's discovery
-            document. Not stored.
+            Fills the empty endpoint fields and records the issuer the provider
+            reports.
           </p>
+        )}
+        {draft.issuer ? (
+          <p className="text-xs text-muted-foreground">
+            Recorded issuer:{" "}
+            <span className="font-mono break-all">{draft.issuer}</span>
+          </p>
+        ) : (
+          mode === "edit" && (
+            <p className="text-xs text-muted-foreground">
+              No issuer recorded. Run Prefill to record it.
+            </p>
+          )
         )}
       </div>
       <OAuthAppTextField

@@ -756,7 +756,7 @@ export type AddonCounts = {
 };
 
 /**
- * One credential slot of a catalog skill that is not usable yet.
+ * One credential slot of a catalog skill or plugin that is not usable yet.
  *
  * ``not_linked``: no credential carrying the slot is linked to the agent.
  * ``not_configured``: the linked credential is a placeholder still to fill.
@@ -767,6 +767,8 @@ export type AddonCredentialIssuePublic = {
     slot: string;
     type: string;
     reason: 'not_linked' | 'not_configured' | 'access_revoked';
+    credential_id?: (string | null);
+    oauth_app?: (OAuthAppRef | null);
 };
 
 export type reason = 'not_linked' | 'not_configured' | 'access_revoked';
@@ -7038,6 +7040,7 @@ export type LLMPluginMarketplacePublic = {
     status_message: (string | null);
     last_sync_at: (string | null);
     sync_commit_hash: (string | null);
+    sync_started_at?: (string | null);
     user_id: string;
     access_mode?: string;
     created_at: string;
@@ -7390,9 +7393,53 @@ export type MarketplaceAccessModeUpdate = {
 };
 
 /**
+ * One-click fix: set ``field`` to ``value`` and check again.
+ */
+export type MarketplaceCheckFix = {
+    field: 'url' | 'git_branch';
+    value: string;
+    label: string;
+};
+
+export type field = 'url' | 'git_branch';
+
+export type MarketplaceCheckProblem = {
+    code: 'https_with_ssh_key' | 'branch_not_found' | 'auth_failed' | 'public_repo_over_ssh' | 'repo_not_found' | 'no_marketplace_manifest' | 'timeout' | 'ssh_key_not_found' | 'egress_blocked' | 'unreachable';
+    message: string;
+    fix?: (MarketplaceCheckFix | null);
+};
+
+export type code3 = 'https_with_ssh_key' | 'branch_not_found' | 'auth_failed' | 'public_repo_over_ssh' | 'repo_not_found' | 'no_marketplace_manifest' | 'timeout' | 'ssh_key_not_found' | 'egress_blocked' | 'unreachable';
+
+/**
+ * Body of ``POST /llm-plugins/marketplaces/check``.
+ *
+ * Without ``id``: ``url`` is required, the rest default like create does.
+ * With ``id``: the saved row fills every field the body leaves unset; a field
+ * the body sets (including ``ssh_key_id: null``) wins over the saved value.
+ */
+export type MarketplaceCheckRequest = {
+    id?: (string | null);
+    url?: (string | null);
+    git_branch?: (string | null);
+    ssh_key_id?: (string | null);
+    type?: ('claude' | 'codex' | 'skills' | null);
+};
+
+/**
+ * Connection check result: ``ok`` is ``not problems``.
+ */
+export type MarketplaceCheckResult = {
+    ok: boolean;
+    problems?: Array<MarketplaceCheckProblem>;
+    default_branch?: (string | null);
+    branches?: Array<(string)>;
+};
+
+/**
  * Status of a plugin marketplace.
  */
-export type MarketplaceStatus = 'pending' | 'connected' | 'error' | 'disconnected';
+export type MarketplaceStatus = 'pending' | 'syncing' | 'connected' | 'error' | 'disconnected';
 
 /**
  * What the desktop needs to connect an MCP directory entry.
@@ -7860,6 +7907,8 @@ export type OAuthAppAdminPublic = {
     revocation_endpoint?: (string | null);
     userinfo_endpoint?: (string | null);
     api_base_url?: (string | null);
+    issuer?: (string | null);
+    match_uris?: Array<(string)>;
     client_id: string;
     has_client_secret: boolean;
     scopes: string;
@@ -7884,6 +7933,8 @@ export type OAuthAppCreate = {
     revocation_endpoint?: (string | null);
     userinfo_endpoint?: (string | null);
     api_base_url?: (string | null);
+    issuer?: (string | null);
+    match_uris?: (Array<(string)> | null);
     client_id: string;
     client_secret?: (string | null);
     scopes?: string;
@@ -7920,6 +7971,15 @@ export type OAuthAppPublic = {
     name: string;
     description?: (string | null);
     api_base_url?: (string | null);
+    match_uris?: Array<(string)>;
+};
+
+/**
+ * An OAuth app matched to a credential slot (addons directory, install).
+ */
+export type OAuthAppRef = {
+    id: string;
+    name: string;
 };
 
 export type OAuthAppsAdminPublic = {
@@ -7939,6 +7999,9 @@ export type OAuthAppsPublic = {
  * ``client_secret``: omitted or ``null`` = unchanged, ``""`` = clear, any
  * other value = replace. The auth-method / secret / PKCE rule is checked on
  * the merged row by the service. Non-nullable fields refuse an explicit null.
+ *
+ * ``match_uris``: omitted or ``null`` = unchanged, ``[]`` = reset to the
+ * defaults (``[issuer, api_base_url]`` of the merged row), a list = replace.
  */
 export type OAuthAppUpdate = {
     name?: (string | null);
@@ -7948,6 +8011,8 @@ export type OAuthAppUpdate = {
     revocation_endpoint?: (string | null);
     userinfo_endpoint?: (string | null);
     api_base_url?: (string | null);
+    issuer?: (string | null);
+    match_uris?: (Array<(string)> | null);
     client_id?: (string | null);
     client_secret?: (string | null);
     scopes?: (string | null);
@@ -8182,6 +8247,30 @@ export type PluginComponents = {
     hooks?: (PluginHooksComponent | null);
     mcp_servers?: Array<PluginMcpServer>;
     lsp_servers?: Array<(string)>;
+    credentials?: Array<PluginCredentialSlot>;
+    has_cinna_manifest?: boolean;
+    warnings?: Array<PluginComponentWarning>;
+};
+
+/**
+ * A problem found while reading a plugin that did not fail the entry.
+ *
+ * Codes: ``cinna_manifest_invalid``, ``cinna_manifest_schema_unsupported``,
+ * ``skill_credentials_invalid``.
+ */
+export type PluginComponentWarning = {
+    code: string;
+    message: string;
+};
+
+/**
+ * One credential slot a plugin declares (``.cinna-plugin/plugin.json`` or a skill).
+ */
+export type PluginCredentialSlot = {
+    slot: string;
+    type: string;
+    description?: (string | null);
+    source: string;
 };
 
 /**
@@ -8204,6 +8293,14 @@ export type PluginEntryCounts = {
  */
 export type PluginHooksComponent = {
     events?: Array<(string)>;
+};
+
+/**
+ * What installing a marketplace plugin would do for each credential slot.
+ */
+export type PluginInstallPreview = {
+    plugin_id: string;
+    credentials?: Array<SkillCredentialProvisionPublic>;
 };
 
 /**
@@ -9348,6 +9445,8 @@ export type SkillCredentialProvisionPublic = {
     needs_setup?: boolean;
     credential_id?: (string | null);
     credential_name?: (string | null);
+    source?: (string | null);
+    oauth_app?: (OAuthAppRef | null);
 };
 
 export type outcome = 'already_linked' | 'linked_publisher' | 'linked_existing' | 'template_materialised' | 'placeholder_created' | 'publisher_unavailable';
@@ -9366,6 +9465,8 @@ export type SkillCredentialRequirementPublic = {
     publisher_credential_id?: (string | null);
     producer_agent_id?: (string | null);
     producer_agent_name?: (string | null);
+    source?: (string | null);
+    oauth_app?: (OAuthAppRef | null);
 };
 
 /**
@@ -14619,6 +14720,12 @@ export type LlmPluginsListMarketplacesData = {
 
 export type LlmPluginsListMarketplacesResponse = (LLMPluginMarketplacesPublic);
 
+export type LlmPluginsCheckMarketplaceData = {
+    requestBody: MarketplaceCheckRequest;
+};
+
+export type LlmPluginsCheckMarketplaceResponse = (MarketplaceCheckResult);
+
 export type LlmPluginsGetMarketplaceData = {
     marketplaceId: string;
 };
@@ -14718,6 +14825,14 @@ export type LlmPluginsGetPluginArchiveData = {
 
 export type LlmPluginsGetPluginArchiveResponse = (unknown);
 
+export type LlmPluginsGetEnvPluginArchiveData = {
+    pluginId: string;
+    sha256: string;
+    xAgentEnvId?: (string | null);
+};
+
+export type LlmPluginsGetEnvPluginArchiveResponse = (unknown);
+
 export type LlmPluginsGetPluginsByIdsData = {
     /**
      * Comma-separated plugin ids, at most 100
@@ -14739,6 +14854,13 @@ export type LlmPluginsInstallAgentPluginData = {
 };
 
 export type LlmPluginsInstallAgentPluginResponse = (PluginSyncResponse);
+
+export type LlmPluginsPreviewAgentPluginInstallData = {
+    agentId: string;
+    pluginId: string;
+};
+
+export type LlmPluginsPreviewAgentPluginInstallResponse = (PluginInstallPreview);
 
 export type LlmPluginsUninstallAgentPluginData = {
     agentId: string;
@@ -15208,6 +15330,12 @@ export type OauthLinkGoogleAccountEndpointResponse = (Message);
 export type OauthUnlinkGoogleAccountEndpointResponse = (Message);
 
 export type OauthAppsListEnabledOauthAppsResponse = (OAuthAppsPublic);
+
+export type OauthAppsMatchOauthAppsData = {
+    serviceUri: string;
+};
+
+export type OauthAppsMatchOauthAppsResponse = (OAuthAppsPublic);
 
 export type PrivateCreateUserData = {
     requestBody: PrivateUserCreate;

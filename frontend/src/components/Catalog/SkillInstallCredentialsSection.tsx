@@ -2,18 +2,14 @@ import { useQuery } from "@tanstack/react-query"
 
 import type { SkillCredentialProvisionPublic } from "@/client"
 import { SkillsService } from "@/client"
-import { ListRowGroup } from "@/components/Common/ListRow"
-import { QueryErrorAlert } from "@/components/Common/QueryErrorAlert"
-import { Label } from "@/components/ui/label"
-import { Skeleton } from "@/components/ui/skeleton"
 import {
   PROVIDED_BY_COPY,
   type SlotPhase,
   slotOutcomeCopy,
   slotOutcomeStatus,
-  slotOutcomeSummary,
   slotProvidedBy,
 } from "@/utils/skillCredentials"
+import { CredentialPreviewBlock } from "./CredentialPreviewBlock"
 import { SkillCredentialSlotRow } from "./SkillCredentialSlotRow"
 
 /** Where the agent sits in the preview's key — named beside the builder. */
@@ -119,44 +115,16 @@ export function SkillInstallCredentialsSection({
 
   if (!agentId) return null
 
-  const items = preview.data?.credentials ?? []
-  let body: React.ReactNode
-  if (preview.data) {
-    if (items.length === 0) return null
-    body = (
-      <>
-        <ListRowGroup>
-          {items.map((item) => (
-            <SkillProvisionRow key={item.slot} item={item} phase="preview" />
-          ))}
-        </ListRowGroup>
-        <p className="text-xs text-muted-foreground">
-          {slotOutcomeSummary(items, "preview")}
-        </p>
-      </>
-    )
-  } else if (preview.isError) {
-    // A skill known to need nothing has nothing to warn about.
-    if (pkg && requiredCount === 0) return null
-    body = (
-      <QueryErrorAlert
-        error={preview.error}
-        fallback="Couldn't check this agent's credentials"
-        onRetry={() => preview.refetch()}
-        compact
-      />
-    )
-  } else {
-    if (requiredCount === 0) return null
-    body = Array.from({ length: requiredCount }, (_, index) => (
-      <Skeleton key={index} className="h-[44px] w-full" />
-    ))
-  }
-
   return (
-    <div className="space-y-1.5">
-      <Label>Credentials</Label>
-      {body}
-    </div>
+    <CredentialPreviewBlock
+      items={preview.data ? (preview.data.credentials ?? []) : undefined}
+      isError={preview.isError}
+      error={preview.error}
+      onRetry={() => preview.refetch()}
+      expectedCount={pkg ? requiredCount : null}
+      renderRow={(item) => (
+        <SkillProvisionRow key={item.slot} item={item} phase="preview" />
+      )}
+    />
   )
 }

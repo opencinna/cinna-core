@@ -25,6 +25,8 @@ export interface OAuthAppDraft {
   // provider
   /** Only feeds Prefill; never stored. */
   issuerUrl: string
+  /** The issuer the provider reported at the last Prefill; stored. */
+  issuer: string
   authorizationEndpoint: string
   tokenEndpoint: string
   userinfoEndpoint: string
@@ -43,6 +45,12 @@ export interface OAuthAppDraft {
   apiBaseUrl: string
   /** JSON object text. */
   agentParams: string
+  /**
+   * The URLs that route plugin credential slots to this app. `null` = the
+   * server's defaults (`[issuer, api base URL]`): untouched on create, or
+   * reset on edit; both post `[]`.
+   */
+  matchUris: string[] | null
 }
 
 export type OAuthAppField =
@@ -59,6 +67,7 @@ export type OAuthAppField =
   | "description"
   | "apiBaseUrl"
   | "agentParams"
+  | "matchUris"
 
 export type OAuthAppErrors = Partial<Record<OAuthAppField, string>>
 
@@ -79,6 +88,7 @@ export const FIELD_STEP: Record<OAuthAppField, OAuthAppStep> = {
   description: "listing",
   apiBaseUrl: "listing",
   agentParams: "listing",
+  matchUris: "listing",
 }
 
 /** Wire field → draft field, for 422 validation lists. */
@@ -96,9 +106,14 @@ const WIRE_FIELD: Record<string, OAuthAppField> = {
   description: "description",
   api_base_url: "apiBaseUrl",
   agent_params: "agentParams",
+  issuer: "issuerUrl",
+  match_uris: "matchUris",
 }
 
 export const AGENT_PARAMS_MAX_BYTES = 4096
+
+/** Mirrors `MATCH_URIS_MAX_ENTRIES` in `core/service_uri.py`. */
+export const MATCH_URIS_MAX_ENTRIES = 20
 
 export const AUTH_METHOD_OPTIONS: readonly {
   value: OAuthAuthMethod
@@ -128,6 +143,7 @@ export function clientLabel(app: OAuthAppAdminPublic): string {
 export function emptyDraft(): OAuthAppDraft {
   return {
     issuerUrl: "",
+    issuer: "",
     authorizationEndpoint: "",
     tokenEndpoint: "",
     userinfoEndpoint: "",
@@ -142,6 +158,7 @@ export function emptyDraft(): OAuthAppDraft {
     description: "",
     apiBaseUrl: "",
     agentParams: "",
+    matchUris: null,
   }
 }
 
@@ -153,6 +170,7 @@ export function draftFromApp(app: OAuthAppAdminPublic): OAuthAppDraft {
   const params = app.agent_params ?? {}
   return {
     issuerUrl: "",
+    issuer: app.issuer || "",
     authorizationEndpoint: app.authorization_endpoint,
     tokenEndpoint: app.token_endpoint,
     userinfoEndpoint: app.userinfo_endpoint || "",
@@ -170,10 +188,14 @@ export function draftFromApp(app: OAuthAppAdminPublic): OAuthAppDraft {
     apiBaseUrl: app.api_base_url || "",
     agentParams:
       Object.keys(params).length > 0 ? JSON.stringify(params, null, 2) : "",
+    matchUris: [...(app.match_uris ?? [])],
   }
 }
 
-/** Dirty tracking: the issuer URL is a helper input, not part of the app. */
+/**
+ * Dirty tracking: the issuer URL is a helper input, not part of the app; the
+ * recorded `issuer` is.
+ */
 export function draftSignature(draft: OAuthAppDraft): string {
   const { issuerUrl: _issuer, ...rest } = draft
   return JSON.stringify(rest)
@@ -277,6 +299,9 @@ export function validateListing(draft: OAuthAppDraft): OAuthAppErrors {
   checkUrl(errors, "apiBaseUrl", draft.apiBaseUrl, false)
   const params = parseAgentParams(draft.agentParams)
   if ("error" in params) errors.agentParams = params.error
+  if (matchUrisBody(draft).length > MATCH_URIS_MAX_ENTRIES) {
+    errors.matchUris = `At most ${MATCH_URIS_MAX_ENTRIES} URLs.`
+  }
   return errors
 }
 
@@ -285,6 +310,41 @@ export function hasErrors(errors: OAuthAppErrors): boolean {
 }
 
 const orNull = (value: string) => value.trim() || null
+
+/** A rough normal form for display dedupe only; the server owns the rule. */
+function displayKey(value: string): string {
+  return value
+    .trim()
+    .toLowerCase()
+    .replace(/^[a-z][a-z0-9+.-]*:\/\//, "")
+    .replace(/\/+$/, "")
+}
+
+function dedupeUris(values: string[]): string[] {
+  const seen = new Set<string>()
+  const result: string[] = []
+  for (const raw of values) {
+    const value = raw.trim()
+    const key = displayKey(value)
+    if (!key || seen.has(key)) continue
+    seen.add(key)
+    result.push(value)
+  }
+  return result
+}
+
+/**
+ * What the server will store for `match_uris: []`: the issuer and the API
+ * base URL, empties and duplicates dropped. Display only.
+ */
+export function defaultMatchUris(draft: OAuthAppDraft): string[] {
+  return dedupeUris([draft.issuer, draft.apiBaseUrl])
+}
+
+/** The wire value: `[]` for the defaults, else the trimmed, non-empty list. */
+function matchUrisBody(draft: OAuthAppDraft): string[] {
+  return draft.matchUris === null ? [] : dedupeUris(draft.matchUris)
+}
 
 function paramsOf(draft: OAuthAppDraft): Record<string, unknown> {
   const params = parseAgentParams(draft.agentParams)
@@ -301,6 +361,8 @@ export function toCreateBody(draft: OAuthAppDraft): OAuthAppCreate {
     userinfo_endpoint: orNull(draft.userinfoEndpoint),
     revocation_endpoint: orNull(draft.revocationEndpoint),
     api_base_url: orNull(draft.apiBaseUrl),
+    issuer: orNull(draft.issuer),
+    match_uris: matchUrisBody(draft),
     client_id: draft.clientId.trim(),
     client_secret: publicClient ? null : draft.clientSecret || null,
     scopes: draft.scopes.trim(),
@@ -354,6 +416,7 @@ export function toUpdateBody(
     true,
   )
   text("api_base_url", draft.apiBaseUrl, initial.apiBaseUrl, true)
+  text("issuer", draft.issuer, initial.issuer, true)
   text("client_id", draft.clientId, initial.clientId, false)
   text("scopes", draft.scopes, initial.scopes, false)
 
@@ -375,6 +438,15 @@ export function toUpdateBody(
   if (JSON.stringify(params) !== JSON.stringify(paramsOf(initial))) {
     body.agent_params = params
   }
+
+  // `null` (omitted) = unchanged, `[]` = reset to the defaults.
+  const matchUris = matchUrisBody(draft)
+  const unchanged =
+    draft.matchUris === null
+      ? initial.matchUris === null
+      : initial.matchUris !== null &&
+        JSON.stringify(matchUris) === JSON.stringify(initial.matchUris)
+  if (!unchanged) body.match_uris = matchUris
   return body
 }
 
@@ -445,7 +517,11 @@ export function fieldErrorsFromValidation(error: unknown): OAuthAppErrors {
   for (const item of detail) {
     const loc = (item as { loc?: unknown[] })?.loc
     const msg = (item as { msg?: unknown })?.msg
-    const wire = Array.isArray(loc) ? loc[loc.length - 1] : undefined
+    // A list item's error ends in its index (`match_uris.2`); the field is
+    // the last string in the path.
+    const wire = Array.isArray(loc)
+      ? [...loc].reverse().find((part) => typeof part === "string")
+      : undefined
     if (typeof wire !== "string" || typeof msg !== "string") continue
     const field = WIRE_FIELD[wire]
     if (field && !errors[field])

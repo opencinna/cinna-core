@@ -11,6 +11,7 @@ import {
 } from "lucide-react"
 import { useEffect } from "react"
 import { LlmPluginsService } from "@/client"
+import { PluginCinnaManifestCard } from "@/components/Admin/MarketplacePlugin/PluginCinnaManifestCard"
 import { PluginComponentsCard } from "@/components/Admin/MarketplacePlugin/PluginComponentsCard"
 import {
   CopyValueButton,
@@ -220,6 +221,7 @@ function PluginDetailPage() {
 
         {hasSnapshot && <PluginSnapshotCard plugin={plugin} />}
         {showComponents && <PluginComponentsCard plugin={plugin} />}
+        <PluginCinnaManifestCard plugin={plugin} />
 
         {(plugin.author_name || plugin.author_email || plugin.homepage) && (
           <Card>

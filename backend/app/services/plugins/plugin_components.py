@@ -11,6 +11,7 @@ folders are read through the platform's own SKILL.md parser.
 from __future__ import annotations
 
 import json
+import logging
 import os
 import re
 import stat
@@ -22,10 +23,19 @@ from app.services.agents.skill_manifest import (
     DEFAULT_MAX_TOTAL_BYTES,
     SKIP_DIR_NAMES,
     has_dashboard_components,
+    parse_credential_declarations,
     parse_frontmatter,
     parse_skill_dir,
 )
 from app.services.plugins.llm_plugin_service import LLMPluginService
+from app.services.plugins.plugin_credential_slots import credential_slots
+
+logger = logging.getLogger(__name__)
+
+#: The Cinna-only plugin manifest, beside ``.claude-plugin/`` (contract § A).
+CINNA_MANIFEST_PATH = (".cinna-plugin", "plugin.json")
+#: The ``schema`` value this reader understands.
+CINNA_MANIFEST_SCHEMA = 1
 
 #: Marketplace entry / manifest keys that declare components.
 COMPONENT_KEYS = ("skills", "commands", "agents", "hooks", "mcpServers", "lspServers")
@@ -63,7 +73,16 @@ def empty_components() -> dict[str, Any]:
         "hooks": None,
         "mcp_servers": [],
         "lsp_servers": [],
+        # Declared credential slots, plugin manifest first, then skills in
+        # component order. Not deduped: ``merged_credential_slots`` does that.
+        "credentials": [],
+        "has_cinna_manifest": False,
+        "warnings": [],
     }
+
+
+def _warning(code: str, message: str) -> dict[str, str]:
+    return {"code": code, "message": message}
 
 
 class _Unsafe(Exception):
@@ -177,14 +196,29 @@ def _has_scripts(skill_dir: Path) -> bool:
         return False
 
 
-def _skill(skill_dir: Path, fallback_name: str) -> dict[str, Any]:
+@dataclass
+class _SkillRead:
+    component: dict[str, Any]
+    credentials: list[dict[str, Any]] = field(default_factory=list)
+    warning: dict[str, str] | None = None
+
+
+def _skill(skill_dir: Path, fallback_name: str) -> _SkillRead:
+    """The skill's component row, its declared credentials and any warning.
+
+    An invalid ``credentials:`` block keeps the skill (with no credentials)
+    and yields a ``skill_credentials_invalid`` warning.
+    """
     entry = parse_skill_dir(skill_dir)
     if entry.error is None:
-        return {
-            "name": entry.name,
-            "has_scripts": bool(entry.has_scripts),
-            "has_dashboards": bool(entry.has_dashboards),
-        }
+        return _SkillRead(
+            component={
+                "name": entry.name,
+                "has_scripts": bool(entry.has_scripts),
+                "has_dashboards": bool(entry.has_dashboards),
+            },
+            credentials=credential_slots(entry.credentials, f"skill:{entry.name}"),
+        )
     # Listed even when the SKILL.md does not validate here (a root skill's
     # folder name is never its name): the desktop validates what it installs.
     name = fallback_name
@@ -196,11 +230,19 @@ def _skill(skill_dir: Path, fallback_name: str) -> dict[str, Any]:
             name = frontmatter["name"].strip()
     except (OSError, ValueError):
         pass
-    return {
-        "name": name,
-        "has_scripts": _has_scripts(skill_dir),
-        "has_dashboards": has_dashboard_components(skill_dir),
-    }
+    warning = None
+    if entry.error.code == "invalid_credentials":
+        warning = _warning(
+            "skill_credentials_invalid", f"Skill '{name}': {entry.error.message}"
+        )
+    return _SkillRead(
+        component={
+            "name": name,
+            "has_scripts": _has_scripts(skill_dir),
+            "has_dashboards": has_dashboard_components(skill_dir),
+        },
+        warning=warning,
+    )
 
 
 def _md_files(base: Path, *, recursive: bool) -> list[tuple[str, Path]]:
@@ -270,7 +312,10 @@ def _unique(values: list[Any]) -> list[Any]:
 # -- component readers ---------------------------------------------------------
 
 
-def _skills(root: Path, declared: list[Any], name: str) -> list[dict[str, Any]]:
+def _skills(
+    root: Path, declared: list[Any], name: str
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]], list[dict[str, str]]]:
+    """``(skill components, their credential slots, warnings)``."""
     dirs: list[Path] = []
     skills_dir = root / "skills"
     if skills_dir.is_dir():
@@ -293,8 +338,72 @@ def _skills(root: Path, declared: list[Any], name: str) -> list[dict[str, Any]]:
     if not dirs and (root / "SKILL.md").is_file():
         dirs.append(root)
     unique_dirs = _unique([d.resolve() for d in dirs])
-    found = [_skill(d, d.name if d != root.resolve() else name) for d in unique_dirs]
-    return _unique(found)
+    reads = [_skill(d, d.name if d != root.resolve() else name) for d in unique_dirs]
+    components: list[dict[str, Any]] = []
+    credentials: list[dict[str, Any]] = []
+    warnings: list[dict[str, str]] = []
+    for read in reads:
+        if read.component in components:
+            continue
+        components.append(read.component)
+        credentials.extend(read.credentials)
+        if read.warning is not None:
+            warnings.append(read.warning)
+    return components, credentials, warnings
+
+
+def _cinna_manifest(
+    root: Path,
+) -> tuple[list[dict[str, Any]], list[dict[str, str]], bool]:
+    """``(credential slots, warnings, present)`` of ``.cinna-plugin/plugin.json``.
+
+    An absent file declares nothing. An invalid file, or one with a newer
+    ``schema``, declares nothing and yields a warning; it never fails the
+    entry. Top-level keys other than ``schema`` and ``credentials`` are
+    reserved and ignored.
+    """
+    path = root.joinpath(*CINNA_MANIFEST_PATH)
+    if not path.exists():
+        return [], [], False
+    data = _read_json(path)
+    if not isinstance(data, dict):
+        return [], [_warning(
+            "cinna_manifest_invalid",
+            ".cinna-plugin/plugin.json is not a readable JSON object",
+        )], True
+    schema = data.get("schema")
+    if not isinstance(schema, int) or isinstance(schema, bool):
+        return [], [_warning(
+            "cinna_manifest_invalid",
+            ".cinna-plugin/plugin.json needs an integer 'schema'",
+        )], True
+    if schema > CINNA_MANIFEST_SCHEMA:
+        logger.info(
+            "Ignoring %s: schema %s is newer than %s", path, schema, CINNA_MANIFEST_SCHEMA
+        )
+        return [], [_warning(
+            "cinna_manifest_schema_unsupported",
+            f".cinna-plugin/plugin.json schema {schema} is not supported "
+            f"(this server reads schema {CINNA_MANIFEST_SCHEMA})",
+        )], True
+    if schema < CINNA_MANIFEST_SCHEMA:
+        return [], [_warning(
+            "cinna_manifest_invalid",
+            f".cinna-plugin/plugin.json schema must be {CINNA_MANIFEST_SCHEMA}",
+        )], True
+    # The kit schema types ``credentials`` as an array, so a present ``null``
+    # is invalid here even though the shared parser (skill frontmatter) takes it.
+    if "credentials" in data and data["credentials"] is None:
+        declarations: list[dict] = []
+        problem: str | None = "it must be a list of entries, each with a slot and a type"
+    else:
+        declarations, problem = parse_credential_declarations(data.get("credentials"))
+    if problem is not None:
+        return [], [_warning(
+            "cinna_manifest_invalid",
+            f"The credentials in .cinna-plugin/plugin.json are invalid: {problem}",
+        )], True
+    return credential_slots(declarations, "plugin"), [], True
 
 
 def _md_component(
@@ -487,7 +596,12 @@ def analyse_plugin_tree(
             for key in COMPONENT_KEYS
         }
         components = empty_components()
-        components["skills"] = _skills(root, declared["skills"], name)
+        skills, skill_slots, skill_warnings = _skills(root, declared["skills"], name)
+        components["skills"] = skills
+        plugin_slots, manifest_warnings, has_cinna = _cinna_manifest(root)
+        components["credentials"] = plugin_slots + skill_slots
+        components["has_cinna_manifest"] = has_cinna
+        components["warnings"] = manifest_warnings + skill_warnings
         command_files = _md_component(
             root, "commands", declared["commands"], name, recursive=True
         )

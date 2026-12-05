@@ -5,6 +5,7 @@ import {
   Braces,
   Cpu,
   GraduationCap,
+  KeyRound,
   type LucideIcon,
   Plug,
   SquareSlash,
@@ -33,6 +34,8 @@ import {
   snapshotStatusMeta,
   unsupportedReasonSentence,
 } from "@/utils/marketplace"
+import { mergeCredentialSlots } from "@/utils/pluginCredentials"
+import { credentialTypeLabel } from "@/utils/skillCredentials"
 import {
   type MarketplaceEntryActions,
   MarketplaceEntryActionsMenu,
@@ -47,6 +50,14 @@ function namesLine(names: string[]): string {
   const shown = names.slice(0, TOOLTIP_NAMES).join(", ")
   const rest = names.length - TOOLTIP_NAMES
   return rest > 0 ? `${shown} and ${rest} more` : shown
+}
+
+/** One line per item, capped like `namesLine`, for items too long to join. */
+function linesCapped(lines: string[]): string[] {
+  const rest = lines.length - TOOLTIP_NAMES
+  return rest > 0
+    ? [...lines.slice(0, TOOLTIP_NAMES), `and ${rest} more`]
+    : lines
 }
 
 /** One glyph + count, muted, with its kind in words on hover. */
@@ -104,6 +115,7 @@ function ComponentsCell({
   const mcp = components.mcp_servers ?? []
   const events = components.hooks?.events ?? []
   const lsp = components.lsp_servers ?? []
+  const credentials = mergeCredentialSlots(components.credentials)
 
   return (
     <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
@@ -157,6 +169,19 @@ function ComponentsCell({
           count={lsp.length}
           label={plural(lsp.length, "LSP server")}
           detail={[namesLine(lsp)]}
+        />
+      )}
+      {credentials.length > 0 && (
+        // Muted like the other counts: needing credentials is not a fault.
+        <ComponentCount
+          icon={KeyRound}
+          count={credentials.length}
+          label={`Needs ${plural(credentials.length, "credential")}`}
+          detail={linesCapped(
+            credentials.map(
+              (item) => `${credentialTypeLabel(item.type)} · ${item.slot}`,
+            ),
+          )}
         />
       )}
       {runsCode && (

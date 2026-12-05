@@ -931,6 +931,29 @@ def _run_bounded_git(
     return out.decode("utf-8", "replace")
 
 
+def run_git_probe(
+    args: list[str],
+    *,
+    ssh_key_path: Optional[str] = None,
+    timeout: int,
+) -> str:
+    """Run one read-only ``git`` command against a remote, hard-killed at ``timeout``.
+
+    For connection checks (``ls-remote``, a blob-less ``clone``): never
+    prompts for credentials, never runs an LFS filter, and uses
+    ``ssh_key_path`` (when given) for SSH remotes. The caller runs
+    :func:`assert_git_url_allowed` on every remote URL in ``args`` first.
+    Returns stdout; raises :class:`GitOperationError` carrying git's stderr,
+    or ``"... timed out after Ns"`` on the kill.
+    """
+    env = os.environ.copy()
+    _apply_network_timeout_env(env)
+    env["GIT_TERMINAL_PROMPT"] = "0"
+    env["GIT_LFS_SKIP_SMUDGE"] = "1"
+    env["GIT_SSH_COMMAND"] = create_git_ssh_command(ssh_key_path)
+    return _run_bounded_git(args, cwd=None, env=env, timeout=timeout)
+
+
 def fetch_tree(
     url: str,
     dest: str,

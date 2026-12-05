@@ -215,6 +215,7 @@ export function AddOAuthAppDialog({
               errors={errors}
               idPrefix="add-oauth-app"
               clientTouched={clientTouched}
+              mode="create"
             />
           </fieldset>
 
@@ -251,6 +252,7 @@ export function AddOAuthAppDialog({
               onChange={patch}
               errors={errors}
               idPrefix="add-oauth-app"
+              mode="create"
             />
           </fieldset>
 

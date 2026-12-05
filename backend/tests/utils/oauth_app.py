@@ -5,7 +5,7 @@ Plan: docs/plans/oauth2_app_credentials_plan.md §4.
 Every provider call (discovery, token, userinfo) goes through
 ``app.services.credentials.oauth_provider.provider_http_client``.
 :func:`fake_provider` patches that factory with an ``httpx.MockTransport``
-client that answers like the Odoo ``showheroes_oauth2_provider`` module and
+client that answers like the Odoo ``vendor_oauth2_provider`` module and
 records every request, so tests assert on exactly what Core sent. The block is
 also wrapped in ``no_outbound_http()``: a provider call that bypasses the seam
 fails instead of reaching the network.
@@ -108,7 +108,7 @@ def odoo_userinfo(**over: Any) -> dict[str, Any]:
         "locale": "en_US",
         "zoneinfo": "Europe/Berlin",
         "company_id": 1,
-        "company_name": "ShowHeroes",
+        "company_name": "Example Co",
         "scope": "all",
     }
     body.update(over)

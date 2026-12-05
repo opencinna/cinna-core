@@ -270,7 +270,8 @@ def test_publisher_slot_change_warns_and_degrades_new_installs(
     update_credential(client, pub_headers, credential["id"], service_uri="different-slot")
     row = _addon_row_for_skill(client, con_headers, con_agent, adapter, "slot-drift")
     assert row["credential_issues"] == [
-        {"slot": "frozen-slot", "type": "api_token", "reason": "not_linked"}
+        {"slot": "frozen-slot", "type": "api_token", "reason": "not_linked",
+         "credential_id": None, "oauth_app": None}
     ]
     assert row["status"] == "warning"
     assert _setup_status(client, con_headers, con_agent)["status"] == "ready"
@@ -314,7 +315,8 @@ def test_shared_placeholder_keeps_addon_warning_until_owner_fills_it(
     row = _addon_row_for_skill(client, con_headers, con_agent, adapter, "shared-empty")
     assert row["status"] == "warning"
     assert row["credential_issues"] == [
-        {"slot": "shared-empty-slot", "type": "api_token", "reason": "not_configured"}
+        {"slot": "shared-empty-slot", "type": "api_token", "reason": "not_configured",
+         "credential_id": placeholder_id, "oauth_app": None}
     ]
     update_credential(
         client, owner_headers, placeholder_id,
@@ -450,7 +452,8 @@ def test_user_provided_no_match_placeholder_then_fill(
     assert row["status"] == "warning"
     assert row["status_code"] == "credential_missing"
     assert row["credential_issues"] == [
-        {"slot": "slot-empty", "type": "api_token", "reason": "not_configured"}
+        {"slot": "slot-empty", "type": "api_token", "reason": "not_configured",
+         "credential_id": placeholder_id, "oauth_app": None}
     ]
 
     # D1: a skill-only placeholder never trips setup-status.
@@ -684,7 +687,8 @@ def test_access_revoked_after_install(
     row = _addon_row_for_skill(client, b_headers, b_agent, adapter, "revoke-skill")
     assert row["status"] == "warning"
     assert row["credential_issues"] == [
-        {"slot": "slot-revoke", "type": "api_token", "reason": "not_linked"}
+        {"slot": "slot-revoke", "type": "api_token", "reason": "not_linked",
+         "credential_id": None, "oauth_app": None}
     ]
 
     # D1: still never blocks the agent's other channels.
@@ -726,7 +730,8 @@ def test_sharing_off_through_the_generic_update_revokes_access(
     }
     row = _addon_row_for_skill(client, b_headers, b_agent, adapter, "flag-skill")
     assert row["credential_issues"] == [
-        {"slot": "slot-flag", "type": "api_token", "reason": "not_linked"}
+        {"slot": "slot-flag", "type": "api_token", "reason": "not_linked",
+         "credential_id": None, "oauth_app": None}
     ]
     assert _setup_status(client, b_headers, b_agent)["status"] == "ready"
 
@@ -991,5 +996,6 @@ def test_slot_resolution_sees_a_group_shared_credential(
     }
     row = _addon_row_for_skill(client, b_headers, b_agent, adapter, "group-skill")
     assert row["credential_issues"] == [
-        {"slot": "slot-group", "type": "api_token", "reason": "not_linked"}
+        {"slot": "slot-group", "type": "api_token", "reason": "not_linked",
+         "credential_id": None, "oauth_app": None}
     ]

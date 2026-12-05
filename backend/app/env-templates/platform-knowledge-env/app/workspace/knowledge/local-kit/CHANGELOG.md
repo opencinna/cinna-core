@@ -16,6 +16,58 @@ folder role moved, or a manifest field changed meaning; a tool whose major is
 older than the folder's must refuse to operate it and ask to be updated.
 **Minor** bumps are additive and safe to ignore. See "Compatibility" below.
 
+## 1.35.0 — Plugin credential slots
+
+Additive. Every 1.x folder stays valid; no manifest key or folder role changes.
+Existing agents need no action.
+
+A marketplace plugin can declare the credentials its skills need in
+`<plugin>/.cinna-plugin/plugin.json`, so Cinna provisions them when the plugin is
+installed. An `oauth2_app` slot now finds its OAuth application by the slot URI.
+
+### Added
+
+- **`schema/cinna-plugin.schema.json`** for `.cinna-plugin/plugin.json`: `schema`
+  (required, the integer `1`) and `credentials` (at most 20 entries of `slot`,
+  `type`, optional `description`, as a skill's `credentials:`). Unknown keys are
+  ignored at both levels. Pointed at from `kit.json` → `plugin_schema`.
+- **`templates/agent/scripts/cinna_credentials.py`** (`HELPER_VERSION` 1.30.0 →
+  1.35.0) — `access_token(credential_id, *, min_ttl=300) -> str`, the same
+  signature, clamp (0..1800) and error codes as the cloud SDK's
+  `credentials.access_token`. It returns the delivered token while it has more
+  than `min_ttl` left, else asks Cinna Desktop
+  (`POST $CINNA_CREDENTIALS_TOKEN_URL/{id}/access-token`, bearer
+  `$CINNA_CREDENTIALS_TOKEN`, body `{"min_ttl", "known_expires_at"}`). Without
+  that endpoint, or when it cannot be reached, it returns the delivered token
+  while it has not expired. A refusal raises `CredentialRefreshError` (a
+  `CredentialError`, `.code` from the answer's `detail.code`); a 423 raises
+  `CredentialLocked`. `credential_id` may also be a declared slot name or a
+  service URI.
+
+### Changed
+
+- **`guides/04-credentials.md`** — §4 shows OAuth use in the agent's scripts
+  (`require_credential` + `access_token`) and in a skill script
+  (`from core.cinna_api import credentials`, `credentials.require_slot(...)`
+  returning the whole entry with the fields under `credential_data`,
+  `credentials.access_token(e["id"], min_ttl=300)`). The old Odoo snippet used
+  `credentials` without importing it. §2 states how an `oauth2_app` slot selects
+  its OAuth application: the enabled application whose `match_uris` cover the slot
+  URI (scheme ignored, host lowercased, default ports dropped, prefix only at a `/`
+  boundary, longest wins), asked of the platform with
+  `GET /api/v1/oauth-apps/match?service_uri=`.
+- **`guides/08-knowledge-and-local-skills.md`** — new "Marketplace plugins:
+  `.cinna-plugin/plugin.json`" section; the skill slot table states the
+  `match_uris` rule and lists the `file` type.
+
+### Hosts
+
+An older helper has no `access_token`, so a script calling it fails with
+`AttributeError`; a host that serves `CINNA_CREDENTIALS_TOKEN_URL` should ask for
+the helper to be updated (`HELPER_VERSION` 1.35.0 or newer). A host on an older
+core gets a 404 from `/oauth-apps/match` and keeps letting the user pick the
+application.
+
 ## 1.34.0 — OAuth2 Application credentials
 
 Additive. Every 1.x folder stays valid; existing agents need no action.

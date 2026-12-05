@@ -4,7 +4,7 @@ An ``OAuthApp`` is the provider side of an ``oauth2_app`` credential: the
 endpoints, the client registration and the non-secret parameters an agent needs
 to call the provider's API. Superusers manage the registry
 (``/admin/oauth-apps``); signed-in users only see the enabled apps through
-``/oauth-apps`` (four fields) and pick one when they create a credential, whose
+``/oauth-apps`` (five fields) and pick one when they create a credential, whose
 ``credential.oauth_app_id`` column then points here (FK ON DELETE RESTRICT).
 
 The client secret is stored Fernet-encrypted in ``client_secret_encrypted``
@@ -22,6 +22,8 @@ import sqlalchemy as sa
 from pydantic import field_validator
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlmodel import Column, Field, SQLModel
+
+from app.core.service_uri import validate_match_uris
 
 OAuthAppAuthMethod = Literal["client_secret_post", "client_secret_basic", "none"]
 
@@ -99,6 +101,15 @@ class OAuthApp(SQLModel, table=True):
     revocation_endpoint: str | None = Field(default=None, sa_type=sa.Text)
     userinfo_endpoint: str | None = Field(default=None, sa_type=sa.Text)
     api_base_url: str | None = Field(default=None, sa_type=sa.Text)
+    # The provider's issuer identifier, as reported by discovery.
+    issuer: str | None = Field(default=None, sa_type=sa.Text)
+    # Service URIs this app serves (the match rule in
+    # ``services/credentials/oauth_app_match.py``). Defaults to
+    # ``[issuer, api_base_url]`` on create; admin-owned afterwards.
+    match_uris: list[str] = Field(
+        default_factory=list,
+        sa_column=Column(JSONB, nullable=False, server_default=sa.text("'[]'::jsonb")),
+    )
     client_id: str = Field(max_length=512)
     client_secret_encrypted: str | None = Field(default=None, sa_type=sa.Text)
     scopes: str = Field(
@@ -112,9 +123,7 @@ class OAuthApp(SQLModel, table=True):
     )
     agent_params: dict[str, Any] = Field(
         default_factory=dict,
-        sa_column=Column(
-            JSONB, nullable=False, server_default=sa.text("'{}'::jsonb")
-        ),
+        sa_column=Column(JSONB, nullable=False, server_default=sa.text("'{}'::jsonb")),
     )
     use_pkce: bool = Field(default=True, sa_column_kwargs={"server_default": sa.true()})
     enabled: bool = Field(default=True, sa_column_kwargs={"server_default": sa.true()})
@@ -141,6 +150,9 @@ class OAuthAppCreate(SQLModel):
     revocation_endpoint: str | None = None
     userinfo_endpoint: str | None = None
     api_base_url: str | None = None
+    issuer: str | None = None
+    # None or [] = the defaults (``[issuer, api_base_url]``).
+    match_uris: list[str] | None = None
     client_id: str = Field(min_length=1, max_length=512)
     # Write-only. Empty string is treated as "no secret".
     client_secret: str | None = None
@@ -163,10 +175,17 @@ class OAuthAppCreate(SQLModel):
     def _required_url(cls, value: str) -> str:
         return validate_http_url(value)  # type: ignore[return-value]
 
-    @field_validator("revocation_endpoint", "userinfo_endpoint", "api_base_url")
+    @field_validator(
+        "revocation_endpoint", "userinfo_endpoint", "api_base_url", "issuer"
+    )
     @classmethod
     def _optional_url(cls, value: str | None) -> str | None:
         return validate_optional_http_url(value)
+
+    @field_validator("match_uris")
+    @classmethod
+    def _match_uris(cls, value: list[str] | None) -> list[str] | None:
+        return validate_match_uris(value)
 
     @field_validator("scopes")
     @classmethod
@@ -185,6 +204,9 @@ class OAuthAppUpdate(SQLModel):
     ``client_secret``: omitted or ``null`` = unchanged, ``""`` = clear, any
     other value = replace. The auth-method / secret / PKCE rule is checked on
     the merged row by the service. Non-nullable fields refuse an explicit null.
+
+    ``match_uris``: omitted or ``null`` = unchanged, ``[]`` = reset to the
+    defaults (``[issuer, api_base_url]`` of the merged row), a list = replace.
     """
 
     name: str | None = Field(default=None, min_length=1, max_length=255)
@@ -194,6 +216,8 @@ class OAuthAppUpdate(SQLModel):
     revocation_endpoint: str | None = None
     userinfo_endpoint: str | None = None
     api_base_url: str | None = None
+    issuer: str | None = None
+    match_uris: list[str] | None = None
     client_id: str | None = Field(default=None, min_length=1, max_length=512)
     client_secret: str | None = None
     scopes: str | None = None
@@ -233,10 +257,17 @@ class OAuthAppUpdate(SQLModel):
     def _required_url(cls, value: str) -> str:
         return validate_http_url(value)  # type: ignore[return-value]
 
-    @field_validator("revocation_endpoint", "userinfo_endpoint", "api_base_url")
+    @field_validator(
+        "revocation_endpoint", "userinfo_endpoint", "api_base_url", "issuer"
+    )
     @classmethod
     def _optional_url(cls, value: str | None) -> str | None:
         return validate_optional_http_url(value)
+
+    @field_validator("match_uris")
+    @classmethod
+    def _match_uris(cls, value: list[str] | None) -> list[str] | None:
+        return validate_match_uris(value)
 
     @field_validator("scopes")
     @classmethod
@@ -258,6 +289,8 @@ class OAuthAppAdminPublic(SQLModel):
     revocation_endpoint: str | None = None
     userinfo_endpoint: str | None = None
     api_base_url: str | None = None
+    issuer: str | None = None
+    match_uris: list[str] = Field(default_factory=list)
     client_id: str
     has_client_secret: bool
     scopes: str
@@ -290,11 +323,19 @@ class OAuthAppPublic(SQLModel):
     name: str
     description: str | None = None
     api_base_url: str | None = None
+    match_uris: list[str] = Field(default_factory=list)
 
 
 class OAuthAppsPublic(SQLModel):
     data: list[OAuthAppPublic]
     count: int
+
+
+class OAuthAppRef(SQLModel):
+    """An OAuth app matched to a credential slot (addons directory, install)."""
+
+    id: uuid.UUID
+    name: str
 
 
 class OAuthAppDiscoverRequest(SQLModel):

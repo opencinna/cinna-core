@@ -209,6 +209,7 @@ from .credentials.oauth_app import (
     OAuthAppDiscoverRequest,
     OAuthAppDiscoverResponse,
     OAuthAppPublic,
+    OAuthAppRef,
     OAuthAppsAdminPublic,
     OAuthAppsPublic,
     OAuthAppUpdate,
@@ -578,6 +579,8 @@ from .plugins.llm_plugin import (
     PluginAccessUpdate,
     PluginEntryCounts,
     PluginComponents,
+    PluginComponentWarning,
+    PluginCredentialSlot,
     PluginHooksComponent,
     PluginMcpEnv,
     PluginMcpServer,
@@ -596,6 +599,7 @@ from .plugins.llm_plugin import (
     PluginSource,
     PluginInstallResult,
     PluginSyncResponse,
+    PluginInstallPreview,
     EnvironmentSyncStatus,
 )
 from .a2a.agent_access_token import (
@@ -1444,6 +1448,7 @@ __all__ = [
     "OAuthAppDiscoverRequest",
     "OAuthAppDiscoverResponse",
     "OAuthAppPublic",
+    "OAuthAppRef",
     "OAuthAppsAdminPublic",
     "OAuthAppsPublic",
     "OAuthAppUpdate",
@@ -1691,6 +1696,8 @@ __all__ = [
     "PluginAccessUpdate",
     "PluginEntryCounts",
     "PluginComponents",
+    "PluginComponentWarning",
+    "PluginCredentialSlot",
     # Addons directory + MCP directory
     "McpDirectoryEntry",
     "McpDirectoryEntryCreate",
@@ -1760,6 +1767,7 @@ __all__ = [
     "PluginSource",
     "PluginInstallResult",
     "PluginSyncResponse",
+    "PluginInstallPreview",
     "EnvironmentSyncStatus",
     # Agent Access Tokens
     "AgentAccessToken",

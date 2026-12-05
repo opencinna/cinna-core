@@ -1,6 +1,6 @@
 import { Link } from "@tanstack/react-router"
 import { KeyRound } from "lucide-react"
-import { useEffect, useRef } from "react"
+import { type ReactNode, useEffect, useRef } from "react"
 
 import type { SkillCredentialProvisionPublic } from "@/client"
 import { ListRowGroup } from "@/components/Common/ListRow"
@@ -26,6 +26,13 @@ interface SkillInstallSetupPanelProps {
    * link can leave the surface that would have reported anything else.
    */
   onOpenCredentials: () => void
+  /**
+   * One row per item; defaults to the catalog skill's row. A marketplace
+   * plugin passes its own, which also names a slot no OAuth app serves.
+   */
+  renderRow?: (item: SkillCredentialProvisionPublic) => ReactNode
+  /** What the install is called in the summary line. */
+  noun?: "skill" | "plugin"
 }
 
 /**
@@ -47,6 +54,10 @@ export function SkillInstallSetupPanel({
   items,
   onClose,
   onOpenCredentials,
+  noun = "skill",
+  renderRow = (item) => (
+    <SkillProvisionRow key={item.slot} item={item} phase="installed" />
+  ),
 }: SkillInstallSetupPanelProps) {
   const credentialsLinkRef = useRef<HTMLAnchorElement>(null)
 
@@ -64,15 +75,11 @@ export function SkillInstallSetupPanel({
           <span className="truncate">{skillName} installed</span>
         </DialogTitle>
         <DialogDescription>
-          {slotOutcomeSummary(items, "installed")}
+          {slotOutcomeSummary(items, "installed", noun)}
         </DialogDescription>
       </DialogHeader>
 
-      <ListRowGroup>
-        {items.map((item) => (
-          <SkillProvisionRow key={item.slot} item={item} phase="installed" />
-        ))}
-      </ListRowGroup>
+      <ListRowGroup>{items.map(renderRow)}</ListRowGroup>
 
       <DialogFooter>
         <Button type="button" variant="outline" onClick={onClose}>

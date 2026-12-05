@@ -19,7 +19,7 @@ Allows platform admins to register Git-based repositories (marketplaces) that ma
 - **Supported / unsupported entry** — A sync-time verdict on whether *this platform's containers* can install an entry. Recorded as `supported` plus a stable `unsupported_reason` code. Unsupported entries are still listed — hiding them would make a half-broken marketplace look empty — but installing one is refused.
 - **Sync** — The process of cloning the marketplace repo to a **throwaway temp directory**, parsing the catalog to extract plugin metadata and Git coordinates, writing those to Postgres, and then discarding the clone. Skills-format entries are additionally snapshotted into a content-addressed archive (see Business Rules); no clone or plugin file cache is kept.
 - **Public Discovery** — Flag that controls whether a marketplace's plugins are visible to all users on the platform or only to the owner.
-- **Marketplace Status** — Lifecycle state of the connection to the Git repo: `pending` → `connected` / `error` / `disconnected`.
+- **Marketplace Status** — Lifecycle state of the connection to the Git repo: `pending` (never synced) → `syncing` (a sync is running) → `connected` / `error` / `disconnected`. Clients that switch on the status treat an unknown value as `pending`.
 - **SSH Key** — Optional reference to a stored SSH key for accessing private Git repositories.
 - **Git Coordinates** — The `url`, `commit_hash`, `source_path`/`source_url`, and branch stored in Postgres for each plugin. These are what the container uses at install time to fetch plugin files — not a cached copy.
 
@@ -36,9 +36,14 @@ This means marketplace sync is now purely a metadata operation — fast, statele
 ### Admin: Register a Marketplace
 1. Admin navigates to Admin → **Addon Marketplaces** and clicks "Add addon marketplace".
 2. Enters Git repo URL, picks the **Format** — "Claude plugins" (default) · "Codex plugins" · "Skills repository", with a help line naming the file each expects — optional branch (defaults to main), and optionally selects an SSH key for private repos.
-3. Backend creates a `LLMPluginMarketplace` record and immediately triggers an initial sync.
+2b. Optionally clicks **Check connection**: core probes the repository the way sync will (see [Connection check](#connection-check)) and lists coded problems, some with a one-click fix. Saving with problems asks for confirmation; it is never blocked. Next to the SSH key picker, **New key** generates a key in place and selects it ([SSH Keys](../ssh_keys/ssh_keys.md)).
+3. Backend creates a `LLMPluginMarketplace` record as `syncing` and schedules the initial sync as a background job right after the response; the list and detail pages poll while any row is `syncing`.
 4. Sync clones the repo to a temp dir, runs the parser **for that format**, extracts metadata and entry records (with git coordinates and a `supported` verdict per entry), writes them to Postgres, and discards the clone.
 5. Marketplace status changes to `connected` on success or `error` on failure. A catalog that cannot be read fails **without deleting any existing entry**.
+
+### Admin: Check a marketplace connection
+1. In the create dialog, or from the marketplace's configuration, the admin runs **Check connection** (superuser only).
+2. The result lists problems with a plain-language message; a problem with a fix offers one click that sets the URL or branch and checks again. A saved marketplace can be checked with the values the admin just typed.
 
 ### Admin: View Marketplace Plugins
 1. Admin opens a marketplace detail page and clicks the Plugins tab.
@@ -48,6 +53,9 @@ This means marketplace sync is now purely a metadata operation — fast, statele
 1. Admin clicks the sync button on the marketplace detail page.
 2. Backend temp-clones latest commits, compares with `sync_commit_hash`, upserts changed plugins, removes deleted ones, discards the clone.
 3. `sync_commit_hash` is updated to the current HEAD. This enables `has_update` detection for installed agent plugins.
+
+### Admin: Inspect a plugin's credential slots
+The plugin detail page shows a **Cinna manifest** card: the plugin's warnings and every merged credential slot, each `oauth2_app` slot with the OAuth application it resolves to on this server (or none). Read-only; see [Credential slots](#credential-slots).
 
 ### Admin: Control Plugin Visibility
 1. Admin edits the marketplace configuration and toggles `Public Discovery`.
@@ -67,7 +75,10 @@ This means marketplace sync is now purely a metadata operation — fast, statele
 - **Mirrors (planned, deferred)**: the core git host has groundwork (`kind='mirror'`, `git_repo.marketplace_id`) for hosting a marketplace mirror on the core git host; no mirror is created or synced yet. See [Desktop Agents in the Catalog](../catalog/desktop_agents.md).
 
 - **Admin-only management**: Creating, updating, deleting, and syncing marketplaces requires superuser access.
-- **Automatic initial sync**: Marketplace registration always triggers an immediate sync.
+- **Automatic initial sync**: Marketplace registration always triggers an immediate sync, run as a background job after the create response. The row is returned `syncing` with `status_message` "Syncing repository...". (Before this, nothing ran the first sync and rows stayed `pending`.)
+- **Manual sync is allowed from every status** and sets `syncing` first, recording `sync_started_at`.
+- **Stale status repair**: a status no live sync will finish becomes `error` when the marketplace is read (list or get): `syncing` for more than 15 minutes (a killed run, message "did not finish ... Sync again") and `pending` with no sync ever, older than 2 minutes (a row created before create-time sync existed, message "never synced. Press Sync."). The repair is a conditional update, so it never overwrites a sync that finished in the meantime.
+- **A missing branch is named**: a sync whose branch does not exist fails with a message naming the branch and pointing to Check connection. A marketplace whose saved SSH key no longer exists (or belongs to another user) fails with "The SSH key set on this marketplace no longer exists" instead of silently cloning keyless.
 - **Temp-clone**: Every sync (initial or manual) clones to a new throwaway directory and discards it. The backend holds Postgres rows and, for `skills` marketplaces only, one snapshot archive per snapshotted entry (see Snapshots below).
 - **Skill snapshots**: at sync each supported entry of a skills-format marketplace is archived under a content digest so a desktop can download exactly that version. An unchanged folder keeps its digest (no "update"); past digests stay downloadable until the marketplace or user is deleted. A tree over 16 MB is unsupported with reason `too_large`. An entry removed by sync is simply not found afterwards. Entries synced before the upgrade have no snapshot until the next sync.
 - **Who can download**: anyone who can see the entry in discovery (own marketplace or public discovery) — superusers get no extra view on that route.
@@ -85,7 +96,7 @@ This means marketplace sync is now purely a metadata operation — fast, statele
 
 ### Snapshots
 
-- **One archive per entry, one digest per plugin entry.** Every format is archived under a content digest with the entry's components (skills, commands, agents, MCP servers, hooks, LSP) and a "runs code" flag. A plugin entry keeps only its current digest; skills-format entries keep their history. Cloud installs ignore snapshots; they serve Cinna Desktop.
+- **One archive per entry.** Every format is archived under a content digest with the entry's components (skills, commands, agents, MCP servers, hooks, LSP, declared credential slots) and a "runs code" flag. A plugin entry keeps its current digest plus every digest an agent install still pins (`AgentPluginLink.installed_archive_sha256`); skills-format entries keep their history. Cinna Desktop downloads snapshots, and cloud agent environments install marketplace plugins from the pinned snapshot ([Agent Plugins](../../agents/agent_plugins/agent_plugins.md)).
 - **State per entry**: `pending`, `ready` or `failed`, with a reason: `no_components`, `unsafe_path`, `too_large`, `fetch_failed`, `unknown_source`. It is independent of `supported`.
 - **The sync does not wait.** Entries inside the marketplace repo are snapshotted during the sync. Entries pointing at other repos are `pending` and a background worker fetches them after the sync returns; progress survives restarts. An unchanged source is never fetched again.
 - **Failures**: a fetch error is retried with a growing delay up to a limit, then `fetch_failed` (the previous archive stays downloadable). Content failures are final until the source changes. Admins can retry failed entries from the Plugins tab, which shows each entry's snapshot state and components.
@@ -177,9 +188,25 @@ Update detection → compare AgentPluginLink.installed_commit_hash
                  → sets has_update flag on GET agent plugins
 ```
 
+### Credential slots
+
+A plugin tells Cinna which credentials it needs in two places, both read at sync (and by the snapshot worker) from the snapshot tree:
+
+- **`.cinna-plugin/plugin.json`**, a Cinna-only manifest beside `.claude-plugin/`: `{"schema": 1, "credentials": [{slot, type, description?}]}` (the declaration shape is the one skills use in `SKILL.md`; see [Local Agent Kit](../local_agent_kit/local_agent_kit.md) and the kit's `cinna-plugin.schema.json`). Other top-level keys are reserved and ignored.
+- **The `credentials:` block of each skill's `SKILL.md`** inside the plugin.
+
+The component analysis stores them as `components.credentials` (plugin first, then skills, not deduplicated; each item carries `source` = `plugin` or `skill:<name>`), plus `has_cinna_manifest` and `warnings`. The effective list is deduplicated on `(type, slot)`. A bad manifest never fails the entry; it declares nothing and adds a warning: `cinna_manifest_invalid` (not an object, missing or non-integer or lower `schema`, a `credentials` value that is not a valid list, which includes `null`), `cinna_manifest_schema_unsupported` (a newer `schema`), or `skill_credentials_invalid` (a skill's block, naming the skill; the skill stays listed without credentials). Rows analysed before this feature are re-queued once so their slots appear.
+
+An `oauth2_app` slot's name is a Service URI; the platform matches it to an admin-registered application ([OAuth Applications](../../agents/agent_credentials/oauth_applications.md)).
+
+### Connection check
+
+`POST /llm-plugins/marketplaces/check` (superuser) reads the repository the way sync would, without saving anything: a remote listing (default branch and branches), then a blob-less shallow clone of the effective branch to see whether the format's catalog file exists (`.claude-plugin/marketplace.json`, `.agents/plugins/marketplace.json`, or a skill folder for `skills`). Git failures never become an error status; they come back as `problems` with a stable `code`: `https_with_ssh_key` (a key is set but the stored HTTPS address would be cloned keyless elsewhere; fix: the SSH form of the URL), `branch_not_found` (fix: the default branch), `auth_failed`, `public_repo_over_ssh` (fix: the HTTPS form), `repo_not_found`, `no_marketplace_manifest`, `timeout`, `ssh_key_not_found`, `egress_blocked`, `unreachable`. Clients treat an unknown code as a plain problem. Without `id` the body describes a draft (`url` required, else 422 `url_required`); with `id` the saved marketplace fills every field the body leaves unset and its owner's keys are used (an unknown id is 404, no write access 403). In that case `git_branch: ""` means the remote's default branch and `null` the saved branch; `ssh_key_id: null` explicitly means no key.
+
 ## Integration Points
 
 - **Agent Plugins** — Marketplace sync populates the Postgres rows (including git coordinates) that `build_plugin_manifest()` uses at plugin install time. Marketplace re-syncs propagate `has_update` to installed agent plugin links. See [agent_plugins](../../agents/agent_plugins/agent_plugins.md).
+- **OAuth Applications** — `oauth2_app` slots of a plugin are matched to applications by Service URI. See [oauth_applications](../../agents/agent_credentials/oauth_applications.md).
 - **SSH Keys** — Uses the same `user_ssh_keys` table as knowledge source Git repos for private repository authentication. See [ssh_keys](../ssh_keys/ssh_keys.md).
 - **Git Operations** — Shares the `backend/app/services/knowledge/git_operations.py` utility with knowledge sources for clone/pull operations.
 
@@ -189,6 +216,7 @@ Entries of every marketplace the caller may discover (owner or public discovery)
 
 ## Changelog
 
+- Plugin credential slots: Cinna manifest (`.cinna-plugin/plugin.json`) and skill credentials read into component `credentials` / `warnings`; connection check; `syncing` status with stale repair and create-time background sync; plugin snapshots kept while an install pins them.
 - 2026-10-24: Marketplace access mode (`allow_all` / `allowlist`) and per-entry allow / ban; hidden entries leave discover, batch, archives and the directory.
 - 2026-10-24: Plugin-format (claude/codex) entries are snapshotted too, local ones in the sync and external ones by a background worker; entries carry a component analysis; new `archive`, `entries` and `snapshots/retry` routes.
 - 2026-10-18: Skills-format marketplaces snapshot every supported entry at sync; `skill-archive` and batch `plugins?ids=` routes let Cinna Desktop install marketplace skills.

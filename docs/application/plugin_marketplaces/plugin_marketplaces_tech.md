@@ -11,13 +11,19 @@
 - `backend/app/services/knowledge/git_operations.py` — Shared git clone/pull utilities used during sync, plus `fetch_tree` / `ls_remote_commit` for snapshots
 - `backend/app/services/plugins/plugin_access_service.py` — `PluginAccessService`: `entry_visible_clause()` (the SQL clause joined into discover, batch, archives, `GET /plugins/{id}`, directory and `visible_count`), `is_entry_visible`, `set_access`, `set_access_bulk`, `set_mode` (dry-run counts); each write bumps `AddonsDirectoryVersion`. Visible means `allow_all` and not banned, or `allowlist` and allowed. `LLMPluginService` keeps thin wrappers
 - `backend/app/services/plugins/plugin_snapshot_source.py` — pure source resolution (`resolve_source`, source key)
-- `backend/app/services/plugins/plugin_components.py` — pure tree analyser (`analyse_plugin_tree`)
+- `backend/app/services/plugins/plugin_components.py` — pure tree analyser (`analyse_plugin_tree`); also reads `.cinna-plugin/plugin.json` (`_cinna_manifest`, `CINNA_MANIFEST_SCHEMA = 1`) and each skill's credentials
+- `backend/app/services/plugins/plugin_credential_slots.py` — `credential_slots` (declarations → component slots with `source`), `merged_credential_slots` (deduped on `(type, slot)`, plugin first), `slots_to_specs` (frozen install specs), `resolve_oauth_app`; `OAUTH2_APP_TYPE`
+- `backend/app/services/plugins/marketplace_check_service.py` — `MarketplaceCheckService.check` (the connection check; `_probe` is the only git network seam, `PROBE_TIMEOUT_SECONDS = 20`); uses `run_git_probe` in `git_operations.py`
+- `backend/app/core/service_uri.py` — Service URI normalisation shared with the OAuth app match rule
+- Migration `backend/app/alembic/versions/a7c3e91f5d20_plugin_credential_slots.py` — `llm_plugin_marketplace.sync_started_at`, `agent_plugin_link.installed_archive_sha256` / `snapshot_credential_specs`, `oauth_app.issuer` / `match_uris`
 - `backend/app/services/plugins/plugin_snapshot_worker.py` — `PluginSnapshotPlanner` (sync-time) and `PluginSnapshotWorker` (background drain)
 
 **Frontend**
 - `frontend/src/routes/_layout/admin/marketplaces.tsx` — Marketplace list page
 - `frontend/src/routes/_layout/admin/marketplace/$marketplaceId.tsx` — Marketplace detail page (tabbed)
 - `frontend/src/components/Admin/AddMarketplace.tsx` — Create marketplace dialog
+- `frontend/src/components/Admin/MarketplaceConnection/` — `MarketplaceConnectionDialog.tsx` (check + edit from a saved marketplace), `ConnectionCheckResult.tsx`, `ProceedWithProblemsDialog.tsx`, `MarketplaceKeyField.tsx` (SSH key picker with **New key**, reusing `UserSettings/GenerateKeyModal.tsx` with `defaultName` / `closeOnGenerated`), `connectionValues.ts`
+- `frontend/src/components/Admin/MarketplacePlugin/PluginCinnaManifestCard.tsx`, `PluginCinnaManifestSlotRow.tsx`, `PluginCinnaManifestSlotsSheet.tsx` — the plugin detail's Cinna manifest card (warnings, merged slots, resolved OAuth app)
 - `frontend/src/components/Admin/marketplaceColumns.tsx` — Column definitions for the list table
 - `frontend/src/components/Admin/MarketplaceActionsMenu.tsx` — Row-level actions (view, sync, delete) in the list table
 - `frontend/src/components/Admin/MarketplaceConfigurationTab.tsx` — Configuration tab on the detail page
@@ -37,7 +43,8 @@ Defined via `LLMPluginMarketplaceBase`:
 | `git_branch` | Branch to clone (default: `main`) |
 | `ssh_key_id` | FK → `user_ssh_keys` (nullable, for private repos) |
 | `public_discovery` | Whether all users can discover this marketplace's plugins |
-| `status` | `pending` / `connected` / `error` / `disconnected` |
+| `status` | `pending` / `syncing` / `connected` / `error` / `disconnected` (`MarketplaceStatus`; unknown values read as `pending` by clients) |
+| `sync_started_at` | When the running (or last) sync started; set with `syncing`, read by `repair_stale_status` |
 | `status_message` | Human-readable error or status detail |
 | `sync_commit_hash` | HEAD commit at last successful sync |
 | `last_sync_at` | Timestamp of last sync |
@@ -64,7 +71,7 @@ Defined via `LLMPluginMarketplacePluginBase`:
 | `unsupported_reason` | **New.** `String(64)`, nullable. One of `npm_source`, `app_connector_only`, `no_skill_md`, `unknown_source`, `unsafe_path`, `too_large` |
 | `skill_archive_sha256` | `String(64)`, nullable. Digest of the entry's current skill snapshot (skills-format marketplaces only). NULL until the first sync after upgrade, for unsupported entries and for other formats. Migration `98e0bd120428` |
 | `skill_archive_size` | `int`, nullable. Compressed bytes of that snapshot |
-| `components` | `JSON`, nullable. Typed on the wire as `PluginComponents` (skills, commands, agents, MCP servers with transport/runtime/env/auth, hooks events, LSP servers). Skills format: `{"skills":[…]}` |
+| `components` | `JSON`, nullable. Typed on the wire as `PluginComponents` (skills, commands, agents, MCP servers with transport/runtime/env/auth, hooks events, LSP servers, plus `credentials: [PluginCredentialSlot {slot, type, description, source}]`, `has_cinna_manifest`, `warnings: [PluginComponentWarning {code, message}]`). Skills format: `{"skills":[…]}`; skills-format rows carry `credentials` from the skill's own block |
 | `archive_sha256`, `archive_size` | Digest and compressed size of the entry's current snapshot, for every format. Skills rows are backfilled from `skill_archive_*`, which stay |
 | `snapshot_status` | `pending` \| `ready` \| `failed`. Independent of `supported` |
 | `snapshot_reason` | Why `failed`: `no_components`, `unsafe_path`, `too_large`, `fetch_failed`, `unknown_source` |
@@ -94,9 +101,10 @@ All in `backend/app/api/routes/llm_plugins.py`. Marketplace create is superuser-
 
 | Method | Path | Request | Response | Purpose |
 |--------|------|---------|----------|---------|
-| `POST` | `/api/v1/llm-plugins/marketplaces` | `LLMPluginMarketplaceCreate` | `LLMPluginMarketplacePublic` | Create + trigger initial sync |
-| `GET` | `/api/v1/llm-plugins/marketplaces` | `?includePublic=bool` | `LLMPluginMarketplacesPublic` | List (owner's + optionally public) |
-| `GET` | `/api/v1/llm-plugins/marketplaces/{id}` | — | `LLMPluginMarketplacePublic` | Get single marketplace |
+| `POST` | `/api/v1/llm-plugins/marketplaces` | `LLMPluginMarketplaceCreate` | `LLMPluginMarketplacePublic` | Create (row `syncing`) and schedule the initial sync with `BackgroundTasks` (`run_marketplace_sync`) |
+| `POST` | `/api/v1/llm-plugins/marketplaces/check` | `MarketplaceCheckRequest {id?, url?, git_branch?, ssh_key_id?, type?}` | `MarketplaceCheckResult {ok, problems[{code, message, fix{field, value, label}?}], default_branch, branches}` | Connection check, superuser only (403). Declared before `/marketplaces/{id}`. 404 unknown `id`; 422 `url_required` |
+| `GET` | `/api/v1/llm-plugins/marketplaces` | `?includePublic=bool` | `LLMPluginMarketplacesPublic` | List (owner's + optionally public); runs `repair_stale_status` per row |
+| `GET` | `/api/v1/llm-plugins/marketplaces/{id}` | — | `LLMPluginMarketplacePublic` | Get single marketplace (also repairs a stale status) |
 | `PUT` | `/api/v1/llm-plugins/marketplaces/{id}` | `LLMPluginMarketplaceUpdate` | `LLMPluginMarketplacePublic` | Update fields |
 | `DELETE` | `/api/v1/llm-plugins/marketplaces/{id}` | — | `Message` | Delete marketplace and plugins (no cache cleanup) |
 | `POST` | `/api/v1/llm-plugins/marketplaces/{id}/sync` | — | `LLMPluginMarketplacePublic` | Trigger re-sync (temp-clone, parse, discard) |
@@ -147,10 +155,12 @@ Live reference (`claude-plugins-official`, 315 entries): sync 4 to 6 s, external
 **`backend/app/services/plugins/llm_plugin_service.py` — `LLMPluginService`**
 
 Marketplace lifecycle:
-- `create_marketplace()` — Creates `LLMPluginMarketplace` record, immediately calls `sync_marketplace()` in background; generates temp name from URL until repo metadata is read.
+- `create_marketplace()` — Creates the `LLMPluginMarketplace` record as `syncing` (`sync_started_at` now); the create route then schedules `run_marketplace_sync(marketplace_id, user_id)` (own session via `core_db.create_session`, never raises); generates temp name from URL until repo metadata is read.
+- `repair_stale_status(session, marketplace)` — turns `syncing` older than `MARKETPLACE_SYNC_STALE_AFTER` (15 min) or a never-synced `pending` older than `MARKETPLACE_NEVER_SYNCED_AFTER` (2 min) into `error` with an explanatory `status_message`; a conditional update, returns whether it changed the row.
+- `_clone_marketplace()` — `clone_repository` with a missing-branch error that names the branch.
 - `sync_marketplace()` — Core sync method:
-  1. Sets status to `pending`.
-  2. Optionally loads SSH key via `SSHKeyService.get_decrypted_key_for_git()`.
+  1. Sets status to `syncing` and `sync_started_at` (allowed from every status).
+  2. Optionally loads the SSH key via `SSHKeyService.get_decrypted_private_key()`; a set key that no longer resolves fails the sync.
   3. `temp_dir = tempfile.mkdtemp(prefix="cinna_marketplace_")`.
   4. `clone_repository(url, temp_dir, branch, ssh_key_path)`.
   5. `get_current_commit_hash(repo)`.
@@ -173,7 +183,7 @@ Marketplace lifecycle:
 - Layout: `<SKILL_STORAGE_DIR>/marketplace-skills/<marketplace_id>/<plugin_id>/<sha256>.tar.gz` — content-addressed, so an unchanged folder gives the same digest and no "update".
 - Staging: during sync archives are written to `<SKILL_STORAGE_DIR>/marketplace-skills/<marketplace_id>/.staging/<uuid>/`, inside the marketplace dir, so marketplace and user delete also reclaim leftovers of a crashed sync.
 - Metadata vs content: a superuser can read `skill_archive_sha256`/`skill_archive_size` of private marketplaces through `GET /plugins/{id}` (its existing rule) but still gets 404 `not_found` from `/skill-archive` — metadata only, never content.
-- Retention: every digest that was ever current is kept (no GC). Removed on marketplace delete, on user delete (`user_data_cleanup_service`) and when a sync removes the entry; that entry then answers `not_found` and, if it returns, gets a new id.
+- Retention: skills-format entries keep every digest that was ever current (no GC). Plugin-format entries keep the current digest plus every digest an `AgentPluginLink.installed_archive_sha256` pins (`prune_except(marketplace_id, plugin_id, keep: set[str])`, run under the row lock). Removed on marketplace delete, on user delete (`user_data_cleanup_service`) and when a sync removes the entry; that entry then answers `not_found` and, if it returns, gets a new id.
 - Cap: 16 MB **uncompressed** (same constant as catalog packages) → `unsupported_reason=too_large`; `skill_archive_size` is the compressed size.
 - Consumer: Cinna Desktop pins the digest in `marketplace_skills[]` of the agent manifest (kit contract 1.15.0, see [local_agent_kit](../local_agent_kit/local_agent_kit.md)).
 
@@ -183,6 +193,8 @@ Discovery:
 ## Frontend Components
 
 ### Marketplace List Page (`marketplaces.tsx`)
+
+The list query refetches every 3 s while any row is `syncing`; the detail page and plugin page poll the same way.
 
 - Route: `/_layout/admin/marketplaces`
 - Query key: `["marketplaces"]` via `LlmPluginsService.listMarketplaces({ includePublic: true })`

@@ -68,7 +68,7 @@ For `oauth2_app` the first steps differ: the user picks an enabled OAuth Applica
 ### Token Status Indicators
 
 - **Active** - Token is valid and not expiring soon
-- **Expiring soon** - Token expires within 30 minutes (`OAUTH_REFRESH_THRESHOLD_SECONDS`, default 1800); the platform refreshes it automatically
+- **Expiring soon** - Token has less than `OAUTH_REFRESH_THRESHOLD_SECONDS` left (see Token Refresh Lifecycle; 30 minutes by default); the platform refreshes it automatically
 - **Expired** - Token has expired (refreshed on next sync/stream/sweep, or manually)
 - **App disabled** (`oauth2_app` only, status `app_disabled`) - an administrator disabled the OAuth Application; nothing is lost, and re-enabling restores the credential at once
 - **No grant yet** - for `oauth2_app` the UI shows this when `expires_at == null && granted_at == null`
@@ -107,9 +107,13 @@ Saving a Google OAuth credential from the edit dialog keeps the whole stored gra
 
 The stored blob has the same token fields plus `identity` (the provider's full userinfo object, `{}` without a userinfo endpoint), `granted_user_email` (`identity.email`, else `identity.preferred_username`) and `granted_user_name` (`identity.name`). It is wholly server-owned: an edit never drops tokens. The application link lives in the `oauth_app_id` column, not in the blob, and can be changed only while the credential holds no `access_token` (after the first grant a different posted application is ignored; create a new credential to switch providers). The metadata endpoint additionally returns `identity` and `oauth_app {id, name, enabled}`. The agent-visible fields are listed in [Credentials Whitelist](credentials_whitelist.md).
 
+## OAuth Status Badge
+
+OAuth credentials you own (Google types and `oauth2_app`, placeholders included) carry a state badge on the Name cell of the `/credentials` table and on the rows of the agent Credentials tab: "Not connected" (no grant yet), "Reconnect required" (refresh token rejected; both warning) and "App disabled" (the linked application is disabled; destructive). A connected credential shows no badge (the detail page shows a "Connected" dot). Hovering shows a one-sentence explanation. While a badge is shown, the generic incomplete flag, "Setup needed" and the "still need to be filled in" count are suppressed for that row. Rows shared with you have no status. A missing application or null `oauth_app_id` counts as enabled.
+
 ## Token Refresh Lifecycle
 
-Google access tokens live ~1 hour. Every refresh goes through one backend primitive (`OAuthRefreshService.refresh_if_needed`), so triggers never race each other. A refresh is attempted only when the token has less than the threshold left (default **30 minutes**, setting `OAUTH_REFRESH_THRESHOLD_SECONDS`, valid 60-2400).
+Google access tokens live ~1 hour. Every refresh goes through one backend primitive (`OAuthRefreshService.refresh_if_needed`), so triggers never race each other. A refresh is attempted only when the token has less than `OAUTH_REFRESH_THRESHOLD_SECONDS` left (default 1800, valid 600-2400), the same for every OAuth type; the same value caps an agent's `min_ttl` (`OAUTH_ON_DEMAND_MAX_MIN_TTL_SECONDS`). **New-token guard:** the credential stores `token_obtained_at` (unix seconds, written at the callback and at every refresh); a token obtained less than 300 s ago and not yet expired is never refreshed automatically (sync, stream, sweep, agent/desktop endpoints). Credentials stored before the field existed have no guard. An owner-forced refresh always runs. Reason: rotating providers such as Odoo revoke the previous access token, so refreshing again right after an issue killed the token just handed to the agent. Consequence: a 900 s token is refreshed by the first automatic check after it is 5 minutes old, in practice every sweep pass. The guard lives inside the refresh primitive, so every trigger and the re-check under the lock agree.
 
 ### Triggers
 
@@ -117,19 +121,19 @@ Google access tokens live ~1 hour. Every refresh goes through one backend primit
 2. **Per turn, every stream path** - refreshed in `SessionStreamProcessor` right after the stream starts, so UI chat, channel follow-up turns, A2A and MCP turns all get it. If anything was refreshed, the credentials are pushed to the running environment.
 3. **Background sweep** - every 10 minutes (`OAUTH_REFRESH_SWEEP_INTERVAL_MINUTES`) the leader worker refreshes expiring tokens of credentials linked to agents with a running environment and pushes them, so idle environments do not hold an expired token. Also covers `mcp_provider` `oauth_dcr` credentials.
 4. **On demand from the container** - a script calls `credentials.access_token(id)` (see below) and the platform refreshes if needed.
-5. **Owner's manual refresh** - `POST /credentials/{id}/oauth/refresh` forces a refresh and bypasses the failure state below.
+5. **Owner's manual refresh** - `POST /credentials/{id}/oauth/refresh` forces a refresh and bypasses the failure state below; its follow-up push does not refresh again.
 
-With the 30-minute threshold and 10-minute sweep, a token in a running environment stays valid for at least ~20 minutes.
+With Google's 30-minute threshold and the 10-minute sweep, a token in a running environment stays valid for at least ~20 minutes.
 
 ### Concurrency
 
-A refresh takes a per-credential in-process lock plus a Postgres advisory lock (non-blocking try-lock, re-read after acquiring), so concurrent triggers on one or many workers refresh once. If another worker holds the lock for ~5 s the caller proceeds with the current token. If the owner re-authorizes while a refresh is in flight, the stale refresh result is dropped.
+A refresh takes a per-credential in-process lock plus a Postgres advisory lock (non-blocking try-lock, re-read after acquiring), so concurrent triggers on one or many workers refresh once. If another worker holds the lock for ~5 s the caller proceeds with the current token. If the data changed while a refresh was in flight, the provider's response is still applied (providers such as Odoo revoke the grant on replay) when the stored `refresh_token` is unchanged, merged onto the current data; if the owner re-authorized (a different `refresh_token`), the stale response is discarded.
 
 ### Failure States
 
 - **`reauth_required`** - no refresh token, or Google answered `invalid_grant` / `unauthorized_client`. Automatic attempts (sync, stream, sweep, container endpoint) stop until the owner re-authorizes or manually refreshes. Re-authorization (the OAuth callback rebuilds the stored data) clears the error.
 - **`app_disabled`** (`oauth2_app`) - the application is disabled: automatic refresh returns `failed` without a network call and writes nothing to the stored tokens.
-- **`provider_error`** - Google 5xx, timeout or network failure. Retried after a 60 s cooldown (`OAUTH_REFRESH_COOLDOWN_SECONDS`).
+- **`provider_error`** - Google 5xx, timeout or network failure; for an `oauth2_app`, also `invalid_client` (400/401) from the token endpoint, recorded with the marker `refresh_error_code: "invalid_client"` (not matched on provider text). The agent and desktop access-token endpoints return it as 502 `provider_error` with `Retry-After` and the message "<label> rejected the OAuth application's client credentials (invalid_client). An administrator must check the OAuth application's client credentials." (the user's grant is fine, so no reauthorization); other provider errors say "...try again shortly." Retried after a 60 s cooldown (`OAUTH_REFRESH_COOLDOWN_SECONDS`).
 - Failures never block streaming or syncing: the stale token is pushed as-is and the error is recorded on the credential.
 - Known gap: `mcp_provider` `oauth_dcr` refresh has no failure cooldown; a failing one is retried on every sync, start and stream.
 
@@ -142,7 +146,7 @@ from core.cinna_api import credentials
 token = credentials.access_token(credential_id, min_ttl=300)
 ```
 
-It returns the synced token when it has more than `min_ttl` seconds left (no network), otherwise asks the platform (`POST /api/v1/agent/credentials/{id}/access-token`, scoped environment token), which refreshes if needed. Only credentials linked to the calling agent and of an OAuth type (Google or `oauth2_app`) are served; a disabled application answers 409 `oauth_app_disabled`. Failures raise `CredentialRefreshError` with a `code` (`credential_not_linked`, `not_refreshable`, `reauthorization_required`, `provider_error`, `refresh_in_progress`, `oauth_not_configured`, `unauthorized`, `unavailable`); relay `str(exc)` to the user. If the platform is unreachable but the synced token is still valid, that token is returned; `unauthorized` (HTTP 401/403) means the environment should be restarted or rebuilt, and has no local fallback. The generated credentials README tells agents that tokens are checked before every turn, on env start and about every 10 minutes, and that an `AttributeError` on `credentials.access_token` means the environment needs a rebuild (use the HTTP fallback).
+It returns the synced token when it has more than `min_ttl` seconds left (no network; `BACKEND_URL` must reach the container, so the compose templates forward it, otherwise the call silently returns the synced token), otherwise asks the platform (`POST /api/v1/agent/credentials/{id}/access-token`, scoped environment token), which refreshes if needed. When `min_ttl` exceeds the life of a token issued in the last five minutes, the endpoint returns that token with its real `expires_at` and `refreshed: false` (200, no error). Only credentials linked to the calling agent and of an OAuth type (Google or `oauth2_app`) are served; a disabled application answers 409 `oauth_app_disabled`. Failures raise `CredentialRefreshError` with a `code` (`credential_not_linked`, `not_refreshable`, `reauthorization_required`, `provider_error`, `refresh_in_progress`, `oauth_not_configured`, `unauthorized`, `unavailable`); relay `str(exc)` to the user. If the platform is unreachable but the synced token is still valid, that token is returned; `unauthorized` (HTTP 401/403) means the environment should be restarted or rebuilt, and has no local fallback. The generated credentials README tells agents that tokens are checked before every turn, on env start and about every 10 minutes, and that an `AttributeError` on `credentials.access_token` means the environment needs a rebuild (use the HTTP fallback).
 
 **Rebuild caveat:** the SDK lives in the per-environment copy of the core, so it exists only in environments created or rebuilt after this feature. Older environments can call the same endpoint with `curl` (documented in the generated credentials README); the backend-side refresh triggers work without a rebuild.
 
@@ -213,6 +217,8 @@ carries `expires_at` (epoch seconds).
 - All 8 OAuth types use unified UI component and identical backend flow
 
 ## Changelog
+
+- OAuth refresh guard and list status: one refresh threshold for every OAuth type plus a 300 s new-token guard (`token_obtained_at`); the per-token threshold (`token_lifetime`) is gone. `/credentials` rows and the agent Credentials tab show an `oauth_status` badge (see [OAuth Status Badge](#oauth-status-badge)).
 
 - Generalised from Google to Google and OAuth Applications (`oauth2_app`): per-credential provider, PKCE, `app_disabled` status, `oauth_app_disabled` refusal, userinfo `identity`. See [OAuth Applications](oauth_applications.md).
 - OAuth refresh hardening: single locked refresh primitive, 30-minute threshold, refresh on sync / every stream path / background sweep, recorded failure state with re-authorization, container `credentials.access_token()` and endpoint.

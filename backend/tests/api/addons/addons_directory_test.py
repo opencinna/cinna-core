@@ -15,6 +15,10 @@ Scenarios:
      ``runs_on=desktop`` drops a skill needing a cloud-only credential type.
   5. ETag: 304 on ``If-None-Match``; the ETag is stable on a repeat and changes
      at once after an MCP write, an MCP import, a ban and a marketplace sync.
+  6. Marketplace plugin ``requires.credentials``: deduped, plugin description
+     wins, ``source`` set, ``oauth_app`` resolved / null when none or disabled;
+     catalog rows unchanged; an OAuth app edit moves the ETag
+     (docs/plans/plugin_credential_slots_plan.md §2, T5).
 """
 import uuid
 
@@ -338,3 +342,109 @@ def test_marketplace_publisher_is_verified_only_for_the_owners_own_entries(
     assert directory_entry(payload, foreign)["publisher"] == {"name": "Someone Else", "verified": False}
     anon_pub = directory_entry(payload, anon)["publisher"]
     assert anon_pub["verified"] is False and anon_pub["name"] == "Snap"
+
+
+def test_marketplace_plugin_requires_credentials_with_source_and_oauth_app(
+    client: TestClient, superuser_token_headers: dict[str, str]
+) -> None:
+    """
+    Plan: docs/plans/plugin_credential_slots_plan.md §2 (T5).
+      1. An OAuth app serves the Odoo host; a claude plugin declares the Odoo
+         slot + an unmatched oauth2_app slot in .cinna-plugin/plugin.json, and
+         its skill repeats the Odoo slot and adds an api_token slot
+      2. The plugin row's requires.credentials is deduped (plugin description
+         wins; a plugin entry without one takes the skill duplicate's), carries
+         source, and resolves oauth_app only for the matched oauth2_app slot
+      3. A catalog skill declaring the same Odoo slot keeps source/oauth_app null
+      4. Disabling the app → ETag changes at once, oauth_app null; re-enabling
+         and renaming → ETag changes, the new name is shown
+    """
+    import json
+
+    from tests.utils.oauth_app import create_oauth_app, update_oauth_app
+
+    h = superuser_token_headers
+    tag = uuid.uuid4().hex[:8]
+    odoo = f"https://do-{tag}.example.com"
+    unmatched = f"https://nobody-{tag}.example.com"
+    gh = f"github.com/acme-{tag}"
+    app = create_oauth_app(client, h, api_base_url=odoo)
+
+    # ── Phase 1: plugin + catalog skill ───────────────────────────────
+    plug_name = _slug("cred-plug")
+    manifest = {
+        "schema": 1,
+        "credentials": [
+            {"slot": odoo, "type": "oauth2_app", "description": "From the plugin"},
+            {"slot": unmatched, "type": "oauth2_app"},
+            # No description here: the skill's duplicate supplies it.
+            {"slot": gh, "type": "api_token"},
+        ],
+    }
+    skill_md = (
+        "---\nname: report\ndescription: Reports.\ncredentials:\n"
+        f"  - slot: {odoo}\n    type: oauth2_app\n    description: From the skill\n"
+        f"  - slot: {gh}\n    type: api_token\n    description: GitHub token\n"
+        "---\n\n# report\n"
+    )
+    with stubbed_plugin_fetch({}):
+        _plugin_market(
+            client,
+            h,
+            [_local_entry(plug_name)],
+            {
+                f"plugins/{plug_name}/.cinna-plugin/plugin.json": json.dumps(manifest),
+                f"plugins/{plug_name}/skills/report/SKILL.md": skill_md,
+            },
+        )
+    dev = make_person(client, h)
+    cat_name = _slug("cat-odoo")
+    agent_id, env_id = make_agent_with_env(client, dev.headers, f"src-{cat_name}")
+    write_skill_with_credentials(env_id, cat_name, [{"slot": odoo, "type": "oauth2_app"}])
+    publish_skill(client, dev.headers, agent_id, cat_name, visibility="public")
+
+    # ── Phase 2: marketplace row ──────────────────────────────────────
+    payload = get_directory(client, h)
+    plug = directory_entry(payload, plug_name)
+    creds = plug["requires"]["credentials"]
+    assert [(c["slot"], c["type"]) for c in creds] == [
+        (odoo, "oauth2_app"),
+        (unmatched, "oauth2_app"),
+        (gh, "api_token"),
+    ]
+    assert creds[0] == {
+        "slot": odoo,
+        "type": "oauth2_app",
+        "description": "From the plugin",
+        "provided_by": "user",
+        "publisher_credential_id": None,
+        "producer_agent_id": None,
+        "producer_agent_name": None,
+        "source": "plugin",
+        "oauth_app": {"id": app["id"], "name": app["name"]},
+    }
+    assert creds[1]["source"] == "plugin" and creds[1]["oauth_app"] is None
+    # The kept (plugin) entry has no description: the later duplicate's wins.
+    assert creds[2]["source"] == "plugin"
+    assert creds[2]["description"] == "GitHub token"
+    assert creds[2]["oauth_app"] is None
+
+    # ── Phase 3: catalog row unchanged ────────────────────────────────
+    cat = directory_entry(payload, cat_name)
+    [cat_cred] = cat["requires"]["credentials"]
+    assert cat_cred["slot"] == odoo
+    assert cat_cred.get("source") is None and cat_cred.get("oauth_app") is None
+
+    # ── Phase 4: app edits move the ETag and the resolved app ─────────
+    before = _etag(client, h)
+    update_oauth_app(client, h, app["id"], enabled=False)
+    disabled_etag = _etag(client, h)
+    assert disabled_etag != before
+    plug = directory_entry(get_directory(client, h), plug_name)
+    assert plug["requires"]["credentials"][0]["oauth_app"] is None
+
+    renamed = f"Renamed OAuth app {tag}"
+    update_oauth_app(client, h, app["id"], enabled=True, name=renamed)
+    assert _etag(client, h) not in (before, disabled_etag)
+    plug = directory_entry(get_directory(client, h), plug_name)
+    assert plug["requires"]["credentials"][0]["oauth_app"] == {"id": app["id"], "name": renamed}

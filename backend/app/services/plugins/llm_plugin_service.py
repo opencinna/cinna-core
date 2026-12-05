@@ -17,13 +17,13 @@ import shutil
 import tempfile
 import uuid
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from collections.abc import Callable
-from typing import Optional
+from typing import TYPE_CHECKING
 
 from fastapi import HTTPException
-from sqlalchemy import false as sa_false, func
+from sqlalchemy import false as sa_false, func, update as sa_update
 from sqlmodel import Session, select
 
 from app.core.config import settings
@@ -50,9 +50,12 @@ from app.models.plugins.llm_plugin import (
     PluginSource,
     PluginSourceType,
     EnvironmentSyncStatus,
+    PluginInstallPreview,
     PluginInstallResult,
     PluginSyncResponse,
 )
+from app.models.credentials.oauth_app import OAuthAppRef
+from app.models.skills.schemas import SkillCredentialProvisionPublic
 from app.models.environments.environment import AgentEnvironment
 from app.services.knowledge.git_operations import (
     clone_repository,
@@ -62,6 +65,12 @@ from app.services.knowledge.git_operations import (
 )
 from app.services.addons.directory_version import AddonsDirectoryVersion
 from app.services.plugins.plugin_access_service import PluginAccessService
+from app.services.plugins.plugin_credential_slots import (
+    OAUTH2_APP_TYPE,
+    credential_slots,
+    merged_credential_slots,
+    slots_to_specs,
+)
 from app.services.agents.skill_manifest import parse_skill_dir
 from app.services.plugins.marketplace_skill_snapshots import (
     MarketplaceSkillSnapshots,
@@ -103,6 +112,35 @@ _UNSUPPORTED_FALLBACK = (
 )
 
 
+#: A ``syncing`` marketplace whose sync started longer ago than this is a
+#: killed run (see :meth:`LLMPluginService.repair_stale_status`).
+MARKETPLACE_SYNC_STALE_AFTER = timedelta(minutes=15)
+#: A never-synced ``pending`` marketplace older than this was never scheduled.
+MARKETPLACE_NEVER_SYNCED_AFTER = timedelta(minutes=2)
+
+
+def _as_utc(value: datetime | None) -> datetime | None:
+    """Columns come back naive (UTC by convention); compare them aware."""
+    return value.replace(tzinfo=UTC) if value is not None and value.tzinfo is None else value
+
+
+def run_marketplace_sync(marketplace_id: uuid.UUID, user_id: uuid.UUID) -> None:
+    """Background job: sync one marketplace in its own session.
+
+    Scheduled by the create route. Never raises: a failed sync has already
+    written ``status=error`` and its message onto the row.
+    """
+    from app.core import db as core_db  # module attribute: patchable in tests
+
+    try:
+        with core_db.create_session() as session:
+            LLMPluginService.sync_marketplace(
+                session=session, marketplace_id=marketplace_id, user_id=user_id
+            )
+    except Exception as e:
+        logger.warning(f"Background sync of marketplace {marketplace_id} failed: {e}")
+
+
 class MarketplaceFormatError(ValueError):
     """The repository cannot be read as the format the marketplace declares.
 
@@ -139,13 +177,40 @@ class MarketplaceCatalogError(MarketplaceFormatError):
     code = "marketplace_catalog_unreadable"
 
 
+if TYPE_CHECKING:
+    from app.services.credentials.credential_provisioner import ProvisionReport
+    from app.services.skills.skill_credential_requirements import (
+        ParsedCredentialSpec,
+    )
+
+
+@dataclass(frozen=True)
+class AgentPluginInstall:
+    """Outcome of :meth:`LLMPluginService.install_plugin_for_agent`."""
+
+    link: AgentPluginLink
+    #: What provisioning did for each credential slot the plugin declares.
+    provisioning: "ProvisionReport"
+
+
+@dataclass(frozen=True)
+class AgentPluginUpgrade:
+    """Outcome of :meth:`LLMPluginService.upgrade_agent_plugin`."""
+
+    link: AgentPluginLink
+    #: Credential shares, links or placeholders changed: environments need a
+    #: credential sync before the plugin sync.
+    credentials_changed: bool = False
+
+
 @dataclass(frozen=True)
 class PluginUninstallResult:
     """Outcome of :meth:`LLMPluginService.uninstall_plugin_link`."""
 
     deleted: bool
-    #: A catalog skill's credential slots were released (links removed,
-    #: orphan placeholders deleted): environments need a credential sync.
+    #: A catalog skill's or marketplace plugin's credential slots were
+    #: released (links removed, orphan placeholders deleted): environments
+    #: need a credential sync.
     credentials_changed: bool = False
 
 
@@ -215,7 +280,11 @@ class LLMPluginService:
             type=data.type,
             access_mode=data.access_mode,
             user_id=user_id,
-            status=MarketplaceStatus.pending,
+            # The route schedules the first sync (``run_marketplace_sync``)
+            # right after this commit.
+            status=MarketplaceStatus.syncing,
+            status_message="Syncing repository...",
+            sync_started_at=datetime.now(UTC),
         )
         session.add(marketplace)
         AddonsDirectoryVersion.bump(session)
@@ -445,6 +514,7 @@ class LLMPluginService:
             status_message=marketplace.status_message,
             last_sync_at=marketplace.last_sync_at,
             sync_commit_hash=marketplace.sync_commit_hash,
+            sync_started_at=marketplace.sync_started_at,
             user_id=marketplace.user_id,
             access_mode=marketplace.access_mode,
             created_at=marketplace.created_at,
@@ -483,9 +553,11 @@ class LLMPluginService:
 
         logger.info(f"Starting sync for marketplace '{marketplace.name}'")
 
-        # Update status to pending
-        marketplace.status = MarketplaceStatus.pending
+        # Allowed from every status. ``sync_started_at`` lets
+        # ``repair_stale_status`` tell a killed run from a running one.
+        marketplace.status = MarketplaceStatus.syncing
         marketplace.status_message = "Syncing repository..."
+        marketplace.sync_started_at = datetime.now(UTC)
         session.add(marketplace)
         session.commit()
 
@@ -495,13 +567,17 @@ class LLMPluginService:
             ssh_key_context = None
 
             if marketplace.ssh_key_id:
-                key_data = SSHKeyService.get_decrypted_key_for_git(
+                key_data = SSHKeyService.get_decrypted_private_key(
                     session, marketplace.ssh_key_id, user_id
                 )
-                if key_data:
-                    private_key, passphrase = key_data
-                    ssh_key_context = create_ssh_key_file(private_key, passphrase)
-                    ssh_key_path = ssh_key_context.__enter__()
+                if not key_data:
+                    raise GitOperationError(
+                        "The SSH key set on this marketplace no longer exists "
+                        "or belongs to another user. Pick another key."
+                    )
+                private_key, passphrase = key_data
+                ssh_key_context = create_ssh_key_file(private_key, passphrase)
+                ssh_key_path = ssh_key_context.__enter__()
 
             # Clone to a throwaway temp dir, parse, then discard — no persistent
             # marketplace cache. Git coordinates land in Postgres; the container
@@ -510,11 +586,8 @@ class LLMPluginService:
             staging_dir: Path | None = None
             try:
                 # Clone repository (fresh each sync)
-                repo = clone_repository(
-                    marketplace.url,
-                    temp_dir,
-                    marketplace.git_branch,
-                    ssh_key_path,
+                repo = LLMPluginService._clone_marketplace(
+                    marketplace, temp_dir, ssh_key_path
                 )
 
                 # Get current commit hash
@@ -607,7 +680,8 @@ class LLMPluginService:
                     else None,
                 )
 
-                # Plugin entries keep one digest: drop the files the
+                # Plugin entries keep the digests the row holds or an
+                # install pins: drop the files the
                 # committed rows no longer name. Under the row lock, against
                 # the digest the row holds *now* (a worker may have moved it
                 # since). Best effort, never raises.
@@ -716,6 +790,97 @@ class LLMPluginService:
         return marketplace
 
     @staticmethod
+    def _clone_marketplace(
+        marketplace: LLMPluginMarketplace,
+        temp_dir: str,
+        ssh_key_path: str | None,
+    ):
+        """Clone the marketplace's branch; a missing branch is named in the error."""
+        try:
+            return clone_repository(
+                marketplace.url,
+                temp_dir,
+                marketplace.git_branch,
+                ssh_key_path,
+            )
+        except GitOperationError as e:
+            detail = str(e)
+            if "Remote branch" in detail or "not found in upstream" in detail:
+                raise GitOperationError(
+                    f"Branch '{marketplace.git_branch}' does not exist in "
+                    f"{marketplace.url}. Use Check connection to pick the "
+                    f"right branch."
+                ) from e
+            raise
+
+    @staticmethod
+    def repair_stale_status(
+        session: Session, marketplace: LLMPluginMarketplace
+    ) -> bool:
+        """Turn a status no live sync will ever finish into ``error``.
+
+        * ``syncing`` that started more than :data:`MARKETPLACE_SYNC_STALE_AFTER`
+          ago: the run was killed (server restart, crashed worker).
+        * ``pending`` that never synced and is older than
+          :data:`MARKETPLACE_NEVER_SYNCED_AFTER`: nobody ever started a sync
+          (rows created before create-time sync existed).
+
+        Commits only when it changed the row. Returns whether it did.
+        """
+        now = datetime.now(UTC)
+        status = marketplace.status
+        message: str | None = None
+        started = _as_utc(marketplace.sync_started_at)
+        cutoff = now - MARKETPLACE_SYNC_STALE_AFTER
+        condition = None
+        if status == MarketplaceStatus.syncing:
+            if started is None or now - started > MARKETPLACE_SYNC_STALE_AFTER:
+                since = started.isoformat() if started else "an unknown time"
+                message = (
+                    f"The last sync started at {since} did not finish (the "
+                    f"server may have restarted). Sync again."
+                )
+                condition = (
+                    LLMPluginMarketplace.sync_started_at.is_(None)
+                    | (LLMPluginMarketplace.sync_started_at < cutoff)
+                )
+        elif (
+            status == MarketplaceStatus.pending
+            and marketplace.last_sync_at is None
+            and started is None
+            and now - _as_utc(marketplace.created_at) > MARKETPLACE_NEVER_SYNCED_AFTER
+        ):
+            message = "This marketplace was never synced. Press Sync."
+            condition = (
+                LLMPluginMarketplace.last_sync_at.is_(None)
+                & LLMPluginMarketplace.sync_started_at.is_(None)
+            )
+        if message is None or condition is None:
+            return False
+
+        # Conditional write: a sync that started (or finished) in another
+        # session since this row was read must not be clobbered.
+        result = session.execute(
+            sa_update(LLMPluginMarketplace)
+            .where(
+                LLMPluginMarketplace.id == marketplace.id,
+                LLMPluginMarketplace.status == status,
+                condition,
+            )
+            .values(status=MarketplaceStatus.error, status_message=message)
+            .execution_options(synchronize_session=False)
+        )
+        session.commit()
+        session.refresh(marketplace)
+        if result.rowcount != 1:
+            return False
+        logger.info(
+            f"Marked marketplace '{marketplace.name}' (id={marketplace.id}) "
+            f"as error: was {status}"
+        )
+        return True
+
+    @staticmethod
     def _stage_skill_snapshots(
         clone_dir: str, plugins_data: list[dict], staging_dir: Path
     ) -> dict[str, StagedArchive]:
@@ -769,6 +934,7 @@ class LLMPluginService:
         sha = plugin.get("skill_archive_sha256")
         skill = (plugin.get("config") or {}).get("skill") or {}
         has_scripts = bool(skill.get("has_scripts"))
+        skill_name = skill.get("name") or plugin["name"]
         plugin.update(
             archive_sha256=sha,
             archive_size=plugin.get("skill_archive_size"),
@@ -779,7 +945,7 @@ class LLMPluginService:
             components={
                 "skills": [
                     {
-                        "name": skill.get("name") or plugin["name"],
+                        "name": skill_name,
                         "has_scripts": has_scripts,
                         "has_dashboards": bool(skill.get("has_dashboards")),
                     }
@@ -789,6 +955,11 @@ class LLMPluginService:
                 "hooks": None,
                 "mcp_servers": [],
                 "lsp_servers": [],
+                "credentials": credential_slots(
+                    skill.get("credentials") or [], f"skill:{skill_name}"
+                ),
+                "has_cinna_manifest": False,
+                "warnings": [],
             },
             runs_code=has_scripts,
         )
@@ -1362,6 +1533,8 @@ class LLMPluginService:
                             "description": entry.description if valid else "",
                             "has_scripts": bool(entry.has_scripts),
                             "has_dashboards": bool(entry.has_dashboards),
+                            # Declared slots ``{slot, type, description}``.
+                            "credentials": entry.credentials if valid else [],
                         }
                     },
                     "supported": valid,
@@ -2343,9 +2516,16 @@ class LLMPluginService:
         session: Session,
         agent_id: uuid.UUID,
         data: AgentPluginLinkCreate
-    ) -> AgentPluginLink:
+    ) -> AgentPluginInstall:
         """
-        Install a plugin for an agent.
+        Install a plugin for an agent and provision its credential slots.
+
+        The link pins the entry's sync-time archive (``installed_archive_sha256``,
+        what the environment fetches) and freezes the slots the plugin declares
+        (``snapshot_credential_specs``, what uninstall releases). Every slot is
+        provisioned under the skill install policy in the same transaction:
+        a connected credential carrying the slot is reused, else a pending
+        placeholder is created. A slot never blocks the install.
 
         Args:
             session: Database session
@@ -2353,7 +2533,7 @@ class LLMPluginService:
             data: Plugin link creation data
 
         Returns:
-            Created agent plugin link
+            The created link and the provisioning report
 
         Raises:
             ValueError: If plugin not found or already installed
@@ -2396,6 +2576,15 @@ class LLMPluginService:
         if existing:
             raise ValueError(f"Plugin {plugin.name} is already installed for this agent")
 
+        agent = session.get(Agent, agent_id)
+        if agent is None:
+            raise ValueError(f"Agent {agent_id} not found")
+        # Lock the plugin row until commit and re-read it, so the digest we
+        # pin is the one ``prune_to_current`` (which takes the same lock) will
+        # see as pinned.
+        session.refresh(plugin, with_for_update=True)
+        credential_specs = LLMPluginService.plugin_credential_specs(plugin)
+
         # Create link. The two snapshot names are written even though this
         # source resolves its identity live: they are the *directory* identity
         # (``plugins/<marketplace>/<plugin>/``), and the day the plugin row is
@@ -2428,15 +2617,150 @@ class LLMPluginService:
             snapshot_config=plugin.config,
             installed_version=plugin.version,
             installed_commit_hash=plugin.commit_hash,
+            installed_archive_sha256=plugin.archive_sha256,
+            snapshot_credential_specs=credential_specs,
             conversation_mode=data.conversation_mode,
             building_mode=data.building_mode,
         )
         session.add(link)
-        session.commit()
+        try:
+            session.flush()
+            from app.services.skills.skill_credential_requirements import (
+                SkillCredentialRequirements,
+            )
+
+            provisioning = LLMPluginService._provision_slots(
+                session,
+                agent,
+                SkillCredentialRequirements.parse_specs(credential_specs),
+            )
+            session.commit()
+        except Exception:
+            session.rollback()
+            raise
         session.refresh(link)
 
-        logger.info(f"Installed plugin '{plugin.name}' for agent {agent_id}")
-        return link
+        logger.info(
+            "Installed plugin '%s' for agent %s (slots=%s, credentials_changed=%s)",
+            plugin.name,
+            agent_id,
+            len(credential_specs),
+            provisioning.changed,
+        )
+        return AgentPluginInstall(link=link, provisioning=provisioning)
+
+    @staticmethod
+    def plugin_credential_specs(plugin: LLMPluginMarketplacePlugin) -> list[dict]:
+        """The frozen credential specs of a marketplace entry's declared slots."""
+        return slots_to_specs(merged_credential_slots(plugin.components))
+
+    @staticmethod
+    def _provision_slots(
+        session: Session, agent: Agent, specs: list["ParsedCredentialSpec"]
+    ) -> "ProvisionReport":
+        """Provision parsed ``specs`` on ``agent`` (skill policy). Flushes only."""
+        from app.services.credentials.credential_provisioner import (
+            SKILL_INSTALL_POLICY,
+            CredentialProvisioner,
+            ProvisionReport,
+        )
+
+        if not specs:
+            return ProvisionReport()
+        # No publisher boundary: a marketplace slot is always provided by the
+        # installer (``provided_by="user"``).
+        return CredentialProvisioner.provision(
+            session,
+            agent=agent,
+            specs=specs,
+            publisher=None,
+            policy=SKILL_INSTALL_POLICY,
+        )
+
+    @staticmethod
+    def install_preview(
+        session: Session,
+        *,
+        agent: Agent,
+        plugin: LLMPluginMarketplacePlugin,
+    ) -> PluginInstallPreview:
+        """What installing ``plugin`` into ``agent`` would do per credential slot.
+
+        Read-only: the same decision tree as the install. Each item also
+        carries the slot's ``source`` and, for ``oauth2_app``, the OAuth app
+        the match rule picks.
+        """
+        from app.services.credentials.credential_provisioner import (
+            SKILL_INSTALL_POLICY,
+            CredentialProvisioner,
+        )
+        from app.services.skills.skill_credential_requirements import (
+            SkillCredentialRequirements,
+        )
+
+        specs = SkillCredentialRequirements.parse_specs(
+            LLMPluginService.plugin_credential_specs(plugin)
+        )
+        items = (
+            CredentialProvisioner.preview(
+                session,
+                agent=agent,
+                specs=specs,
+                publisher=None,
+                policy=SKILL_INSTALL_POLICY,
+            )
+            if specs
+            else []
+        )
+        return PluginInstallPreview(
+            plugin_id=plugin.id,
+            credentials=LLMPluginService.plugin_provisions_to_public(
+                session, agent=agent, plugin=plugin, items=items
+            ),
+        )
+
+    @staticmethod
+    def plugin_provisions_to_public(
+        session: Session,
+        *,
+        agent: Agent,
+        plugin: LLMPluginMarketplacePlugin | None,
+        items: list,
+    ) -> list[SkillCredentialProvisionPublic]:
+        """Provisioning items as wire rows, with ``source`` and ``oauth_app``.
+
+        ``items`` are ``SlotProvision`` rows from a plugin install or preview.
+        """
+        from app.services.credentials.oauth_app_match import rank_apps
+        from app.services.credentials.oauth_app_service import OAuthAppService
+        from app.services.skills.skill_credential_requirements import (
+            SkillCredentialRequirements,
+        )
+
+        public = SkillCredentialRequirements.provisions_to_public(
+            session, agent=agent, items=items
+        )
+        sources = {
+            (slot["type"], slot["slot"]): slot["source"]
+            for slot in merged_credential_slots(
+                plugin.components if plugin is not None else None
+            )
+        }
+        apps = (
+            OAuthAppService.list_enabled(session)
+            if any(row.type == OAUTH2_APP_TYPE for row in public)
+            else []
+        )
+        for row in public:
+            row.source = sources.get((row.type, row.slot))
+            if row.type == OAUTH2_APP_TYPE:
+                ranked = rank_apps(apps, row.slot)
+                row.oauth_app = (
+                    OAuthAppRef(id=ranked[0].id, name=ranked[0].name)
+                    if ranked
+                    else None
+                )
+        return public
 
     @staticmethod
     def _refuse_reserved_mcp_servers(plugin: LLMPluginMarketplacePlugin) -> None:
@@ -2491,13 +2815,15 @@ class LLMPluginService:
         agent_id: uuid.UUID,
         link_id: uuid.UUID,
     ) -> PluginUninstallResult:
-        """Delete a plugin link, releasing a catalog skill's credential slots.
+        """Delete a plugin link, releasing the credential slots it provisioned.
 
-        For a ``source=catalog`` link, the skill placeholders of slots that no
-        other catalog skill on the agent still declares are unlinked (and
-        deleted once nothing links them) before the link row goes, all in one
-        commit. Real and shared credentials are never touched. The caller syncs
-        credentials to environments when ``credentials_changed``.
+        For a ``source=catalog`` link (its revision's specs) or a
+        ``source=marketplace`` link (the specs it froze at install), the
+        placeholders of slots that no other link on the agent still declares
+        are unlinked (and deleted once nothing links them) before the link row
+        goes, all in one commit. Real and shared credentials are never
+        touched, so a connected credential the install reused stays. The
+        caller syncs credentials to environments when ``credentials_changed``.
         """
         link = session.exec(
             select(AgentPluginLink).where(
@@ -2511,12 +2837,14 @@ class LLMPluginService:
 
         credentials_changed = False
         try:
-            agent = (
-                session.get(Agent, agent_id)
-                if link.source == PluginSource.catalog
+            declares_slots = (
+                link.source == PluginSource.catalog
                 and link.skill_package_revision_id is not None
-                else None
+            ) or (
+                link.source == PluginSource.marketplace
+                and bool(link.snapshot_credential_specs)
             )
+            agent = session.get(Agent, agent_id) if declares_slots else None
             if agent is not None:
                 from app.services.credentials.credential_provisioner import (
                     CredentialProvisioner,
@@ -2526,12 +2854,14 @@ class LLMPluginService:
                 )
 
                 slot_index = SkillSlotIndex.build_for_agent(session, agent)
-                credentials_changed = CredentialProvisioner.release_skill_slots(
-                    session,
-                    agent=agent,
-                    released=slot_index.specs_for_link(link.id),
-                    retained=slot_index.specs_except_link(link.id),
-                )
+                released = slot_index.specs_for_link(link.id)
+                if released:
+                    credentials_changed = CredentialProvisioner.release_skill_slots(
+                        session,
+                        agent=agent,
+                        released=released,
+                        retained=slot_index.specs_except_link(link.id),
+                    )
 
             session.delete(link)
             session.commit()
@@ -2583,6 +2913,15 @@ class LLMPluginService:
             has_update = False
             if plugin and link.installed_commit_hash and plugin.commit_hash:
                 has_update = link.installed_commit_hash != plugin.commit_hash
+            # Same commit, different archive or credential slots: the install
+            # froze an older analysis (or predates slots). Upgrade re-pins and
+            # provisions the slots.
+            if plugin and not has_update and plugin.archive_sha256:
+                has_update = (
+                    link.installed_archive_sha256 != plugin.archive_sha256
+                    or (link.snapshot_credential_specs or [])
+                    != LLMPluginService.plugin_credential_specs(plugin)
+                )
 
             # Display identity: marketplace plugins resolve from the live plugin
             # row; bundle plugins use the frozen snapshot fields.
@@ -2714,9 +3053,16 @@ class LLMPluginService:
         session: Session,
         agent_id: uuid.UUID,
         link_id: uuid.UUID
-    ) -> AgentPluginLink | None:
+    ) -> AgentPluginUpgrade | None:
         """
         Upgrade a plugin to the latest version.
+
+        A marketplace link re-pins the current archive and re-freezes the
+        plugin's credential specs: slots the new version adds are provisioned,
+        placeholders of slots it dropped (and nothing else on the agent
+        declares) are released, all in one commit. A slot the previous version
+        already declared is not provisioned again — one the user unlinked
+        since stays unlinked, as for a catalog re-pin.
 
         Args:
             session: Database session
@@ -2724,7 +3070,8 @@ class LLMPluginService:
             link_id: Plugin link ID
 
         Returns:
-            Updated link or None if not found
+            The updated link and whether credentials changed, or None if not
+            found
         """
         link = session.exec(
             select(AgentPluginLink).where(
@@ -2750,7 +3097,11 @@ class LLMPluginService:
             # link not found" for a link that plainly exists — the caller needs
             # to hear that the catalog entry behind it is gone, which is a
             # different problem with a different fix.
-            return SkillCatalogService.upgrade_link(session, link)
+            # A catalog re-pin may provision the slots the new revision adds.
+            return AgentPluginUpgrade(
+                link=SkillCatalogService.upgrade_link(session, link),
+                credentials_changed=True,
+            )
 
         plugin = link.plugin
         if not plugin:
@@ -2773,17 +3124,89 @@ class LLMPluginService:
         # The latest version may have added a server the install never had.
         LLMPluginService._refuse_reserved_mcp_servers(plugin)
 
+        # Lock the plugin row until commit and re-read it, so the digest we
+        # pin is the one ``prune_to_current`` (which takes the same lock) will
+        # see as pinned.
+        session.refresh(plugin, with_for_update=True)
+        old_specs = link.snapshot_credential_specs or []
+        new_specs = LLMPluginService.plugin_credential_specs(plugin)
+
         # Update to latest version
         link.installed_version = plugin.version
         link.installed_commit_hash = plugin.commit_hash
+        link.installed_archive_sha256 = plugin.archive_sha256
+        link.snapshot_credential_specs = new_specs
         link.updated_at = datetime.now(UTC)
 
         session.add(link)
-        session.commit()
+        try:
+            session.flush()
+            credentials_changed = LLMPluginService._reprovision_slots(
+                session, link, old_specs, new_specs
+            )
+            session.commit()
+        except Exception:
+            session.rollback()
+            raise
         session.refresh(link)
 
-        logger.info(f"Upgraded plugin '{plugin.name}' for agent {agent_id} to version {plugin.version}")
-        return link
+        logger.info(
+            "Upgraded plugin '%s' for agent %s to version %s (credentials_changed=%s)",
+            plugin.name,
+            agent_id,
+            plugin.version,
+            credentials_changed,
+        )
+        return AgentPluginUpgrade(link=link, credentials_changed=credentials_changed)
+
+    @staticmethod
+    def _reprovision_slots(
+        session: Session,
+        link: AgentPluginLink,
+        old_raw: list[dict],
+        new_raw: list[dict],
+    ) -> bool:
+        """Provision added slots and release dropped ones. Flushes only."""
+        from app.services.credentials.credential_provisioner import (
+            CredentialProvisioner,
+            spec_slot,
+        )
+        from app.services.skills.skill_credential_requirements import (
+            SkillCredentialRequirements,
+            SkillSlotIndex,
+        )
+
+        old_specs = SkillCredentialRequirements.parse_specs(old_raw)
+        new_specs = SkillCredentialRequirements.parse_specs(new_raw)
+        if not old_specs and not new_specs:
+            return False
+        agent = session.get(Agent, link.agent_id)
+        if agent is None:
+            return False
+
+        before = {(parsed.type, spec_slot(parsed)) for parsed in old_specs}
+        added = [
+            parsed
+            for parsed in new_specs
+            if (parsed.type, spec_slot(parsed)) not in before
+        ]
+        changed = False
+        if added:
+            changed = LLMPluginService._provision_slots(session, agent, added).changed
+        if old_specs:
+            # The link already carries the new specs (flushed), so the index's
+            # "other links" plus the new specs are what the agent still needs.
+            slot_index = SkillSlotIndex.build_for_agent(session, agent)
+            changed = (
+                CredentialProvisioner.release_skill_slots(
+                    session,
+                    agent=agent,
+                    released=old_specs,
+                    retained=new_specs + slot_index.specs_except_link(link.id),
+                )
+                or changed
+            )
+        return changed
 
     # ==========================================================================
     # Plugin Sync to Environment
@@ -2825,6 +3248,12 @@ class LLMPluginService:
                 ref: plugin.source_commit_hash or plugin.commit_hash,
                 subdir: plugin.source_path} (branch as fallback ref; the
                 subdir is empty unless the entry is a Codex ``git-subdir``)
+            Plus ``archive``: the sync-time snapshot the link pins
+            (``installed_archive_sha256``) served by the env-token route
+            ``/llm-plugins/env/plugins/{plugin_id}/archive?sha256=``, with
+            ``ref`` = the digest; ``null`` when the link pins none or the file
+            is no longer kept. A current env installs from it (no git, no key
+            in the container); ``git`` stays for older env images.
           - ``source=bundle``: ``git=null``; identity from the link's snapshot
             fields (files are seeded from the bundle snapshot, no fetch).
           - ``source=catalog``: ``git=null`` + ``archive`` coordinates (URL of
@@ -2953,7 +3382,13 @@ class LLMPluginService:
                     # until it is re-fetched. Nothing else consumes the key, and
                     # the addon row's description still comes from the DB row.
                     "description": plugin.description,
+                    # Kept for environments built before the archive branch
+                    # existed (they ignore ``archive``) and as the fallback
+                    # when the archive cannot be fetched.
                     "git": git,
+                    "archive": LLMPluginService._marketplace_archive_coords(
+                        link, plugin, marketplace
+                    ),
                     "conversation_mode": link.conversation_mode,
                     "building_mode": link.building_mode,
                     "disabled": link.disabled,
@@ -3052,6 +3487,64 @@ class LLMPluginService:
             "version": link.installed_version,
             "commit_hash": None,
         }
+
+    @staticmethod
+    def _marketplace_archive_coords(
+        link: AgentPluginLink,
+        plugin: LLMPluginMarketplacePlugin,
+        marketplace: LLMPluginMarketplace,
+    ) -> dict | None:
+        """The pinned sync-time archive of a marketplace link, or None.
+
+        The URL is container-facing (``AGENT_ENV_BACKEND_URL``) and served by
+        the env-token route, which authorises it against this very link.
+        """
+        sha256 = link.installed_archive_sha256
+        if not sha256:
+            return None
+        if MarketplaceSkillSnapshots.existing_archive(
+            marketplace.id, plugin.id, sha256
+        ) is None:
+            return None
+        base = (settings.AGENT_ENV_BACKEND_URL or "").rstrip("/")
+        return {
+            "url": (
+                f"{base}/api/v1/llm-plugins/env/plugins/{plugin.id}/archive"
+                f"?sha256={sha256}"
+            ),
+            "sha256": sha256,
+            # Content-addressed, so the digest itself is the idempotency marker.
+            "ref": sha256,
+            "description": plugin.description,
+        }
+
+    @staticmethod
+    def env_archive_for_link(
+        session: Session,
+        *,
+        agent_id: uuid.UUID,
+        plugin_id: uuid.UUID,
+        sha256: str,
+    ) -> LLMPluginMarketplacePlugin | None:
+        """The entry an environment may download ``sha256`` of, or None.
+
+        Authorised only when the environment's agent holds a marketplace link
+        to ``plugin_id`` pinning exactly ``sha256``: an environment can only
+        ask for what its own manifest named. Marketplace visibility does not
+        enter into it, so an install keeps working after the marketplace
+        stops being discoverable.
+        """
+        link = session.exec(
+            select(AgentPluginLink).where(
+                AgentPluginLink.agent_id == agent_id,
+                AgentPluginLink.plugin_id == plugin_id,
+                AgentPluginLink.source == PluginSource.marketplace,
+                AgentPluginLink.installed_archive_sha256 == sha256,
+            )
+        ).first()
+        if link is None:
+            return None
+        return session.get(LLMPluginMarketplacePlugin, plugin_id)
 
     @staticmethod
     def _resolve_plugin_git_coords(

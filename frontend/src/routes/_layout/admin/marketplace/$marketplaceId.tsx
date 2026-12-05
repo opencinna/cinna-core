@@ -67,6 +67,8 @@ function MarketplaceDetailPage() {
     queryKey: ["marketplace", marketplaceId],
     queryFn: () => LlmPluginsService.getMarketplace({ marketplaceId }),
     enabled: !!marketplaceId,
+    refetchInterval: (query) =>
+      query.state.data?.status === "syncing" ? 3000 : false,
   })
 
   const { goBack } = useNavigationHistory()

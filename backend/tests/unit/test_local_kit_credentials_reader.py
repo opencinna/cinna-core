@@ -227,10 +227,10 @@ import threading
 from contextlib import contextmanager
 
 
-def test_helper_version_is_1_30_0_and_not_ahead_of_the_contract(reader) -> None:
+def test_helper_version_is_1_35_0_and_not_ahead_of_the_contract(reader) -> None:
     # HELPER_VERSION names the contract the helper last changed in; later
     # contracts that leave the helper alone do not move it.
-    assert reader.HELPER_VERSION == "1.30.0"
+    assert reader.HELPER_VERSION == "1.35.0"
     if KIT_SOURCE == "docs":
         contract = (SCRIPT.parents[3] / "CONTRACT_VERSION").read_text().strip()
         as_tuple = lambda v: tuple(int(p) for p in v.split("."))  # noqa: E731

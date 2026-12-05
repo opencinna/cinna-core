@@ -5,6 +5,8 @@
 **Backend**
 - `backend/app/models/plugins/llm_plugin.py` — All database models and API schemas (`LLMPluginMarketplace`, `LLMPluginMarketplacePlugin`, `AgentPluginLink`, `PluginSource`, `PluginInstallResult`, `PluginSyncResponse`, `EnvironmentSyncStatus`)
 - `backend/app/services/plugins/llm_plugin_service.py` — Main business logic service (`build_plugin_manifest`, `sync_plugins_to_agent_environments`, marketplace CRUD + sync)
+- `backend/app/services/plugins/plugin_credential_slots.py` — slot helpers used by install/upgrade/uninstall and the directory (`merged_credential_slots`, `slots_to_specs`, `resolve_oauth_app`); details in [plugin_marketplaces_tech](../../application/plugin_marketplaces/plugin_marketplaces_tech.md)
+- `backend/app/services/credentials/oauth_app_match.py` — the OAuth app match rule used for the matched app on install rows
 - `backend/app/services/bundles/plugin_sync.py` — Bundle plugin snapshot/merge helpers (`snapshot_plugin_specs`, `materialise`, `merge`)
 - `backend/app/services/bundles/publish_service.py` — `_collect_plugin_specs`, `_copy_plugins_tree` (bundle snapshot)
 - `backend/app/services/bundles/install_service.py` — `_materialise_plugin_links` (bundle install), `apply_update` merge wiring
@@ -74,6 +76,8 @@ Surface details are in [agent_addons_tech.md](../agent_addons/agent_addons_tech.
 | `snapshot_repository_url` | The git URL an install was actually made from — **security identity, not display**. Marketplace path only (bundle and catalog links have no upstream repo); backfilled from the live marketplace rows by `d7b41e0c9a35_add_agent_plugin_link_repository_snapshot`. Required to match before an orphan is re-adopted; see [agent_addons](../agent_addons/agent_addons_tech.md#cascade-and-snapshots) |
 | `snapshot_config` | Bundle: frozen `plugin.json` JSON (for UI display when marketplace row unavailable) |
 | `installed_version`, `installed_commit_hash` | Version pinning at install time |
+| `installed_archive_sha256` | `String(64)`, nullable. Digest of the sync-time archive the install was made from (marketplace links); the env fetches exactly these bytes and snapshot pruning keeps the file. Backfilled by the migration for links installed at the plugin's current commit |
+| `snapshot_credential_specs` | JSONB list, nullable. Credential specs frozen at install or upgrade (`slots_to_specs`), so uninstall releases exactly what install provisioned. NULL for pre-feature links |
 | `conversation_mode`, `building_mode` | Per-mode activation flags |
 | `disabled` | Files on disk but excluded from `settings.json` when true |
 
@@ -159,7 +163,8 @@ class PluginSource(str, Enum):
 All routes in `backend/app/api/routes/llm_plugins.py`:
 
 **Marketplace (admin)**
-- `POST /api/v1/llm-plugins/marketplaces` — Create marketplace (temp-clone sync triggered immediately)
+- `POST /api/v1/llm-plugins/marketplaces` — Create marketplace (returned `syncing`; the sync runs as a background task)
+- `POST /api/v1/llm-plugins/marketplaces/check` — Connection check (see [plugin_marketplaces_tech](../../application/plugin_marketplaces/plugin_marketplaces_tech.md))
 - `GET /api/v1/llm-plugins/marketplaces` — List marketplaces
 - `GET /api/v1/llm-plugins/marketplaces/{id}` — Get marketplace detail
 - `PUT /api/v1/llm-plugins/marketplaces/{id}` — Update marketplace
@@ -172,7 +177,9 @@ All routes in `backend/app/api/routes/llm_plugins.py`:
 
 **Agent Plugin Management** (all return `PluginSyncResponse` except GET)
 - `GET /api/v1/llm-plugins/agents/{agent_id}/plugins` → `AgentPluginLinksPublic` (includes `has_update`, `disabled` flags, `source`, snapshot fields)
-- `POST /api/v1/llm-plugins/agents/{agent_id}/plugins` — Install plugin
+- `GET /api/v1/llm-plugins/agents/{agent_id}/plugins/install-preview?plugin_id=` → `PluginInstallPreview {plugin_id, credentials[SkillCredentialProvisionPublic]}`; read-only, same access checks as install; declared before the `{link_id}` routes
+- `POST /api/v1/llm-plugins/agents/{agent_id}/plugins` — Install plugin; the response's `credential_provisioning` is filled for marketplace and catalog installs
+- `GET /api/v1/llm-plugins/env/plugins/{plugin_id}/archive?sha256=` — env-token (`AgentEnvContextDep`) download of the pinned archive; headers `X-Archive-Sha256` and `X-Content-SHA256`; 403 when the environment's agent holds no marketplace link to that entry pinning that digest, 404 `snapshot_missing`. Serves the same file as `/plugins/{id}/archive` without the discover visibility rule
 - `DELETE /api/v1/llm-plugins/agents/{agent_id}/plugins/{link_id}` — Uninstall plugin
 - `PUT /api/v1/llm-plugins/agents/{agent_id}/plugins/{link_id}` — Update mode/disabled flags
 - `POST /api/v1/llm-plugins/agents/{agent_id}/plugins/{link_id}/upgrade` — Upgrade to latest version
@@ -196,13 +203,14 @@ Plugin Discovery:
 - `discover_plugins()` — Returns plugins from accessible marketplaces with search/filter. Reads Postgres only — no disk access.
 
 Agent Plugin Management:
-- `install_plugin_for_agent()` — Creates `AgentPluginLink` with `source=marketplace`, version and commit pinning. Refuses before the link exists: `409 plugin_unsupported` for an unsupported entry, then `409 reserved_mcp_server_name` (`detail: {code, message, servers}`) via `_refuse_reserved_mcp_servers`
+- `install_plugin_for_agent()` — Returns `AgentPluginInstall {link, provisioning}`. Locks the plugin row (`refresh(with_for_update=True)`) so the digest it pins is the one pruning sees, writes `installed_archive_sha256` and `snapshot_credential_specs`, then `_provision_slots` (skill install policy, `publisher=None`) and commits once; any failure rolls back the link too. Creates `AgentPluginLink` with `source=marketplace`, version and commit pinning. Refuses before the link exists: `409 plugin_unsupported` for an unsupported entry, then `409 reserved_mcp_server_name` (`detail: {code, message, servers}`) via `_refuse_reserved_mcp_servers`
 - `_refuse_reserved_mcp_servers(plugin)` — Reads the entry's MCP server names from `components["mcp_servers"]` and an inline `config["mcpServers"]` (`reserved_mcp_names.reserved_mcp_servers_of`) and raises on any reserved one. The set and its normalisation live in `app/services/plugins/reserved_mcp_names.py`, kept equal to the env-core's `tool_name_registry.RESERVED_MCP_SERVER_NAMES`; see [Tools Approval Management Tech](../agent_environment_core/tools_approval_management_tech.md)
-- `uninstall_plugin_link()` — Removes a plugin link, and for a `source=catalog` link first releases the skill's credential placeholders (`CredentialProvisioner.release_skill_slots`, driven by `SkillSlotIndex.specs_for_link` / `specs_except_link`) — all in one commit. Returns `PluginUninstallResult{deleted, credentials_changed}`; the route pushes credentials to the environments when `credentials_changed`, because plugin sync does not carry them. **This is the only path that releases slots**: any other code that deletes an `AgentPluginLink` would leak placeholders
+- `uninstall_plugin_link()` — Removes a plugin link, and for a `source=catalog` link or a `source=marketplace` link with frozen specs first releases the skill's credential placeholders (`CredentialProvisioner.release_skill_slots`, driven by `SkillSlotIndex.specs_for_link` / `specs_except_link`) — all in one commit. Returns `PluginUninstallResult{deleted, credentials_changed}`; the route pushes credentials to the environments when `credentials_changed`, because plugin sync does not carry them. **This is the only path that releases slots**: any other code that deletes an `AgentPluginLink` would leak placeholders
 - `uninstall_plugin_from_agent()` — Thin `bool`-returning wrapper over `uninstall_plugin_link()` (prune happens at next manifest apply)
 - `get_agent_plugins()` — Returns plugins with computed `has_update` and display fields. Bundle plugins: `has_update=False` (updates arrive via bundle apply-update); display resolves from snapshot fields. Marketplace plugins: display resolves from live plugin row.
 - `update_plugin_modes()` — Updates `conversation_mode`, `building_mode`, `disabled`
-- `upgrade_agent_plugin()` — Updates link to latest version and commit hash; refuses with `409 reserved_mcp_server_name` when the latest version declares a reserved MCP server name (the link stays on its installed commit)
+- `plugin_credential_specs(plugin)`, `install_preview(session, agent=, plugin=)`, `plugin_provisions_to_public(...)` (adds `source` and the ranked `oauth_app` to each provisioning row), `_reprovision_slots(session, link, old, new)`, `env_archive_for_link(session, agent_id=, plugin_id=, sha256=)`, `_marketplace_archive_coords(link, plugin, marketplace)` (the manifest's `archive`: `null` without a pin or when `MarketplaceSkillSnapshots.existing_archive` finds no file; URL built on `AGENT_ENV_BACKEND_URL`).
+- `upgrade_agent_plugin()` — Returns `AgentPluginUpgrade {link, credentials_changed}`; re-pins the archive and re-freezes specs (provision added slots, release dropped ones, one commit). Updates link to latest version and commit hash; refuses with `409 reserved_mcp_server_name` when the latest version declares a reserved MCP server name (the link stays on its installed commit)
 
 Manifest Builder (v2 — replaces old file-payload builder):
 - `build_plugin_manifest(session, agent_id, allowed_tools)` → `{"plugins": [...], "allowed_tools": [...]}`. For `source=marketplace` links: resolves git URL + ref + subdir from live plugin/marketplace rows. For `source=bundle` links: emits `git: null`, identity from snapshot fields.
@@ -240,7 +248,7 @@ Environment Sync:
 **Agent-Env: `agent_env_service.py`** (container-side)
 - `install_plugins(manifest)` — Main install routine: write `manifest.json` → for each entry call `_ensure_marketplace_plugin` or `_ensure_bundle_plugin` → prune removed dirs → regenerate `settings.json` (files-present only) → return result dicts.
 - `_normalize_public_git_url(url)` — Duplicated helper (mirrors `LLMPluginService._normalize_public_git_url`; the container cannot import backend code). Rewrites SSH-form URLs for `github.com`, `gitlab.com`, and `bitbucket.org` to HTTPS. The host set is kept in sync with the backend copy manually.
-- `_ensure_marketplace_plugin(plugin_dir, git)` — Checks `.cinna_plugin_ref` marker for idempotency (commit-hash refs only; branch refs always re-fetch). Calls `_normalize_public_git_url` on the incoming URL as a defensive measure — the backend manifest builder already normalizes, but a stale manifest or a direct caller could still carry an SSH-form URL. Runs `git clone --no-checkout --depth 1`, fetches pinned ref, checks out, copies subdir into `plugin_dir`, writes marker. Returns `(status, error_message)`.
+- `_ensure_marketplace_plugin(plugin_dir, entry)` — Dispatches: an entry with complete `archive` coordinates goes to `_ensure_marketplace_archive_plugin` (marker `.cinna_plugin_ref` = the digest; `_download_verified_archive` with the env token, sha256 check, `_safe_extract_tar`, strip the single top-level `<plugin-name>/` directory for `claude`/`codex`, keep the layout for `skills`, run `_ensure_plugin_manifest` before the swap); on failure with `git` present it falls back to `_ensure_marketplace_git_plugin` and reports both errors if that fails too; otherwise it uses the git path directly. Git path (`_ensure_marketplace_git_plugin`):  Checks `.cinna_plugin_ref` marker for idempotency (commit-hash refs only; branch refs always re-fetch). Calls `_normalize_public_git_url` on the incoming URL as a defensive measure — the backend manifest builder already normalizes, but a stale manifest or a direct caller could still carry an SSH-form URL. Runs `git clone --no-checkout --depth 1`, fetches pinned ref, checks out, copies subdir into `plugin_dir`, writes marker. Returns `(status, error_message)`.
 - `_ensure_bundle_plugin(plugin_dir)` — Verifies snapshot-seeded files exist; returns `("installed", None)` or `("failed", "Bundle plugin files missing from workspace snapshot")`.
 - `_prune_plugin_dirs(wanted)` — Removes `<mkt>/<plugin>/` dirs under `plugins_dir` not in the manifest; safe-segment validation guards against traversal.
 - `_regenerate_plugin_settings(entries, allowed_tools)` — Builds `settings.json` only from entries where `disabled=False` AND `plugin_dir.exists()`. The existence guard is the belt-and-suspenders guarantee that the SDK never receives a missing path.

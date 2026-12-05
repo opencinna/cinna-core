@@ -14,6 +14,11 @@ function getMarketplacesQueryOptions() {
   return {
     queryFn: () => LlmPluginsService.listMarketplaces({ includePublic: true }),
     queryKey: ["marketplaces"],
+    // A sync runs server-side; follow it until no row is still syncing.
+    refetchInterval: (query: {
+      state: { data?: { data: { status?: string }[] } }
+    }) =>
+      query.state.data?.data.some((m) => m.status === "syncing") ? 3000 : false,
   }
 }
 

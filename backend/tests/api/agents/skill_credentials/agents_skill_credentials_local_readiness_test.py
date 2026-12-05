@@ -131,14 +131,16 @@ def test_local_skill_slot_warns_until_a_credential_of_its_type_is_linked(
     assert row["status"] == "warning"
     assert row["status_code"] == "credential_missing"
     assert row["credential_issues"] == [
-        {"slot": SLOT, "type": "api_token", "reason": "not_linked"}
+        {"slot": SLOT, "type": "api_token", "reason": "not_linked",
+         "credential_id": None, "oauth_app": None}
     ]
 
     other_type = _slotted_credential(client, headers, "odoo")
     link_credential_to_agent(client, headers, agent_id, other_type["id"])
     row = addons_by_name(get_agent_addons(client, headers, agent_id))["dad-jokes"]
     assert row["credential_issues"] == [
-        {"slot": SLOT, "type": "api_token", "reason": "not_linked"}
+        {"slot": SLOT, "type": "api_token", "reason": "not_linked",
+         "credential_id": None, "oauth_app": None}
     ]
 
     token = _slotted_credential(client, headers, "api_token")
@@ -238,7 +240,8 @@ def test_plugin_row_reports_a_slot_its_skills_share_once(
     assert row["status"] == "warning"
     assert row["status_code"] == "credential_missing"
     assert row["credential_issues"] == [
-        {"slot": SLOT, "type": "api_token", "reason": "not_linked"}
+        {"slot": SLOT, "type": "api_token", "reason": "not_linked",
+         "credential_id": None, "oauth_app": None}
     ]
 
 
@@ -313,5 +316,6 @@ def test_issued_agent_api_key_slot_is_not_ready_once_revoked(
     row = addons_by_name(refresh_agent_addons(client, headers, agent_id))["keyed"]
     assert row["status"] == "warning"
     assert row["credential_issues"] == [
-        {"slot": slot, "type": "agent_api", "reason": "access_revoked"}
+        {"slot": slot, "type": "agent_api", "reason": "access_revoked",
+         "credential_id": None, "oauth_app": None}
     ]

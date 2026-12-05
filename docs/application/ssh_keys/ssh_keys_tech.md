@@ -93,6 +93,7 @@ Key derivation: PBKDF2-HMAC-SHA256, 100,000 iterations, static salt `"credential
 - Two-state dialog: input form -> success display
 - Success state shows public key in textarea with copy button, fingerprint read-only
 - Invalidates `["sshKeys"]` query on success
+- Optional props: `defaultName` (prefills the name on open) and `closeOnGenerated` (close instead of showing the public key, for a caller such as the marketplace `MarketplaceKeyField` that shows the key itself)
 
 ### `frontend/src/components/UserSettings/ImportKeyModal.tsx`
 

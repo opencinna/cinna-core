@@ -35,11 +35,12 @@ from typing import Any
 
 from apscheduler.schedulers.background import BackgroundScheduler
 from sqlalchemy import text
-from sqlmodel import Session, select
+from sqlmodel import Session, col, select
 
 from app.core import db as core_db
 from app.core.config import settings
 from app.models.plugins.llm_plugin import (
+    AgentPluginLink,
     LLMPluginMarketplace,
     LLMPluginMarketplacePlugin,
 )
@@ -184,9 +185,12 @@ class PluginSnapshotPlanner:
             # config, which this sync updates.
             return
         if src.sha and same_source and existing.snapshot_commit == src.sha:
+            # A row analysed before credential slots were read has no
+            # ``credentials`` key: re-queue it once so the slots appear.
             if (
                 existing.snapshot_status == "ready"
                 and existing.archive_sha256
+                and "credentials" in (existing.components or {})
                 and MarketplaceSkillSnapshots.existing_archive(
                     existing.marketplace_id, existing.id, existing.archive_sha256
                 )
@@ -206,9 +210,14 @@ class PluginSnapshotPlanner:
             snapshot_claim_id=None,
             snapshot_lease_until=None,
         )
-        if not same_source:
-            # The kept commit describes another source; the worker must not
-            # short-circuit on it.
+        if not same_source or (
+            existing is not None
+            and existing.snapshot_status == "ready"
+            and "credentials" not in (existing.components or {})
+        ):
+            # The kept commit describes another source, or the row predates
+            # credential slots and must be re-analysed: the worker must not
+            # short-circuit on the commit.
             entry["snapshot_commit"] = None
 
 
@@ -731,12 +740,17 @@ class PluginSnapshotWorker:
 
 
 def prune_to_current(factory: SessionFactory, plugin_id: uuid.UUID) -> None:
-    """Drop every archive of a plugin entry but the one its row names *now*.
+    """Drop every archive of a plugin entry but the ones still in use *now*.
 
-    Runs under the row lock and re-reads the digest there, so a concurrent
-    writer (which promotes its file while holding the same lock) can never
-    have the file its committed row points at deleted. Skills-format rows keep
-    their history and are never pruned. Best effort, never raises.
+    Kept: the digest the row names, plus every digest an agent install of the
+    entry pins (``AgentPluginLink.installed_archive_sha256``) — the env
+    installs exactly those bytes, so an install made before an upstream change
+    keeps resolving until it is upgraded or removed.
+
+    Runs under the row lock and re-reads both there, so a concurrent writer
+    (which promotes its file while holding the same lock) can never have the
+    file its committed row points at deleted. Skills-format rows keep their
+    history and are never pruned. Best effort, never raises.
     """
     with factory() as session:
         try:
@@ -746,8 +760,17 @@ def prune_to_current(factory: SessionFactory, plugin_id: uuid.UUID) -> None:
                 .with_for_update()
             ).first()
             if row is not None and row.plugin_type != "skills":
+                pinned = session.exec(
+                    select(AgentPluginLink.installed_archive_sha256).where(
+                        AgentPluginLink.plugin_id == row.id,
+                        col(AgentPluginLink.installed_archive_sha256).is_not(None),
+                    )
+                ).all()
+                keep = {sha for sha in pinned if sha}
+                if row.archive_sha256:
+                    keep.add(row.archive_sha256)
                 MarketplaceSkillSnapshots.prune_except(
-                    row.marketplace_id, row.id, row.archive_sha256
+                    row.marketplace_id, row.id, keep
                 )
             session.commit()
         except Exception as exc:

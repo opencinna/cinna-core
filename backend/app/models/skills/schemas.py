@@ -13,6 +13,7 @@ from pydantic import field_validator
 from sqlmodel import Field, SQLModel
 
 from app.models.catalog.catalog_access import CatalogGrantIn, CatalogPerson
+from app.models.credentials.oauth_app import OAuthAppRef
 
 
 def _single_line_version(value: str | None) -> str | None:
@@ -48,6 +49,13 @@ class SkillCredentialRequirementPublic(SQLModel):
     #: agent X". ``None`` on a revision published before the name was frozen,
     #: or when the agent was already gone.
     producer_agent_name: str | None = None
+    #: Where a marketplace plugin declares the slot: ``"plugin"``
+    #: (``.cinna-plugin/plugin.json``) or ``"skill:<name>"``. ``None`` on
+    #: catalog revisions.
+    source: str | None = None
+    #: The OAuth app the match rule picks for an ``oauth2_app`` slot
+    #: (marketplace rows only); ``None`` when none matches or for other types.
+    oauth_app: OAuthAppRef | None = None
 
 
 class SkillPublishCredentialCandidate(SQLModel):
@@ -131,6 +139,12 @@ class SkillCredentialProvisionPublic(SQLModel):
     needs_setup: bool = False
     credential_id: uuid.UUID | None = None
     credential_name: str | None = None
+    #: Marketplace plugins only: where the plugin declares the slot
+    #: (``"plugin"`` or ``"skill:<name>"``). ``None`` for catalog skills.
+    source: str | None = None
+    #: Marketplace plugins, ``oauth2_app`` slots only: the enabled OAuth app
+    #: the match rule picks; ``None`` when no app on this server serves it.
+    oauth_app: OAuthAppRef | None = None
 
 
 class SkillInstallPreview(SQLModel):

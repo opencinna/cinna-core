@@ -4672,12 +4672,34 @@ export const AddonCredentialIssuePublicSchema = {
             type: 'string',
             enum: ['not_linked', 'not_configured', 'access_revoked'],
             title: 'Reason'
+        },
+        credential_id: {
+            anyOf: [
+                {
+                    type: 'string',
+                    format: 'uuid'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Credential Id'
+        },
+        oauth_app: {
+            anyOf: [
+                {
+                    '$ref': '#/components/schemas/OAuthAppRef'
+                },
+                {
+                    type: 'null'
+                }
+            ]
         }
     },
     type: 'object',
     required: ['slot', 'type', 'reason'],
     title: 'AddonCredentialIssuePublic',
-    description: `One credential slot of a catalog skill that is not usable yet.
+    description: `One credential slot of a catalog skill or plugin that is not usable yet.
 
 \`\`not_linked\`\`: no credential carrying the slot is linked to the agent.
 \`\`not_configured\`\`: the linked credential is a placeholder still to fill.
@@ -29967,6 +29989,18 @@ export const LLMPluginMarketplacePublicSchema = {
             ],
             title: 'Sync Commit Hash'
         },
+        sync_started_at: {
+            anyOf: [
+                {
+                    type: 'string',
+                    format: 'date-time'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Sync Started At'
+        },
         user_id: {
             type: 'string',
             format: 'uuid',
@@ -32093,9 +32127,166 @@ export const MarketplaceAccessModeUpdateSchema = {
     description: `\`\`PUT /marketplaces/{id}/access-mode\`\`; \`\`dry_run\`\` changes nothing.`
 } as const;
 
+export const MarketplaceCheckFixSchema = {
+    properties: {
+        field: {
+            type: 'string',
+            enum: ['url', 'git_branch'],
+            title: 'Field'
+        },
+        value: {
+            type: 'string',
+            title: 'Value'
+        },
+        label: {
+            type: 'string',
+            title: 'Label'
+        }
+    },
+    type: 'object',
+    required: ['field', 'value', 'label'],
+    title: 'MarketplaceCheckFix',
+    description: 'One-click fix: set ``field`` to ``value`` and check again.'
+} as const;
+
+export const MarketplaceCheckProblemSchema = {
+    properties: {
+        code: {
+            type: 'string',
+            enum: ['https_with_ssh_key', 'branch_not_found', 'auth_failed', 'public_repo_over_ssh', 'repo_not_found', 'no_marketplace_manifest', 'timeout', 'ssh_key_not_found', 'egress_blocked', 'unreachable'],
+            title: 'Code'
+        },
+        message: {
+            type: 'string',
+            title: 'Message'
+        },
+        fix: {
+            anyOf: [
+                {
+                    '$ref': '#/components/schemas/MarketplaceCheckFix'
+                },
+                {
+                    type: 'null'
+                }
+            ]
+        }
+    },
+    type: 'object',
+    required: ['code', 'message'],
+    title: 'MarketplaceCheckProblem'
+} as const;
+
+export const MarketplaceCheckRequestSchema = {
+    properties: {
+        id: {
+            anyOf: [
+                {
+                    type: 'string',
+                    format: 'uuid'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Id'
+        },
+        url: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Url'
+        },
+        git_branch: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Git Branch'
+        },
+        ssh_key_id: {
+            anyOf: [
+                {
+                    type: 'string',
+                    format: 'uuid'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Ssh Key Id'
+        },
+        type: {
+            anyOf: [
+                {
+                    type: 'string',
+                    enum: ['claude', 'codex', 'skills']
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Type'
+        }
+    },
+    type: 'object',
+    title: 'MarketplaceCheckRequest',
+    description: `Body of \`\`POST /llm-plugins/marketplaces/check\`\`.
+
+Without \`\`id\`\`: \`\`url\`\` is required, the rest default like create does.
+With \`\`id\`\`: the saved row fills every field the body leaves unset; a field
+the body sets (including \`\`ssh_key_id: null\`\`) wins over the saved value.`
+} as const;
+
+export const MarketplaceCheckResultSchema = {
+    properties: {
+        ok: {
+            type: 'boolean',
+            title: 'Ok'
+        },
+        problems: {
+            items: {
+                '$ref': '#/components/schemas/MarketplaceCheckProblem'
+            },
+            type: 'array',
+            title: 'Problems'
+        },
+        default_branch: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Default Branch'
+        },
+        branches: {
+            items: {
+                type: 'string'
+            },
+            type: 'array',
+            title: 'Branches'
+        }
+    },
+    type: 'object',
+    required: ['ok'],
+    title: 'MarketplaceCheckResult',
+    description: 'Connection check result: ``ok`` is ``not problems``.'
+} as const;
+
 export const MarketplaceStatusSchema = {
     type: 'string',
-    enum: ['pending', 'connected', 'error', 'disconnected'],
+    enum: ['pending', 'syncing', 'connected', 'error', 'disconnected'],
     title: 'MarketplaceStatus',
     description: 'Status of a plugin marketplace.'
 } as const;
@@ -33331,6 +33522,24 @@ export const OAuthAppAdminPublicSchema = {
             ],
             title: 'Api Base Url'
         },
+        issuer: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Issuer'
+        },
+        match_uris: {
+            items: {
+                type: 'string'
+            },
+            type: 'array',
+            title: 'Match Uris'
+        },
         client_id: {
             type: 'string',
             title: 'Client Id'
@@ -33456,6 +33665,31 @@ export const OAuthAppCreateSchema = {
                 }
             ],
             title: 'Api Base Url'
+        },
+        issuer: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Issuer'
+        },
+        match_uris: {
+            anyOf: [
+                {
+                    items: {
+                        type: 'string'
+                    },
+                    type: 'array'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Match Uris'
         },
         client_id: {
             type: 'string',
@@ -33641,12 +33875,37 @@ export const OAuthAppPublicSchema = {
                 }
             ],
             title: 'Api Base Url'
+        },
+        match_uris: {
+            items: {
+                type: 'string'
+            },
+            type: 'array',
+            title: 'Match Uris'
         }
     },
     type: 'object',
     required: ['id', 'name'],
     title: 'OAuthAppPublic',
     description: 'What a signed-in user sees of an enabled app (credential picker).'
+} as const;
+
+export const OAuthAppRefSchema = {
+    properties: {
+        id: {
+            type: 'string',
+            format: 'uuid',
+            title: 'Id'
+        },
+        name: {
+            type: 'string',
+            title: 'Name'
+        }
+    },
+    type: 'object',
+    required: ['id', 'name'],
+    title: 'OAuthAppRef',
+    description: 'An OAuth app matched to a credential slot (addons directory, install).'
 } as const;
 
 export const OAuthAppUpdateSchema = {
@@ -33729,6 +33988,31 @@ export const OAuthAppUpdateSchema = {
                 }
             ],
             title: 'Api Base Url'
+        },
+        issuer: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Issuer'
+        },
+        match_uris: {
+            anyOf: [
+                {
+                    items: {
+                        type: 'string'
+                    },
+                    type: 'array'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Match Uris'
         },
         client_id: {
             anyOf: [
@@ -33818,7 +34102,10 @@ export const OAuthAppUpdateSchema = {
 
 \`\`client_secret\`\`: omitted or \`\`null\`\` = unchanged, \`\`""\`\` = clear, any
 other value = replace. The auth-method / secret / PKCE rule is checked on
-the merged row by the service. Non-nullable fields refuse an explicit null.`
+the merged row by the service. Non-nullable fields refuse an explicit null.
+
+\`\`match_uris\`\`: omitted or \`\`null\`\` = unchanged, \`\`[]\`\` = reset to the
+defaults (\`\`[issuer, api_base_url]\`\` of the merged row), a list = replace.`
 } as const;
 
 export const OAuthAppsAdminPublicSchema = {
@@ -34569,6 +34856,26 @@ export const PluginAccessUpdateSchema = {
     description: `\`\`PUT /plugins/{id}/access\`\`.`
 } as const;
 
+export const PluginComponentWarningSchema = {
+    properties: {
+        code: {
+            type: 'string',
+            title: 'Code'
+        },
+        message: {
+            type: 'string',
+            title: 'Message'
+        }
+    },
+    type: 'object',
+    required: ['code', 'message'],
+    title: 'PluginComponentWarning',
+    description: `A problem found while reading a plugin that did not fail the entry.
+
+Codes: \`\`cinna_manifest_invalid\`\`, \`\`cinna_manifest_schema_unsupported\`\`,
+\`\`skill_credentials_invalid\`\`.`
+} as const;
+
 export const PluginComponentsSchema = {
     properties: {
         skills: {
@@ -34615,11 +34922,62 @@ export const PluginComponentsSchema = {
             },
             type: 'array',
             title: 'Lsp Servers'
+        },
+        credentials: {
+            items: {
+                '$ref': '#/components/schemas/PluginCredentialSlot'
+            },
+            type: 'array',
+            title: 'Credentials'
+        },
+        has_cinna_manifest: {
+            type: 'boolean',
+            title: 'Has Cinna Manifest',
+            default: false
+        },
+        warnings: {
+            items: {
+                '$ref': '#/components/schemas/PluginComponentWarning'
+            },
+            type: 'array',
+            title: 'Warnings'
         }
     },
     type: 'object',
     title: 'PluginComponents',
     description: "What a marketplace entry's snapshot contains (README §3.1 ``components``)."
+} as const;
+
+export const PluginCredentialSlotSchema = {
+    properties: {
+        slot: {
+            type: 'string',
+            title: 'Slot'
+        },
+        type: {
+            type: 'string',
+            title: 'Type'
+        },
+        description: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Description'
+        },
+        source: {
+            type: 'string',
+            title: 'Source'
+        }
+    },
+    type: 'object',
+    required: ['slot', 'type', 'source'],
+    title: 'PluginCredentialSlot',
+    description: 'One credential slot a plugin declares (``.cinna-plugin/plugin.json`` or a skill).'
 } as const;
 
 export const PluginEntryCountsSchema = {
@@ -34688,6 +35046,28 @@ export const PluginHooksComponentSchema = {
     type: 'object',
     title: 'PluginHooksComponent',
     description: 'The hook events a plugin snapshot registers.'
+} as const;
+
+export const PluginInstallPreviewSchema = {
+    properties: {
+        plugin_id: {
+            type: 'string',
+            format: 'uuid',
+            title: 'Plugin Id'
+        },
+        credentials: {
+            items: {
+                '$ref': '#/components/schemas/SkillCredentialProvisionPublic'
+            },
+            type: 'array',
+            title: 'Credentials',
+            default: []
+        }
+    },
+    type: 'object',
+    required: ['plugin_id'],
+    title: 'PluginInstallPreview',
+    description: 'What installing a marketplace plugin would do for each credential slot.'
 } as const;
 
 export const PluginInstallResultSchema = {
@@ -39782,6 +40162,27 @@ export const SkillCredentialProvisionPublicSchema = {
                 }
             ],
             title: 'Credential Name'
+        },
+        source: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Source'
+        },
+        oauth_app: {
+            anyOf: [
+                {
+                    '$ref': '#/components/schemas/OAuthAppRef'
+                },
+                {
+                    type: 'null'
+                }
+            ]
         }
     },
     type: 'object',
@@ -39855,6 +40256,27 @@ export const SkillCredentialRequirementPublicSchema = {
                 }
             ],
             title: 'Producer Agent Name'
+        },
+        source: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Source'
+        },
+        oauth_app: {
+            anyOf: [
+                {
+                    '$ref': '#/components/schemas/OAuthAppRef'
+                },
+                {
+                    type: 'null'
+                }
+            ]
         }
     },
     type: 'object',

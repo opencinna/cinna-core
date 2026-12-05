@@ -48,6 +48,7 @@ from app.services.bundles.credential_spec import (
 from app.services.credentials.credential_reuse_policy import publisher_may_provide
 from app.services.credentials.credential_share_service import CredentialShareService
 from app.services.credentials.credentials_service import CredentialsService
+from app.services.credentials.oauth_app_service import OAuthAppService
 
 logger = logging.getLogger(__name__)
 
@@ -1479,6 +1480,11 @@ class CredentialProvisioner:
         if policy.placeholder_stamps_slot:
             placeholder.service_uri = spec_slot(parsed)
             placeholder.user_workspace_id = agent.user_workspace_id
+            if cred_type == CredentialType.OAUTH2_APP:
+                # Preselect the OAuth app only when the match is unambiguous.
+                matches = OAuthAppService.match_enabled(session, spec_slot(parsed))
+                if len(matches) == 1:
+                    placeholder.oauth_app_id = matches[0].id
         session.add(placeholder)
         session.flush()
         return placeholder

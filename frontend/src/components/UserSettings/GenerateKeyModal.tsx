@@ -21,12 +21,21 @@ interface GenerateKeyModalProps {
   onClose: () => void
   /** Called once the key has been generated (e.g. to auto-select it). */
   onGenerated?: (key: SSHKeyPublic) => void
+  /** Prefills the key name each time the modal opens. */
+  defaultName?: string
+  /**
+   * Close right after generating instead of showing the public key: for a
+   * caller that shows the key itself (a value picker on top of a form).
+   */
+  closeOnGenerated?: boolean
 }
 
 export function GenerateKeyModal({
   open,
   onClose,
   onGenerated,
+  defaultName,
+  closeOnGenerated = false,
 }: GenerateKeyModalProps) {
   const queryClient = useQueryClient()
   const { showSuccessToast, showErrorToast } = useCustomToast()
@@ -40,8 +49,10 @@ export function GenerateKeyModal({
       setKeyName("")
       setGeneratedKey(null)
       setCopied(false)
+    } else if (defaultName) {
+      setKeyName(defaultName)
     }
-  }, [open])
+  }, [open, defaultName])
 
   const generateMutation = useMutation({
     mutationFn: (name: string) =>
@@ -50,9 +61,13 @@ export function GenerateKeyModal({
       }),
     onSuccess: (data) => {
       queryClient.invalidateQueries({ queryKey: ["sshKeys"] })
-      setGeneratedKey(data)
       onGenerated?.(data)
       showSuccessToast("SSH key generated successfully")
+      if (closeOnGenerated) {
+        onClose()
+        return
+      }
+      setGeneratedKey(data)
     },
     onError: (error: any) => {
       showErrorToast(error.body?.detail || "Failed to generate SSH key")

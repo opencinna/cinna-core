@@ -7,6 +7,9 @@ Business logic: [OAuth Applications](oauth_applications.md). Shared flow: [OAuth
 - `backend/app/models/credentials/oauth_app.py` - `OAuthApp` table and schemas
 - `backend/app/services/credentials/oauth_app_service.py` - `OAuthAppService`, `OAuthAppError`
 - `backend/app/services/credentials/oauth_provider.py` - `OAuthProvider` value object, resolution, HTTP helpers, PKCE
+- `backend/app/core/service_uri.py` - `normalize_service_uri`, `dedupe_match_uris`, `validate_match_uris` (`MATCH_URIS_MAX_ENTRIES = 20`, `MATCH_URI_MAX_LENGTH = 2048`)
+- `backend/app/services/credentials/oauth_app_match.py` - the match rule: `match_length`, `app_match_score`, `rank_apps`, `default_match_uris` (pure functions; re-exports the `service_uri` helpers)
+- `backend/app/alembic/versions/a7c3e91f5d20_plugin_credential_slots.py` - adds `oauth_app.issuer` / `match_uris` (backfill `[api_base_url]`), plus the plugin-link and marketplace columns ([Plugin Marketplaces tech](../../application/plugin_marketplaces/plugin_marketplaces_tech.md))
 - `backend/app/api/routes/admin_oauth_apps.py` - superuser registry routes
 - `backend/app/api/routes/oauth_apps.py` - signed-in user list of enabled apps
 - `backend/app/alembic/versions/34f5d0a694f6_add_oauth_app_registry.py` - migration (down revision `b53978f22fba`)
@@ -15,7 +18,7 @@ Business logic: [OAuth Applications](oauth_applications.md). Shared flow: [OAuth
 
 ## Data Model
 
-Table `oauth_app` (`OAuthApp`): `id`, `name` (unique, max 255), `description`, `authorization_endpoint`, `token_endpoint`, `revocation_endpoint`, `userinfo_endpoint`, `api_base_url`, `client_id`, `client_secret_encrypted` (Fernet via `encrypt_field`, write-only), `scopes` (space-separated), `token_endpoint_auth_method` (VARCHAR, default `client_secret_basic`), `agent_params` (JSONB, default `{}`), `use_pkce` (default true), `enabled` (default true), `created_by_id` (FK user, SET NULL), `created_at`, `updated_at`.
+Table `oauth_app` (`OAuthApp`): `id`, `name` (unique, max 255), `description`, `authorization_endpoint`, `token_endpoint`, `revocation_endpoint`, `userinfo_endpoint`, `api_base_url`, `client_id`, `client_secret_encrypted` (Fernet via `encrypt_field`, write-only), `scopes` (space-separated), `token_endpoint_auth_method` (VARCHAR, default `client_secret_basic`), `agent_params` (JSONB, default `{}`), `use_pkce` (default true), `enabled` (default true), `issuer` (Text, nullable), `match_uris` (JSONB list, NOT NULL, default `[]`), `created_by_id` (FK user, SET NULL), `created_at`, `updated_at`.
 
 Other tables touched by the same migration:
 
@@ -23,7 +26,7 @@ Other tables touched by the same migration:
 - `credential_oauth_state.code_verifier_encrypted` (Text, nullable, `encrypt_field`) and `oauth_app_id` (UUID, nullable, FK CASCADE).
 - `CredentialType.OAUTH2_APP = "oauth2_app"`.
 
-Schemas: `OAuthAppCreate`, `OAuthAppUpdate` (every field optional; explicit null refused for non-nullable fields), `OAuthAppAdminPublic` (adds `has_client_secret`, `credential_count`, `redirect_uri`; never the secret), `OAuthAppsAdminPublic {data, count, redirect_uri}` (top-level `redirect_uri` is present even when `data` is empty), `OAuthAppPublic {id, name, description, api_base_url}` and `OAuthAppsPublic`, `OAuthAppDiscoverRequest {issuer_url}` / `OAuthAppDiscoverResponse`. Validators: `validate_http_url` (http/https with a host), `normalize_scopes`, `validate_agent_params` (`AGENT_PARAMS_MAX_BYTES = 4096`), `auth_method_rule_violation` (see below).
+Schemas: `OAuthAppCreate`, `OAuthAppUpdate` (every field optional; explicit null refused for non-nullable fields), `OAuthAppAdminPublic` (adds `has_client_secret`, `credential_count`, `redirect_uri`; never the secret), `OAuthAppsAdminPublic {data, count, redirect_uri}` (top-level `redirect_uri` is present even when `data` is empty), `OAuthAppPublic {id, name, description, api_base_url, match_uris}`; `OAuthAppRef {id, name}` (the matched app on directory and install rows) and `OAuthAppsPublic`, `OAuthAppDiscoverRequest {issuer_url}` / `OAuthAppDiscoverResponse`. Validators: `validate_http_url` (http/https with a host), `normalize_scopes`, `validate_agent_params` (`AGENT_PARAMS_MAX_BYTES = 4096`), `auth_method_rule_violation` (see below).
 
 ## Routes
 
@@ -33,7 +36,8 @@ Schemas: `OAuthAppCreate`, `OAuthAppUpdate` (every field optional; explicit null
 | POST | `/api/v1/admin/oauth-apps` | superuser | 201; 409 `oauth_app_name_taken`; 422 auth-method/secret/PKCE rule |
 | POST | `/api/v1/admin/oauth-apps/discover` | superuser | `{issuer_url}` -> discovery prefill, nothing stored |
 | GET / PATCH / DELETE | `/api/v1/admin/oauth-apps/{app_id}` | superuser | PATCH resyncs agents on `RESYNC_FIELDS`; DELETE 204 or 409 |
-| GET | `/api/v1/oauth-apps` | `CurrentUser` | enabled apps only, four fields |
+| GET | `/api/v1/oauth-apps` | `CurrentUser` | enabled apps only, five fields (adds `match_uris`) |
+| GET | `/api/v1/oauth-apps/match?service_uri=` | `CurrentUser` | `{data, count}` ranked longest URI first; 422 `invalid_service_uri` |
 
 Routers are registered without a prefix in `backend/app/api/main.py` (the routes carry their own). Settings: `settings.credentials_oauth_redirect_uri` is a read-only property that returns `GOOGLE_CREDENTIALS_REDIRECT_URI` (no new env var); Google and application flows both use it.
 
@@ -45,6 +49,7 @@ Routers are registered without a prefix in `backend/app/api/main.py` (the routes
 - `update`: `client_secret` omitted or null = unchanged, `""` = clear. Auth rules are checked on the merged row. `RESYNC_FIELDS = ("name", "api_base_url", "agent_params", "enabled")`; when one of them changed, `resync_affected_agents` runs `CredentialsService.sync_credentials_to_agent_environments` for each distinct affected agent (best effort, errors logged).
 - `delete`: refuses with `oauth_app_in_use` when `credential_count > 0`; an `IntegrityError` from the RESTRICT FK is converted to the same error.
 - `discover`: tries RFC 8414 then OpenID configuration; response body capped at `DISCOVERY_MAX_BYTES = 256 KiB`.
+- `match_enabled(session, service_uri)`: `rank_apps` over `list_enabled`. `create` stores `data.match_uris or default_match_uris(issuer, api_base_url)`; `update` treats `match_uris` null as unchanged and `[]` as reset to the defaults of the merged row. Both bump `AddonsDirectoryVersion`. Model validators (`validate_match_uris`) trim and dedupe on the normalised form.
 - `OAuthAppError(code, status_code, message, **extra)`; `.detail` is `{"code", "message", **extra}`.
 
 ## oauth_provider.py

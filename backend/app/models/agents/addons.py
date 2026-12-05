@@ -28,6 +28,7 @@ from typing import Literal
 from sqlmodel import SQLModel
 
 from app.models.agents.agent_skills import SkillEntryPublic
+from app.models.credentials.oauth_app import OAuthAppRef
 from app.models.plugins.llm_plugin import AgentPluginLinkWithUpdateInfo
 
 #: One skill inside an addon row. Deliberately the *same* shape the skills
@@ -38,7 +39,7 @@ AddonSkillPublic = SkillEntryPublic
 
 
 class AddonCredentialIssuePublic(SQLModel):
-    """One credential slot of a catalog skill that is not usable yet.
+    """One credential slot of a catalog skill or plugin that is not usable yet.
 
     ``not_linked``: no credential carrying the slot is linked to the agent.
     ``not_configured``: the linked credential is a placeholder still to fill.
@@ -49,6 +50,13 @@ class AddonCredentialIssuePublic(SQLModel):
     slot: str
     type: str
     reason: Literal["not_linked", "not_configured", "access_revoked"]
+    #: ``not_configured`` only: the placeholder credential to fill in (or to
+    #: authorize, for ``oauth2_app``).
+    credential_id: uuid.UUID | None = None
+    #: ``oauth2_app`` slots: the placeholder's OAuth app when it has one, else
+    #: the enabled app the match rule ranks first for the slot; ``None`` when
+    #: no app on this server serves the slot.
+    oauth_app: OAuthAppRef | None = None
 
 
 class AddonPublic(SQLModel):
@@ -120,8 +128,11 @@ class AddonPublic(SQLModel):
     #: credential slot is unlinked, unfilled or no longer shared — see
     #: ``credential_issues``).
     status_code: str | None = None
-    #: Catalog skill rows only: the credential slots of the installed revision
-    #: that are not usable yet. Empty when every slot is satisfied.
+    #: The credential slots that are not usable yet: a catalog skill's pinned
+    #: revision specs, a marketplace plugin's install-time specs, or (for
+    #: other rows, and plugins installed before specs were frozen) what the
+    #: row's skills declare in their ``SKILL.md``. Empty when every slot is
+    #: satisfied.
     credential_issues: list[AddonCredentialIssuePublic] = []
     #: A plugin directory the engine can still load whose link has been
     #: deleted. Read-only — the next environment sync prunes it.
