@@ -146,9 +146,12 @@ test("a fix sets the field and re-checks; a passing check adds with the branch",
     "master",
   )
   await expect(dialog.getByText("1 connection problem")).toHaveCount(0)
+  await expect(dialog.getByRole("status")).toHaveText(
+    "Connection OK: branch master, .claude-plugin/marketplace.json found",
+  )
   await expect(
     page.locator('[data-sonner-toast][data-type="success"]'),
-  ).toContainText("Connection works")
+  ).toHaveCount(0)
 
   // The current values passed: Add creates without another check.
   await dialog.getByRole("button", { name: "Add marketplace" }).click()

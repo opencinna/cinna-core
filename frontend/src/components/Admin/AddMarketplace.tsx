@@ -192,8 +192,7 @@ const AddMarketplace = () => {
 
   const onCheckConnection = async () => {
     if (!(await form.trigger("url"))) return
-    const result = await runCheck("check")
-    if (checkOutcomeOk(result)) showSuccessToast("Connection works")
+    await runCheck("check")
   }
 
   const applyFix = async (
@@ -201,8 +200,7 @@ const AddMarketplace = () => {
     value: string,
   ) => {
     form.setValue(field, value, { shouldDirty: true, shouldValidate: true })
-    const result = await runCheck("check")
-    if (checkOutcomeOk(result)) showSuccessToast("Connection works")
+    await runCheck("check")
   }
 
   const create = (data: FormData, checked: MarketplaceCheckOutcome | null) => {

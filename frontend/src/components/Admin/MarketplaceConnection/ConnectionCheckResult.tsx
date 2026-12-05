@@ -1,4 +1,4 @@
-import { CircleAlert } from "lucide-react"
+import { CircleAlert, CircleCheck } from "lucide-react"
 import type { ReactNode } from "react"
 
 import type { MarketplaceCheckFix, MarketplaceCheckProblem } from "@/client"
@@ -13,7 +13,7 @@ import {
   SelectValue,
 } from "@/components/ui/select"
 import type { MarketplaceCheckOutcome } from "@/hooks/useMarketplaceCheck"
-import { problemCountLabel } from "./connectionValues"
+import { connectionOkMessage, problemCountLabel } from "./connectionValues"
 
 interface ConnectionCheckResultProps {
   /** The outcome for the form's current values, or null (nothing shown). */
@@ -28,8 +28,8 @@ interface ConnectionCheckResultProps {
 
 /**
  * The check-result block of S5 / S8: one line per problem, at most one
- * control each. A passing check renders nothing (the caller toasts), so the
- * block only ever says what still needs attention.
+ * control each. A passing check is one line saying what was read (the callers
+ * do not also toast). Either way it goes when a checked value is edited.
  */
 export function ConnectionCheckResult({
   outcome,
@@ -51,7 +51,17 @@ export function ConnectionCheckResult({
   }
   const { result } = outcome
   const problems = result.problems ?? []
-  if (result.ok || problems.length === 0) return null
+  if (result.ok) {
+    return (
+      <output className="flex items-start gap-2 text-sm">
+        <CircleCheck className="mt-0.5 h-4 w-4 shrink-0 text-success" />
+        <span className="min-w-0 break-words">
+          {connectionOkMessage(outcome.values, result)}
+        </span>
+      </output>
+    )
+  }
+  if (problems.length === 0) return null
 
   return (
     <Alert>

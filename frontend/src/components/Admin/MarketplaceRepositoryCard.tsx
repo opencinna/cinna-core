@@ -28,7 +28,10 @@ import type { MarketplaceCheckOutcome } from "@/hooks/useMarketplaceCheck"
 import { useMarketplaceSync } from "@/hooks/useMarketplaceSync"
 import { handleError } from "@/utils"
 import { marketplaceFormatLabel, plural } from "@/utils/marketplace"
-import { checkValuesFromMarketplace } from "./MarketplaceConnection/connectionValues"
+import {
+  checkValuesFromMarketplace,
+  connectionOkMessage,
+} from "./MarketplaceConnection/connectionValues"
 import { MarketplaceConnectionDialog } from "./MarketplaceConnection/MarketplaceConnectionDialog"
 
 const STATUS_COPY: Record<
@@ -67,7 +70,10 @@ export function MarketplaceRepositoryCard({
       }),
     onSuccess: (result) => {
       if (result.ok) {
-        showSuccessToast("Connection works")
+        // No result block on this card, so the toast carries the line.
+        showSuccessToast(
+          connectionOkMessage(checkValuesFromMarketplace(marketplace), result),
+        )
         return
       }
       setProblemOutcome({

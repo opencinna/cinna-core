@@ -2,6 +2,7 @@ import type {
   LLMPluginMarketplacePublic,
   MarketplaceCheckProblem,
   MarketplaceCheckRequest,
+  MarketplaceCheckResult,
 } from "@/client"
 import {
   MARKETPLACE_FORMAT_VALUES,
@@ -158,6 +159,29 @@ export function deployKeyPageUrl(url: string): string | null {
     return `https://bitbucket.org/${path}/admin/access-keys/`
   }
   return null
+}
+
+/** What a passing check found, per format (`MarketplaceCheckService`). */
+const FOUND_BY_FORMAT: Record<MarketplaceFormat, string> = {
+  claude: ".claude-plugin/marketplace.json found",
+  codex: ".agents/plugins/marketplace.json found",
+  skills: "SKILL.md folder found",
+}
+
+/**
+ * The line for a passing check. It says only what `ok` proves: the branch was
+ * read (the checked one, else the remote default the result reports) and it
+ * has what the format needs. The catalog file is found, not parsed.
+ */
+export function connectionOkMessage(
+  values: MarketplaceCheckValues,
+  result: MarketplaceCheckResult,
+): string {
+  const branch = values.git_branch.trim() || result.default_branch || ""
+  const found = FOUND_BY_FORMAT[values.type]
+  return branch
+    ? `Connection OK: branch ${branch}, ${found}`
+    : `Connection OK: ${found}`
 }
 
 export function problemCountLabel(n: number): string {

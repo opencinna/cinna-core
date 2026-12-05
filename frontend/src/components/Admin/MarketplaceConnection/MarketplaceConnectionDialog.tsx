@@ -117,19 +117,13 @@ export function MarketplaceConnectionDialog({
     }
   }
 
-  const onCheckConnection = async () => {
-    const result = await runCheck("check")
-    if (checkOutcomeOk(result)) showSuccessToast("Connection works")
-  }
-
   const applyFix = async (
     field: MarketplaceCheckFix["field"],
     value: string,
   ) => {
     const next = { ...draft, [field]: value }
     setDraft(next)
-    const result = await runCheck("check", next)
-    if (checkOutcomeOk(result)) showSuccessToast("Connection works")
+    await runCheck("check", next)
   }
 
   // Only what changed; an emptied branch falls back to the remote default
@@ -252,7 +246,7 @@ export function MarketplaceConnectionDialog({
                 variant="outline"
                 loading={checkingVia === "check"}
                 disabled={busy || urlMissing}
-                onClick={() => void onCheckConnection()}
+                onClick={() => void runCheck("check")}
               >
                 {checkingVia === "check" ? "Checking…" : "Check connection"}
               </LoadingButton>
