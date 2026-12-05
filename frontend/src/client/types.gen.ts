@@ -4906,6 +4906,7 @@ export type CredentialPublic = {
     via_groups?: Array<UserGroupRef>;
     allow_bundle_reuse_effective?: boolean;
     oauth_app_id?: (string | null);
+    oauth_status?: (string | null);
 };
 
 /**
@@ -5060,6 +5061,7 @@ export type CredentialWithData = {
     via_groups?: Array<UserGroupRef>;
     allow_bundle_reuse_effective?: boolean;
     oauth_app_id?: (string | null);
+    oauth_status?: (string | null);
     credential_data: {
         [key: string]: unknown;
     };

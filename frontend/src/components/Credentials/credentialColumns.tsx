@@ -11,6 +11,8 @@ import { CredentialRowBadges } from "@/components/Credentials/CredentialRowBadge
 import type { CredentialSection } from "@/components/Credentials/CredentialSectionTabs"
 import { getCredentialTypeMeta } from "@/components/Credentials/credentialTypes"
 import { deleteCredentialMutationKey } from "@/components/Credentials/DeleteCredential"
+import { OAuthStatusBadge } from "@/components/Credentials/OAuthStatusBadge"
+import { hasOAuthProblem } from "@/components/Credentials/oauthStatusCopy"
 import {
   DropdownMenuItem,
   DropdownMenuSeparator,
@@ -46,6 +48,8 @@ export interface CredentialRowModel {
   status?: string | null
   /** Issued agent_api keys only (owner rows): the key's status. */
   agent_api_key_status?: string | null
+  /** OAuth types only (owner rows): authorization state; null otherwise. */
+  oauth_status?: string | null
   // Shared-in rows only (`is_shared`).
   owner_email?: string | null
   shared_at?: string | null
@@ -62,6 +66,8 @@ function NameCell({ credential }: { credential: CredentialRowModel }) {
   const { icon: Icon } = getCredentialTypeMeta(credential.type)
   const name = credentialDisplayName(credential)
   const keyStatus = credential.agent_api_key_status
+  // Owner-only, like "incomplete": a shared credential's grant is not ours.
+  const oauthStatus = credential.is_shared ? null : credential.oauth_status
 
   return (
     <div className="flex min-w-0 items-center gap-2">
@@ -92,17 +98,22 @@ function NameCell({ credential }: { credential: CredentialRowModel }) {
         sentence={keyStatus ? agentApiKeyStatusSentence(keyStatus) : undefined}
         className="shrink-0"
       />
+      {/* An OAuth grant that agents cannot use. Replaces the generic
+          incomplete flag below, so the row carries one signal. */}
+      <OAuthStatusBadge status={oauthStatus} className="shrink-0" />
       {/* "Incomplete" is owner-only: a shared credential is never decrypted
           for its recipient. */}
-      {!credential.is_shared && credential.status === "incomplete" && (
-        <span className="shrink-0">
-          <RowFlag
-            icon={AlertTriangle}
-            tone="warning"
-            label="Missing required configuration — open to finish setup"
-          />
-        </span>
-      )}
+      {!credential.is_shared &&
+        credential.status === "incomplete" &&
+        !hasOAuthProblem(oauthStatus) && (
+          <span className="shrink-0">
+            <RowFlag
+              icon={AlertTriangle}
+              tone="warning"
+              label="Missing required configuration — open to finish setup"
+            />
+          </span>
+        )}
       {credential.used_in_bundle && (
         <span className="shrink-0">
           <RowFlag icon={Package} label="Used in a bundle" />

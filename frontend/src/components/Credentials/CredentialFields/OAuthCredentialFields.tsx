@@ -9,10 +9,10 @@ import {
 import { type ReactNode, useId, useState } from "react"
 
 import { CredentialsService, type OAuthMetadataResponse } from "@/client"
-import type { RowStatusTone } from "@/components/Common/ListRow"
 import { QueryErrorAlert } from "@/components/Common/QueryErrorAlert"
 import { RelativeTime } from "@/components/Common/RelativeTime"
 import { StatusDot } from "@/components/Common/StatusDot"
+import { OAUTH_STATUS_COPY } from "@/components/Credentials/oauthStatusCopy"
 import { Alert, AlertDescription } from "@/components/ui/alert"
 import {
   Card,
@@ -48,13 +48,6 @@ const CREDENTIAL_TYPE_NAMES: Record<string, string> = {
 }
 
 type AuthStatus = NonNullable<OAuthMetadataResponse["status"]>
-
-const STATUS_DOT: Record<AuthStatus, { tone: RowStatusTone; label: string }> = {
-  ready: { tone: "on", label: "Connected" },
-  pending_authorization: { tone: "off", label: "Not connected" },
-  reauth_required: { tone: "warning", label: "Reconnect required" },
-  app_disabled: { tone: "error", label: "Application disabled" },
-}
 
 /** Authorize refusals that mean the card's picture is stale. */
 const STALE_CODES = new Set(["oauth_app_disabled", "oauth_app_required"])
@@ -282,7 +275,12 @@ function AuthorizationBody({
 
   return (
     <div className="space-y-4">
-      <StatusDot {...STATUS_DOT[status]} />
+      {/* Labels from the shared map, so the dot reads the same as the
+          badge on the credential's list rows. */}
+      <StatusDot
+        tone={OAUTH_STATUS_COPY[status].tone}
+        label={OAUTH_STATUS_COPY[status].label}
+      />
 
       <dl className="grid grid-cols-[auto_1fr] items-center gap-x-4 gap-y-2 text-sm">
         {isApp && (

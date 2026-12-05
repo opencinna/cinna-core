@@ -3,20 +3,20 @@ Credential Sharing API Routes.
 
 These routes handle sharing credentials with other users.
 """
-from uuid import UUID
 from typing import Any
+from uuid import UUID
 
-from fastapi import APIRouter, HTTPException, Body
+from fastapi import APIRouter, Body, HTTPException
 
 from app.api.deps import CurrentUser, SessionDep
 from app.models import (
     Credential,
+    CredentialPublic,
     CredentialShareCreate,
     CredentialSharePublic,
     CredentialSharesPublic,
-    SharedCredentialsPublic,
-    CredentialPublic,
     Message,
+    SharedCredentialsPublic,
 )
 from app.models.credentials.credential_group_share import (
     CredentialGroupShareCreate,
@@ -27,6 +27,8 @@ from app.services.credentials.credential_share_service import (
     CredentialGroupShareError,
     CredentialShareService,
 )
+from app.services.credentials.credentials_service import CredentialsService
+from app.services.credentials.oauth_refresh_service import credential_oauth_status
 
 router = APIRouter(prefix="/credentials", tags=["credentials"])
 
@@ -35,6 +37,9 @@ def _credential_to_public(session, credential: Credential) -> CredentialPublic:
     """Convert a Credential model to CredentialPublic with share_count."""
     share_count = CredentialShareService.get_share_count_for_credential(
         session=session, credential_id=credential.id
+    )
+    credential_data = CredentialsService.decrypt_credential_data(
+        session=session, credential=credential
     )
     return CredentialPublic(
         id=credential.id,
@@ -52,6 +57,7 @@ def _credential_to_public(session, credential: Credential) -> CredentialPublic:
             session, credential.id
         ),
         oauth_app_id=credential.oauth_app_id,
+        oauth_status=credential_oauth_status(session, credential, credential_data),
     )
 
 

@@ -21229,6 +21229,17 @@ export const CredentialPublicSchema = {
                 }
             ],
             title: 'Oauth App Id'
+        },
+        oauth_status: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Oauth Status'
         }
     },
     type: 'object',
@@ -21920,6 +21931,17 @@ export const CredentialWithDataSchema = {
                 }
             ],
             title: 'Oauth App Id'
+        },
+        oauth_status: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Oauth Status'
         },
         credential_data: {
             additionalProperties: true,

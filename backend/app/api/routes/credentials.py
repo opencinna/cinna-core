@@ -35,6 +35,10 @@ from app.services.credentials.credentials_service import (
 )
 from app.services.credentials.credential_share_service import CredentialShareService
 from app.services.credentials.oauth_app_service import OAuthAppError
+from app.services.credentials.oauth_refresh_service import (
+    credential_oauth_status,
+    oauth_app_enabled_by_credential,
+)
 from app.services.credentials.issued_credentials_service import (
     IssuedCredentialsService,
 )
@@ -83,6 +87,7 @@ def _credential_to_public(
     key_states: dict[uuid.UUID, KeyState] | None = None,
     share_counts: tuple[dict[uuid.UUID, int], dict[uuid.UUID, int]] | None = None,
     connection_scopes: dict[uuid.UUID, list[str]] | None = None,
+    oauth_app_enabled: dict[uuid.UUID, bool] | None = None,
 ) -> CredentialPublic:
     """Convert a Credential model to CredentialPublic with share_count and status.
 
@@ -93,6 +98,8 @@ def _credential_to_public(
     on its own. ``share_counts`` is the batched ``(direct, group)`` share
     counts; when omitted, an owned row counts its own. ``connection_scopes``
     is the batched connection-scope lookup; when omitted, resolved per row.
+    ``oauth_app_enabled`` is the batched ``oauth2_app`` app-enabled map; when
+    omitted, the row's app is loaded. ``oauth_status`` stays None on shared rows.
     """
     share_count = 0
     group_share_count = 0
@@ -135,6 +142,11 @@ def _credential_to_public(
         is_placeholder=credential.is_placeholder,
         placeholder_source_id=credential.placeholder_source_id,
         oauth_app_id=credential.oauth_app_id,
+        oauth_status=None
+        if is_shared
+        else credential_oauth_status(
+            session, credential, credential_data, oauth_app_enabled
+        ),
         status=status,
         category=category,
         agent_usage_count=agent_usage_count,
@@ -232,6 +244,7 @@ def read_credentials(
     share_counts = CredentialShareService.share_counts_by_credential(
         session, credential_ids
     )
+    oauth_app_enabled = oauth_app_enabled_by_credential(session, list(credentials))
 
     # Convert to public models with share_count, category, and the batched badges.
     credentials_public = [
@@ -244,6 +257,7 @@ def read_credentials(
             key_states=key_states,
             share_counts=share_counts,
             connection_scopes=connection_scopes,
+            oauth_app_enabled=oauth_app_enabled,
         )
         for c in credentials
     ]
@@ -333,6 +347,12 @@ def read_credential_with_data(
             session=session, credential_id=id
         )
         credential_data_dict["share_count"] = share_count
+        # Computed from the raw decrypted data, before any token stripping below.
+        stored_credential = session.get(Credential, id)
+        if stored_credential is not None:
+            credential_data_dict["oauth_status"] = credential_oauth_status(
+                session, stored_credential, credential_data_dict.get("credential_data")
+            )
         # An ``agent_api`` **external key** is the one credential whose value is
         # NOT shipped on page open: this route fires on every detail-page load,
         # so returning it here would hand the token to people who never clicked

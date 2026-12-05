@@ -44,7 +44,12 @@ from sqlmodel import Session, select
 
 from app.core import security
 from app.core.config import settings
-from app.models import AgentCredentialAccessTokenResponse, AgentCredentialLink, Credential
+from app.models import (
+    AgentCredentialAccessTokenResponse,
+    AgentCredentialLink,
+    Credential,
+    OAuthApp,
+)
 from app.services.credentials import oauth_provider
 from app.services.credentials.oauth_credentials_service import (
     INVALID_CLIENT_ERROR_CODE,
@@ -53,9 +58,10 @@ from app.services.credentials.oauth_credentials_service import (
     REFRESH_ERROR_NOT_CONFIGURED,
     REFRESH_ERROR_PROVIDER,
     REFRESH_ERROR_REAUTH_REQUIRED,
+    REFRESH_MIN_TOKEN_AGE_SECONDS,
+    TOKEN_OBTAINED_AT_FIELD,
     OAuthCredentialsService,
     OAuthRefreshError,
-    effective_refresh_threshold,
 )
 
 logger = logging.getLogger(__name__)
@@ -154,14 +160,24 @@ class OAuthRefreshService:
         """Return a terminal status when no refresh should run, else None.
 
         ``skipped``: no expiry recorded (not authorized yet / legacy row).
-        ``fresh``: more than ``min_valid_seconds`` left.
+        ``fresh``: issued less than ``REFRESH_MIN_TOKEN_AGE_SECONDS`` ago (per
+        ``token_obtained_at``) and not yet expired, or more than
+        ``min_valid_seconds`` left. Blobs without ``token_obtained_at`` (legacy)
+        get no new-token guard.
         ``failed``: the provider rejected the refresh token earlier (reauth required).
         ``cooldown``: the last attempt failed within the cooldown window.
         """
         expires_at = data.get("expires_at")
         if not isinstance(expires_at, (int, float)):
             return "skipped"
-        min_valid_seconds = effective_refresh_threshold(data, min_valid_seconds)
+        obtained = data.get(TOKEN_OBTAINED_AT_FIELD)
+        if (
+            isinstance(obtained, int)
+            and not isinstance(obtained, bool)
+            and 0 <= now - obtained < REFRESH_MIN_TOKEN_AGE_SECONDS
+            and expires_at > now
+        ):
+            return "fresh"
         if expires_at - now > min_valid_seconds:
             return "fresh"
         kind = data.get("refresh_error_kind")
@@ -474,6 +490,9 @@ class OAuthRefreshService:
         The one place that maps a ``RefreshOutcome`` to an error code. Callers
         resolve access first (agent link, Desktop share rules) and wrap this.
         ``min_ttl`` is clamped to ``[0, OAUTH_ON_DEMAND_MAX_MIN_TTL_SECONDS]``.
+        A just-issued token (new-token guard in ``_precheck``) is returned as is
+        with its real ``expires_at`` and ``refreshed=false``, even when that is
+        under ``min_ttl``.
 
         Raises:
             AgentEnvTokenError: ``not_refreshable`` (422),
@@ -715,3 +734,56 @@ def oauth_status(data: dict[str, Any] | None, *, app_enabled: bool = True) -> OA
     if data.get("refresh_error_kind") == REFRESH_ERROR_REAUTH_REQUIRED:
         return "reauth_required"
     return "ready"
+
+
+def oauth_app_enabled_by_credential(
+    session: Session, credentials: list[Credential]
+) -> dict[uuid.UUID, bool]:
+    """``{credential_id: app.enabled}`` for ``oauth2_app`` credentials, one query.
+
+    A credential with no (or a deleted) OAuth Application is absent from the
+    map, which counts as enabled.
+    """
+    app_ids = {
+        c.oauth_app_id
+        for c in credentials
+        if c.type.value in APP_OAUTH_TYPES and c.oauth_app_id
+    }
+    if not app_ids:
+        return {}
+    enabled_by_app: dict[uuid.UUID, bool] = dict(
+        session.exec(
+            select(OAuthApp.id, OAuthApp.enabled).where(
+                OAuthApp.id.in_(list(app_ids))  # type: ignore[attr-defined]
+            )
+        ).all()
+    )
+    return {
+        c.id: enabled_by_app[c.oauth_app_id]
+        for c in credentials
+        if c.type.value in APP_OAUTH_TYPES and c.oauth_app_id in enabled_by_app
+    }
+
+
+def credential_oauth_status(
+    session: Session,
+    credential: Credential,
+    data: dict[str, Any] | None,
+    app_enabled: dict[uuid.UUID, bool] | None = None,
+) -> OAuthStatus | None:
+    """``oauth_status`` for a credential row; None for non-OAuth types.
+
+    ``app_enabled`` is a map from ``oauth_app_enabled_by_credential`` (list
+    pages); when None, this one row's OAuth Application is loaded. Never
+    returns token data.
+    """
+    if credential.type.value not in REFRESHABLE_OAUTH_TYPES:
+        return None
+    enabled = True
+    if credential.type.value in APP_OAUTH_TYPES:
+        if app_enabled is not None:
+            enabled = app_enabled.get(credential.id, True)
+        elif credential.oauth_app_id:
+            app = session.get(OAuthApp, credential.oauth_app_id)
+            enabled = app.enabled if app is not None else True
+    return oauth_status(data, app_enabled=enabled)

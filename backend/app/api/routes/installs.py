@@ -9,8 +9,8 @@ import uuid
 
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Response, status
 from pydantic import BaseModel
-from starlette.concurrency import run_in_threadpool
 from sqlmodel import select
+from starlette.concurrency import run_in_threadpool
 
 from app.api.deps import CurrentUser, SessionDep, require_developer
 from app.models.agents.agent import Agent, AgentPublic
@@ -45,18 +45,19 @@ from app.services.bundles.bundle_permissions_service import (
 )
 from app.services.bundles.bundle_service import BundleService
 from app.services.bundles.exceptions import BundleError
-from app.services.catalog.catalog_access_service import BUNDLE
-from app.services.catalog.catalog_events import CatalogEvents
-from app.services.catalog.exceptions import CatalogError
 from app.services.bundles.install_readiness_gate import InstallReadinessGate
 from app.services.bundles.install_service import InstallError, InstallService
 from app.services.bundles.publish_service import PublishService
-from app.services.credentials.oauth_app_service import OAuthAppError
+from app.services.catalog.catalog_access_service import BUNDLE
+from app.services.catalog.catalog_events import CatalogEvents
+from app.services.catalog.exceptions import CatalogError
 from app.services.credentials.credentials_service import (
     CredentialsService,
     FileCredentialError,
     FileCredentialsTotalError,
 )
+from app.services.credentials.oauth_app_service import OAuthAppError
+from app.services.credentials.oauth_refresh_service import credential_oauth_status
 
 logger = logging.getLogger(__name__)
 
@@ -642,5 +643,6 @@ async def update_setup_credential(
         is_placeholder=updated.is_placeholder,
         placeholder_source_id=updated.placeholder_source_id,
         oauth_app_id=updated.oauth_app_id,
+        oauth_status=credential_oauth_status(session, updated, credential_data),
         status=status,
     )

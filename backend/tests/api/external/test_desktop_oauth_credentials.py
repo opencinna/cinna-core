@@ -544,7 +544,7 @@ def test_list_oauth_status_granted_email_and_etag_transitions(
     etag_pending = first.headers["etag"]
 
     complete_oauth_callback(
-        client, state_from_url(r.json()["authorization_url"]), email=EMAIL, expires_in=60
+        client, state_from_url(r.json()["authorization_url"]), email=EMAIL, expires_in=-30
     )
     second = list_desktop_credentials(client, dh)
     item = next(i for i in second.json()["items"] if i["id"] == cid)
@@ -589,7 +589,7 @@ def test_non_oauth_items_carry_no_oauth_fields(client: TestClient) -> None:
 def test_materialize_refreshes_and_whitelists_fields(client: TestClient, google) -> None:
     _, uh = create_random_user_with_headers(client)
     dh, _ = desktop_session(client, uh)
-    cid = _ready(client, dh, expires_in=60)  # inside the 600 s materialize window
+    cid = _ready(client, dh, expires_in=-30)  # expired grant: refreshed (a fresh one is guarded)
 
     r = _materialize(client, dh, [cid])
     assert r.status_code == 200, r.text
@@ -618,7 +618,7 @@ def test_materialize_typed_refusals(client: TestClient) -> None:
     _, uh = create_random_user_with_headers(client)
     dh, _ = desktop_session(client, uh)
     pending = _create(client, dh).json()["credential_id"]
-    reauth = _ready(client, dh, expires_in=60)
+    reauth = _ready(client, dh, expires_in=-30)
     unavailable = _ready(client, dh, expires_in=-30)
 
     with google_oauth_configured():
@@ -674,7 +674,7 @@ def test_token_valid_then_near_expiry_refreshes(client: TestClient, google) -> N
     google.assert_not_called()
     assert REFRESH not in r.text
 
-    near = _ready(client, dh, expires_in=60)
+    near = _ready(client, dh, expires_in=-30)
     r = _token(client, dh, near)
     assert r.status_code == 200, r.text
     assert r.json()["access_token"] == NEW_ACCESS and r.json()["refreshed"] is True
@@ -688,7 +688,7 @@ def test_token_failure_mapping(client: TestClient, google) -> None:
     dh, _ = desktop_session(client, uh)
 
     # invalid_grant → 409, second call skips Google
-    cid = _ready(client, dh, expires_in=60)
+    cid = _ready(client, dh, expires_in=-30)
     boom = AsyncMock(side_effect=OAuthRefreshError("reauth_required", "rejected"))
     with patch(EXCHANGE_REFRESH, new=boom):
         r1, r2 = _token(client, dh, cid), _token(client, dh, cid)
@@ -752,7 +752,7 @@ def test_token_access_rules(
     sdh, _ = desktop_session(client, sh)
     promote_to_developer(client, superuser_token_headers, owner["id"])
     # Near expiry: the recipient's first token is a refresh, which is audited.
-    cid = _ready(client, odh, expires_in=60)
+    cid = _ready(client, odh, expires_in=-30)
 
     for h in (sdh, rdh):
         r = _token(client, h, cid)
@@ -794,7 +794,7 @@ def test_token_revoked_client_is_401_refreshes_are_audited_and_rate_limited(
     assert events_of_type(client, uh, "CREDENTIAL_TOKEN_ISSUED_LOCAL") == []
 
     # A refresh is audited once; the cached token after it is not.
-    near = _ready(client, dh, expires_in=60)
+    near = _ready(client, dh, expires_in=-30)
     assert _token(client, dh, near).json()["refreshed"] is True
     assert _token(client, dh, near).json()["refreshed"] is False
     events = events_of_type(client, uh, "CREDENTIAL_TOKEN_ISSUED_LOCAL")

@@ -397,6 +397,9 @@ class CredentialPublic(CredentialBase):
     # oauth2_app rows only: the OAuth Application the credential authorizes
     # against. Not on CredentialBase so CredentialCreate gains no top-level field.
     oauth_app_id: uuid.UUID | None = None
+    # OAuth types only (Google and oauth2_app, placeholders included): authorization
+    # state from oauth_status(); None for every other type. Never token data.
+    oauth_status: str | None = None
 
 
 # Properties to return via API with decrypted data

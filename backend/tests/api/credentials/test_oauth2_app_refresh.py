@@ -258,8 +258,8 @@ def test_disabled_app_refuses_tokens_without_network_and_writes_nothing(
     3. Re-enabling: no refresh error was recorded, expiry unchanged
     """
     with fake_provider() as fake:
-        fake.refresh_answer = RotatingRefresh(expires_in=60)
-        app, cred = _granted(client, ctx, fake, expires_in=60)
+        fake.refresh_answer = RotatingRefresh(expires_in=-30)
+        app, cred = _granted(client, ctx, fake, expires_in=-30)
         link_credential_to_agent(client, ctx.headers, ctx.agent["id"], cred["id"])
         before = get_oauth_metadata(client, ctx.headers, cred["id"])
         calls = len(fake.requests)
@@ -427,18 +427,19 @@ def test_concurrent_new_grant_discards_the_stale_refresh_response(
         assert stored["access_token"] == "odoo-access-new-grant"
 
 
-# ── Refresh threshold follows the token lifetime (min(1800, lifetime // 2)) ──
+# ── Refresh guard: a token younger than 300 s and unexpired is never refreshed ──
 
 
 def test_short_lived_rotating_token_is_refreshed_once_by_agent_push_and_sweep(
     client: TestClient, ctx: Ctx, db: Session
 ) -> None:
     """
-    A provider that rotates on every refresh and issues 900 s tokens
-    (threshold 450 s, not 1800 s):
+    A provider that rotates on every refresh and issues 900 s tokens (inside the
+    1800 s threshold, so only the 300 s new-token guard prevents refreshing):
     1. The expired grant is refreshed once (link sync)
     2. The agent access-token call, a sweep pass and a second agent call find
-       the fresh 900 s token outside the threshold → no further provider request
+       the just-issued token guarded → no further provider request
+    3. Once the token is older than 300 s the next call refreshes it, once
     """
     with fake_provider() as fake:
         rotating = RotatingRefresh(expires_in=900)
@@ -463,14 +464,23 @@ def test_short_lived_rotating_token_is_refreshed_once_by_agent_push_and_sweep(
         assert again.status_code == 200, again.text
         assert again.json()["refreshed"] is False
         assert len(fake.token_calls("refresh_token")) == 1
-    assert rotating.issued == 1
+
+        # Past the guard (601 s left < 1800 s threshold): refreshed exactly once more.
+        _concurrent_save(db, cred["id"], token_obtained_at=int(time.time()) - 301)
+        third = _access_token(client, ctx, cred["id"], min_ttl=1800)
+        assert third.status_code == 200, third.text
+        assert third.json()["refreshed"] is True
+        assert third.json()["access_token"] == "odoo-access-r2"
+        assert len(fake.token_calls("refresh_token")) == 2
+    assert rotating.issued == 2
 
 
 def test_owner_force_refresh_then_push_makes_exactly_one_provider_call(
-    client: TestClient, ctx: Ctx
+    client: TestClient, ctx: Ctx, db: Session
 ) -> None:
     """A fresh 900 s grant is linked without a refresh; the owner's forced
-    refresh calls the provider once and its follow-up push does not refresh again."""
+    refresh (which skips the guard) calls the provider once and its follow-up
+    push does not refresh again because the new token is guarded."""
     with fake_provider() as fake:
         fake.refresh_answer = RotatingRefresh(expires_in=900)
         _app, cred = _granted(client, ctx, fake, expires_in=900)
@@ -481,21 +491,81 @@ def test_owner_force_refresh_then_push_makes_exactly_one_provider_call(
         assert r.status_code == 200, r.text
         assert len(fake.token_calls("refresh_token")) == 1
         assert ctx.pushed(cred["id"])["credential_data"]["access_token"] == "odoo-access-r1"
+    stored = _stored(db, cred["id"])
+    assert isinstance(stored["token_obtained_at"], int)
+    assert "token_lifetime" not in stored
 
 
-def test_min_ttl_above_the_lifetime_threshold_is_capped(client: TestClient, ctx: Ctx) -> None:
-    """A 900 s token with 900 s left is not refreshed for min_ttl=800: the cap
-    is min(1800, max(lifetime // 2, lifetime - 300)) = 600."""
+def test_min_ttl_above_a_just_issued_tokens_life_returns_it_unrefreshed(
+    client: TestClient, ctx: Ctx
+) -> None:
+    """min_ttl=1800 on a just-issued 900 s token: 200, the current token with
+    its real expires_at, refreshed=false, no provider call."""
     with fake_provider() as fake:
         fake.refresh_answer = RotatingRefresh(expires_in=900)
         _app, cred = _granted(client, ctx, fake, expires_in=900)
         link_credential_to_agent(client, ctx.headers, ctx.agent["id"], cred["id"])
 
-        r = _access_token(client, ctx, cred["id"], min_ttl=800)
+        r = _access_token(client, ctx, cred["id"], min_ttl=1800)
         assert r.status_code == 200, r.text
         assert r.json()["refreshed"] is False
         assert r.json()["access_token"] == GRANT_ACCESS
+        assert r.json()["expires_at"] == get_oauth_metadata(client, ctx.headers, cred["id"])["expires_at"]
         assert fake.token_calls("refresh_token") == []
+
+
+def test_legacy_blob_without_token_obtained_at_has_no_guard(
+    client: TestClient, ctx: Ctx, db: Session
+) -> None:
+    """A blob from before the guard (no token_obtained_at) with ~1000 s left is refreshed."""
+    with fake_provider() as fake:
+        fake.refresh_answer = RotatingRefresh(expires_in=3600)
+        _app, cred = _granted(client, ctx, fake, expires_in=3600)
+        link_credential_to_agent(client, ctx.headers, ctx.agent["id"], cred["id"])
+        row = _stored(db, cred["id"])
+        row.pop("token_obtained_at")
+        row["expires_at"] = int(time.time()) + 1000
+        db_row = db.get(Credential, uuid.UUID(cred["id"]))
+        db_row.encrypted_data = security.encrypt_field(json.dumps(row))
+        db.add(db_row)
+        db.commit()
+
+        r = _access_token(client, ctx, cred["id"], min_ttl=1800)
+        assert r.status_code == 200, r.text
+        assert r.json()["refreshed"] is True
+        assert r.json()["access_token"] == "odoo-access-r1"
+    assert "token_obtained_at" in _stored(db, cred["id"])
+
+
+def test_expired_grant_inside_the_guard_window_is_still_refreshed(
+    client: TestClient, ctx: Ctx
+) -> None:
+    """A grant just issued but already expired (expires_in=-30) is not guarded."""
+    with fake_provider() as fake:
+        fake.refresh_answer = RotatingRefresh(expires_in=3600)
+        _app, cred = _granted(client, ctx, fake, expires_in=-30)
+        assert fake.token_calls("refresh_token") == []
+        link_credential_to_agent(client, ctx.headers, ctx.agent["id"], cred["id"])
+        assert len(fake.token_calls("refresh_token")) == 1
+        assert ctx.pushed(cred["id"])["credential_data"]["access_token"] == "odoo-access-r1"
+
+def test_refresh_stores_token_obtained_at_and_drops_legacy_token_lifetime(
+    client: TestClient, ctx: Ctx, db: Session
+) -> None:
+    """A refresh stamps token_obtained_at and removes a leftover token_lifetime."""
+    with fake_provider() as fake:
+        fake.refresh_answer = RotatingRefresh(expires_in=3600)
+        _app, cred = _granted(client, ctx, fake, expires_in=-30)
+        link_credential_to_agent(client, ctx.headers, ctx.agent["id"], cred["id"])  # sync refresh
+        _concurrent_save(db, cred["id"], token_lifetime=900, token_obtained_at=int(time.time()) - 301,
+                         expires_at=int(time.time()) + 1000)
+        before = int(time.time())
+        r = _access_token(client, ctx, cred["id"], min_ttl=1800)
+        assert r.status_code == 200 and r.json()["refreshed"] is True
+    stored = _stored(db, cred["id"])
+    assert isinstance(stored["token_obtained_at"], int)
+    assert stored["token_obtained_at"] >= before - 2
+    assert "token_lifetime" not in stored
 
 
 def test_invalid_client_stored_error_reaches_the_agent_with_message_and_retry_after(

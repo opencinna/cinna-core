@@ -231,6 +231,7 @@ function CredentialsList() {
       group_share_count: c.group_share_count ?? 0,
       status: c.status,
       agent_api_key_status: c.agent_api_key_status,
+      oauth_status: c.oauth_status,
     }))
     const sharedRows: CredentialRowModel[] = (shared.data?.data ?? []).map(
       (c) => ({

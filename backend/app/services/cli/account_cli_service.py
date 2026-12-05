@@ -1945,6 +1945,7 @@ class AccountCLIService:
         key_states: dict | None = None,
         reusable_ids: set[uuid.UUID] | None = None,
         connection_scopes: dict | None = None,
+        oauth_app_enabled: dict | None = None,
     ) -> "CredentialPublic":
         """Project a ``Credential`` → ``CredentialPublic`` (no secret values).
 
@@ -1955,8 +1956,10 @@ class AccountCLIService:
         ``allow_bundle_reuse_effective`` (``reusable_ids`` is the page's batched
         ``reuse_effective_ids``; omitted = resolve this one row) and the
         connection scopes (``connection_scopes`` is the page's batched
-        ``connection_scopes_by_credential``; omitted = this one row). Decryption
-        happens only to compute the status server-side; the plaintext never
+        ``connection_scopes_by_credential``; omitted = this one row) and the
+        OAuth ``oauth_status`` (``oauth_app_enabled`` is the page's batched
+        ``oauth_app_enabled_by_credential``; omitted = this one row). Decryption
+        happens only to compute the statuses server-side; the plaintext never
         leaves this function.
         """
         from app.models.credentials.credential import CredentialPublic
@@ -1971,6 +1974,9 @@ class AccountCLIService:
             CredentialShareService,
         )
         from app.services.credentials.credentials_service import CredentialsService
+        from app.services.credentials.oauth_refresh_service import (
+            credential_oauth_status,
+        )
 
         if reusable_ids is None:
             reusable_ids = reuse_effective_ids(db, [credential])
@@ -2008,6 +2014,9 @@ class AccountCLIService:
                 db, credential, connection_scopes
             ),
             allow_bundle_reuse_effective=credential.id in reusable_ids,
+            oauth_status=credential_oauth_status(
+                db, credential, credential_data, oauth_app_enabled
+            ),
         )
 
     @staticmethod
@@ -2133,6 +2142,9 @@ class AccountCLIService:
         from app.services.credentials.credential_share_service import (
             CredentialShareService,
         )
+        from app.services.credentials.oauth_refresh_service import (
+            oauth_app_enabled_by_credential,
+        )
 
         stmt = select(Credential).where(Credential.owner_id == user.id)
         if user_workspace_id is not None:
@@ -2172,9 +2184,10 @@ class AccountCLIService:
         key_states = key_states_by_credential(db, agent_api_ids)
         connection_scopes = connection_scopes_by_credential(db, agent_api_ids)
         reusable_ids = reuse_effective_ids(db, owned)
+        oauth_app_enabled = oauth_app_enabled_by_credential(db, owned)
         data = [
             AccountCLIService._credential_public(
-                db, c, key_states, reusable_ids, connection_scopes
+                db, c, key_states, reusable_ids, connection_scopes, oauth_app_enabled
             )
             for c in owned
         ] + [

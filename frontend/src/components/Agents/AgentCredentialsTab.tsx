@@ -23,6 +23,8 @@ import {
 import { Alert, AlertDescription } from "@/components/ui/alert"
 import { Badge } from "@/components/ui/badge"
 import { AgentApiKeyStatusBadge } from "@/components/Credentials/AgentApiKeyStatusBadge"
+import { OAuthStatusBadge } from "@/components/Credentials/OAuthStatusBadge"
+import { hasOAuthProblem } from "@/components/Credentials/oauthStatusCopy"
 import { agentApiKeyStatusSentence } from "@/components/Credentials/agentApiKeyCopy"
 import { Button } from "@/components/ui/button"
 import {
@@ -132,7 +134,11 @@ export function AgentCredentialsTab({ agentId }: AgentCredentialsTabProps) {
   const incompleteCredentials = useMemo(
     () =>
       agentCredentials.filter(
-        (cred) => cred.is_placeholder || cred.status === "incomplete",
+        // The same rows that show "Setup needed": an OAuth row with a grant
+        // problem carries its own badge, whose action is Connect.
+        (cred) =>
+          !hasOAuthProblem(cred.oauth_status) &&
+          (cred.is_placeholder || cred.status === "incomplete"),
       ),
     [agentCredentials],
   )
@@ -502,9 +508,13 @@ export function AgentCredentialsTab({ agentId }: AgentCredentialsTabProps) {
             </TableHeader>
             <TableBody>
               {agentCredentials.map((credential) => {
+                // One badge per row: an OAuth grant problem replaces the
+                // generic "Setup needed" badge.
+                const oauthProblem = hasOAuthProblem(credential.oauth_status)
                 const needsSetup =
-                  credential.is_placeholder ||
-                  credential.status === "incomplete"
+                  !oauthProblem &&
+                  (credential.is_placeholder ||
+                    credential.status === "incomplete")
                 return (
                 <TableRow key={credential.id}>
                   <TableCell className="font-medium">
@@ -531,6 +541,7 @@ export function AgentCredentialsTab({ agentId }: AgentCredentialsTabProps) {
                           Setup needed
                         </Badge>
                       )}
+                      <OAuthStatusBadge status={credential.oauth_status} />
                       <AgentApiKeyStatusBadge
                         status={credential.agent_api_key_status}
                         sentence={

@@ -472,11 +472,16 @@ def read_agent_credentials(
     from app.services.agent_api.agent_api_key_status import (
         key_states_by_credential,
     )
+    from app.services.credentials.oauth_refresh_service import (
+        credential_oauth_status,
+        oauth_app_enabled_by_credential,
+    )
 
     key_states = key_states_by_credential(
         session,
         [c.id for c in credentials if c.type == CredentialType.AGENT_API],
     )
+    oauth_app_enabled = oauth_app_enabled_by_credential(session, list(credentials))
     public = []
     for credential in credentials:
         key_state = key_states.get(credential.id)
@@ -512,6 +517,11 @@ def read_agent_credentials(
                 "status": status,
                 "agent_api_key_status": (
                     key_state.status.value if key_state is not None else None
+                ),
+                # OAuth authorization state (never token data); null for
+                # non-OAuth types.
+                "oauth_status": credential_oauth_status(
+                    session, credential, credential_data, oauth_app_enabled
                 ),
             }
         )

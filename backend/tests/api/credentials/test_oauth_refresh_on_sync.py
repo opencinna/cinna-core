@@ -34,7 +34,11 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 from fastapi.testclient import TestClient
 
+from sqlmodel import Session
+
+from app.core import security
 from app.core.config import settings
+from app.models import Credential
 from app.services.credentials.oauth_credentials_service import OAuthRefreshError
 from tests.stubs.agent_env_stub import StubAgentEnvConnector
 from tests.stubs.environment_adapter_stub import EnvironmentTestAdapter
@@ -448,13 +452,13 @@ def test_mcp_provider_oauth_dcr_near_expiry_is_refreshed_on_sync(
         assert token_request.await_count == 1  # now fresh
 
 
-def test_legacy_blob_without_token_lifetime_keeps_the_1800_second_threshold(
+def test_legacy_blob_without_token_obtained_at_has_no_guard(
     client: TestClient,
     superuser_token_headers: dict[str, str],
     patch_environment_adapter,
     exchange: AsyncMock,
 ) -> None:
-    """Google blobs carry no token_lifetime → plain 1800 s threshold:
+    """Blobs without token_obtained_at get no guard, only the 1800 s threshold:
     1000 s left is refreshed on link, 2400 s left is not."""
     headers = superuser_token_headers
     agent, _adapter = _agent_with_shared_adapter(client, headers, patch_environment_adapter)
@@ -478,3 +482,67 @@ def test_legacy_blob_without_token_lifetime_keeps_the_1800_second_threshold(
 
     link_credential_to_agent(client, headers, agent["id"], _cred(1000)["id"])
     assert exchange.await_count == 1
+
+
+def _stored_blob(db: Session, credential_id: str) -> dict:
+    import uuid
+
+    db.expire_all()
+    row = db.get(Credential, uuid.UUID(credential_id))
+    return json.loads(security.decrypt_field(row.encrypted_data))
+
+
+def test_google_grant_is_guarded_until_300_seconds_old_then_refreshed_on_sync(
+    client: TestClient,
+    superuser_token_headers: dict[str, str],
+    patch_environment_adapter,
+    exchange: AsyncMock,
+    db: Session,
+) -> None:
+    """
+    1. A Google callback grant (1000 s, inside the 1800 s threshold) stores token_obtained_at
+    2. Linking syncs the credential without a refresh (guard)
+    3. Backdating token_obtained_at by 301 s → the next sync refreshes once
+    """
+    import uuid
+
+    headers = superuser_token_headers
+    cred = _near_expiry_credential(client, headers)
+    agent, _adapter = _agent_with_shared_adapter(client, headers, patch_environment_adapter)
+
+    r = client.post(f"{_BASE}/credentials/{cred['id']}/oauth/authorize", headers=headers)
+    assert r.status_code == 200, r.text
+    token_body = {
+        "access_token": NEW_ACCESS,
+        "refresh_token": "1//new-refresh",
+        "expires_in": 1000,
+        "token_type": "Bearer",
+        "scope": "x",
+    }
+    fake_client = _FakeStreamingClient({"POST": (200, token_body), "GET": (404, {})})
+    before = int(time.time())
+    with patch(
+        "app.services.credentials.oauth_credentials_service.httpx.AsyncClient",
+        return_value=fake_client,
+    ):
+        r = client.post(
+            f"{_BASE}/credentials/oauth/callback",
+            json={"code": "auth-code", "state": r.json()["state"]},
+        )
+    assert r.status_code == 200, r.text
+    blob = _stored_blob(db, cred["id"])
+    assert isinstance(blob["token_obtained_at"], int)
+    assert blob["token_obtained_at"] >= before - 2
+
+    link_credential_to_agent(client, headers, agent["id"], cred["id"])
+    assert exchange.await_count == 0
+
+    blob["token_obtained_at"] = int(time.time()) - 301
+    row = db.get(Credential, uuid.UUID(cred["id"]))
+    row.encrypted_data = security.encrypt_field(json.dumps(blob))
+    db.add(row)
+    db.commit()
+
+    update_credential(client, headers, cred["id"], notes="resync")
+    assert exchange.await_count == 1
+    assert _stored_blob(db, cred["id"])["token_obtained_at"] >= before
