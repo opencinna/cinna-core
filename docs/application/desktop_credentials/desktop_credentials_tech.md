@@ -177,8 +177,12 @@ All use `_desktop_client_id` (403 unless `kind == "desktop"`; `ensure_not_cli_ex
   -> `DesktopOAuthAuthorizeResponse {credential_id, authorization_url, expires_at, service_uri}`
   (the record's value after create/reuse; `/{id}/oauth/authorize` returns it too). 422
   `unsupported_type`, 503 `oauth_not_configured`.
-- `POST /api/v1/external/credentials/{credential_id}/oauth/authorize` — owner only; 404
-  `credential_not_found`, 422, 503.
+- `POST /api/v1/external/credentials/{credential_id}/oauth/authorize` — owner only; optional body
+  `DesktopOAuthReauthorize {oauth_app_id?}` (`oauth2_app` only; applied by
+  `CredentialsService.select_oauth_app_for_authorize`, which raises where the web save path ignores). 404
+  `credential_not_found`, 422 (`oauth_app_required` / `oauth_app_not_found` / `oauth_app_mismatch`), 409
+  `oauth_app_disabled`, 503.
+- List items (`DesktopCredentialListItem`) for `oauth2_app` add `oauth_app_id`, `oauth_app_name` (one batched `OAuthApp` name lookup) and `granted_user_name` (only when `local_use_allowed`).
 - `POST /api/v1/external/credentials/{credential_id}/access-token` — body
   `AgentCredentialAccessTokenRequest` -> `AgentCredentialAccessTokenResponse`, `Cache-Control:
   no-store`. 404 `credential_not_found` (any `local_access_refusal`), 422 `not_refreshable`, 409

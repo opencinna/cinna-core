@@ -440,7 +440,16 @@ class OAuthRefreshService:
             )
 
         if OAuthRefreshService._changed_since(session, credential, snapshot):
-            return RefreshOutcome(status="fresh", credential=credential, attempted=True)
+            # The provider already accepted this refresh token and may have
+            # rotated it (Odoo revokes the grant on replay), so dropping the
+            # response would force a reauthorization. If the blob still holds
+            # the token this refresh used, the change was not a new grant:
+            # apply the response onto the current data. A different token
+            # means the owner re-authorized; the stale response is discarded.
+            current = OAuthRefreshService._decrypt(credential)
+            if current is None or (current.get("refresh_token") or "") != refresh_token:
+                return RefreshOutcome(status="fresh", credential=credential, attempted=True)
+            data = current
         OAuthCredentialsService.apply_token_response(data, token_data)
         OAuthRefreshService._store(session, credential, data)
         logger.info("Refreshed OAuth access token for credential %s", credential.id)

@@ -80,8 +80,9 @@ Refresh: `OAuthRefreshService.refresh_if_needed` resolves the provider per crede
 |---|---|---|
 | 422 | `oauth_app_required` | create/update/authorize with no application |
 | 422 | `oauth_app_not_found` | unknown application id |
-| 422 | `oauth_app_disabled` | create / update validation |
-| 409 | `oauth_app_disabled` | authorize, callback (state already consumed), manual refresh, agent access-token endpoint, desktop authorize/create/access-token |
+| 422 | `oauth_app_mismatch` | desktop authorize with a different application while a token is stored |
+| 422 | `oauth_app_disabled` | web create / update validation (`disabled_status_code=422`) |
+| 409 | `oauth_app_disabled` | authorize, callback (state already consumed), manual refresh, agent access-token endpoint, desktop authorize (including `select_oauth_app_for_authorize`) / create / access-token |
 | 409 | `oauth_app_in_use` | admin DELETE, with `credential_count` |
 | 409 | `oauth_app_name_taken` | admin create / rename to an existing name |
 

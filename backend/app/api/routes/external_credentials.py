@@ -24,6 +24,7 @@ from app.models.credentials.desktop_credential import (
     DesktopCredentialMaterializeResponse,
     DesktopOAuthAuthorizeResponse,
     DesktopOAuthCredentialCreate,
+    DesktopOAuthReauthorize,
 )
 from app.services.credentials.desktop_credential_service import (
     DesktopCredentialError,
@@ -156,16 +157,25 @@ async def reauthorize_oauth_credential(
     current_user: CurrentUser,
     client_claims: CurrentClientClaims,
     credential_id: uuid.UUID,
+    body: DesktopOAuthReauthorize | None = None,
 ) -> DesktopOAuthAuthorizeResponse:
-    """Start a new Google authorization for a credential the caller owns.
+    """Start a new authorization for a credential the caller owns.
 
-    Errors carry ``detail = {"code", "message"}``: 404 ``credential_not_found``
-    (missing or not owned), 422 ``unsupported_type``, 503 ``oauth_not_configured``.
+    The optional body ``{"oauth_app_id"}`` chooses the OAuth Application of an
+    ``oauth2_app`` record that has none (or, while no token is stored, replaces
+    it). Errors carry ``detail = {"code", "message"}``: 404
+    ``credential_not_found`` (missing or not owned), 422 ``unsupported_type``,
+    503 ``oauth_not_configured``, 422 ``oauth_app_required`` /
+    ``oauth_app_not_found`` / ``oauth_app_mismatch``, 409 ``oauth_app_disabled``.
     """
     client_id = _desktop_client_id(session, client_claims)
     try:
         return await DesktopOAuthService.reauthorize_oauth_credential(
-            session, current_user, client_id, credential_id
+            session,
+            current_user,
+            client_id,
+            credential_id,
+            body.oauth_app_id if body else None,
         )
     except DesktopCredentialError as e:
         raise _http_error(e) from None

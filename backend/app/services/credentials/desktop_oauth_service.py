@@ -233,10 +233,15 @@ class DesktopOAuthService:
         user: User,
         client_id: str,
         credential_id: uuid.UUID,
+        oauth_app_id: uuid.UUID | None = None,
     ) -> DesktopOAuthAuthorizeResponse:
         """Start a new authorization for an OAuth credential the caller owns.
 
-        A share does not count: only the owner can authorize.
+        A share does not count: only the owner can authorize. For
+        ``oauth2_app``, ``oauth_app_id`` chooses the application of a record
+        that has none (bundle placeholder, CLI draft) or, while no token is
+        stored, replaces it; a different one with a token is 422
+        ``oauth_app_mismatch``.
         """
         DesktopOAuthService._start_request(
             session, user, client_id, scope="oauth", limit=AUTHORIZE_LIMIT_PER_MINUTE
@@ -246,6 +251,15 @@ class DesktopOAuthService:
             raise _not_found()
         if credential.type.value not in REFRESHABLE_OAUTH_TYPES:
             raise _unsupported_type(credential.type)
+        if credential.type == CredentialType.OAUTH2_APP and oauth_app_id is not None:
+            try:
+                CredentialsService.select_oauth_app_for_authorize(
+                    session, credential, oauth_app_id
+                )
+            except OAuthAppError as e:
+                raise DesktopCredentialError(
+                    e.status_code, e.message, code=e.code
+                ) from None
         _require_oauth_configured(session, credential.type, credential.oauth_app_id)
         return await DesktopOAuthService._authorize(
             session, user, client_id, credential, created=False

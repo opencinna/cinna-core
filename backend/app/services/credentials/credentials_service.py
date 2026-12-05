@@ -2489,12 +2489,15 @@ If you need credentials for integrations (email, APIs, databases), ask the user 
         return db_credential
 
     @staticmethod
-    def validate_oauth_app_choice(session: Session, raw_app_id: object) -> uuid.UUID:
+    def validate_oauth_app_choice(
+        session: Session, raw_app_id: object, *, disabled_status_code: int = 422
+    ) -> uuid.UUID:
         """The usable OAuth Application id posted in ``credential_data.oauth_app_id``.
 
         Raises:
-            OAuthAppError: 422 ``oauth_app_required`` / ``oauth_app_not_found``
-                / ``oauth_app_disabled``.
+            OAuthAppError: 422 ``oauth_app_required`` / ``oauth_app_not_found``;
+                ``oauth_app_disabled`` with ``disabled_status_code`` (422 on the
+                web save path, 409 from the desktop authorize flow).
         """
         from app.services.credentials.oauth_app_service import (
             OAuthAppError,
@@ -2512,7 +2515,7 @@ If you need credentials for integrations (email, APIs, databases), ask the user 
                     "The selected OAuth application does not exist",
                 )
         return OAuthAppService.require_usable(
-            session, app_id, disabled_status_code=422
+            session, app_id, disabled_status_code=disabled_status_code
         ).id
 
     @staticmethod
@@ -2542,6 +2545,43 @@ If you need credentials for integrations (email, APIs, databases), ask the user 
             session, raw_app_id
         )
         return payload
+
+    @staticmethod
+    def select_oauth_app_for_authorize(
+        session: Session, credential: Credential, raw_app_id: object
+    ) -> None:
+        """Apply an app chosen at authorize time to an ``oauth2_app`` credential.
+
+        Same rule as ``_apply_oauth_app_update`` (the app may change only while
+        no access token is stored), but a refused change raises instead of
+        being ignored. Commits when the app is stored.
+
+        Raises:
+            OAuthAppError: 422 ``oauth_app_required`` / ``oauth_app_not_found``
+                (no app on the record and none valid posted), 409
+                ``oauth_app_disabled`` or 422 ``oauth_app_mismatch`` (a different app while a
+                token exists).
+        """
+        from app.services.credentials.oauth_app_service import OAuthAppError
+
+        if raw_app_id in (None, ""):
+            return
+        if str(raw_app_id) == str(credential.oauth_app_id):
+            return
+        stored = CredentialsService.decrypt_credential_data(
+            session=session, credential=credential
+        )
+        if credential.oauth_app_id is not None and stored.get("access_token"):
+            raise OAuthAppError(
+                "oauth_app_mismatch", 422,
+                "This credential is already authorized with another OAuth application",
+            )
+        credential.oauth_app_id = CredentialsService.validate_oauth_app_choice(
+            session, raw_app_id, disabled_status_code=409
+        )
+        session.add(credential)
+        session.commit()
+        session.refresh(credential)
 
     @staticmethod
     def write_credential_data(credential: Credential, credential_data: dict) -> None:

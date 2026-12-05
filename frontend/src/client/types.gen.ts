@@ -5371,6 +5371,9 @@ export type DesktopCredentialListItem = {
     agent_api?: (DesktopAgentApiKeyFacts | null);
     oauth_status?: ('pending_authorization' | 'ready' | 'reauth_required' | 'app_disabled' | null);
     granted_user_email?: (string | null);
+    granted_user_name?: (string | null);
+    oauth_app_id?: (string | null);
+    oauth_app_name?: (string | null);
     file_facts?: (DesktopFileFacts | null);
 };
 
@@ -5454,6 +5457,14 @@ export type DesktopOAuthCredentialCreate = {
     oauth_app_id?: (string | null);
     name?: (string | null);
     service_uri?: (string | null);
+};
+
+/**
+ * Optional body of the re-authorize call: the OAuth Application to use
+ * for an ``oauth2_app`` credential that has none yet.
+ */
+export type DesktopOAuthReauthorize = {
+    oauth_app_id?: (string | null);
 };
 
 export type DeviceInput = {
@@ -14110,6 +14121,7 @@ export type ExternalCreateOauthCredentialResponse = (DesktopOAuthAuthorizeRespon
 
 export type ExternalReauthorizeOauthCredentialData = {
     credentialId: string;
+    requestBody?: (DesktopOAuthReauthorize | null);
 };
 
 export type ExternalReauthorizeOauthCredentialResponse = (DesktopOAuthAuthorizeResponse);

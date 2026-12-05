@@ -21,6 +21,7 @@ Business logic: [OAuth Credentials](oauth_credentials.md). Parent: [Agent Creden
 - `OAuthCallbackResponse.provider_name` is "Google" or the application's name.
 - `oauth_status(data, app_enabled=True)` can return `app_disabled`; metadata adds `identity` and `oauth_app`.
 - Refresh of a disabled application: outcome `failed` / `app_disabled`, no network call, blob untouched. `issue_access_token` raises 409 `oauth_app_disabled`.
+- Refresh stores the token response's `scope` when present. `invalid_client` (400/401, non-Google providers only) raises `OAuthRefreshError(REFRESH_ERROR_PROVIDER)` (cooldown, not reauth). After a token response that raced a save, `OAuthRefreshService` re-decrypts the credential: unchanged `refresh_token` -> response merged onto the current data; changed -> discarded.
 - Provider calls go through `provider_http_client()`; bodies are read with `request_capped` (userinfo 16 KiB, token 64 KiB).
 
 ## Authorization State and Callback

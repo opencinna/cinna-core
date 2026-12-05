@@ -41,6 +41,8 @@ GOOGLE_TOKEN_TIMEOUT_SECONDS = OAUTH_TOKEN_TIMEOUT_SECONDS
 # OAuth error codes meaning the refresh token is no longer usable.
 REAUTH_ERRORS = {"invalid_grant", "unauthorized_client"}
 GOOGLE_REAUTH_ERRORS = REAUTH_ERRORS
+# The client (not the grant) was rejected; never a reauthorization case.
+INVALID_CLIENT_ERROR = "invalid_client"
 # Largest userinfo body accepted from an OAuth Application.
 USERINFO_MAX_BYTES = 16 * 1024
 TOKEN_RESPONSE_MAX_BYTES = 64 * 1024
@@ -818,6 +820,25 @@ class OAuthCredentialsService:
                     REFRESH_ERROR_REAUTH_REQUIRED,
                     f"{name} rejected the refresh token ({error_code}); re-authorization required",
                 )
+            if (
+                status in (400, 401)
+                and error_code == INVALID_CLIENT_ERROR
+                and provider.kind != "google"
+            ):
+                # The app's client credentials were rejected (secret
+                # regenerated, client archived): the user's grant is fine, so
+                # this stays a provider error (cooldown), not reauth.
+                logger.warning(
+                    "OAuth Application %s: token endpoint rejected its client "
+                    "credentials (invalid_client)",
+                    provider.app_id,
+                )
+                raise OAuthRefreshError(
+                    REFRESH_ERROR_PROVIDER,
+                    f"{name} rejected the OAuth application's client credentials "
+                    "(invalid_client). An administrator must check the OAuth "
+                    "application's client credentials.",
+                )
             detail = f": {error_code}" if error_code else ""
             raise OAuthRefreshError(
                 REFRESH_ERROR_PROVIDER,
@@ -861,6 +882,8 @@ class OAuthCredentialsService:
         new_refresh_token = token_data.get("refresh_token")
         if new_refresh_token:
             credential_data["refresh_token"] = new_refresh_token
+        if token_data.get("scope"):
+            credential_data["scope"] = token_data["scope"]
         for field in REFRESH_ERROR_FIELDS:
             credential_data.pop(field, None)
         return credential_data

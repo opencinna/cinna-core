@@ -102,6 +102,13 @@ class DesktopCredentialListItem(SQLModel):
     # The account the credential was authorized for. Null for non-OAuth
     # types, before authorization, and when ``local_use_allowed`` is false.
     granted_user_email: str | None = None
+    # The granted account's display name; same nullability as the email.
+    granted_user_name: str | None = None
+    # ``oauth2_app`` only; null for every other type. ``oauth_app_id`` is null
+    # while the record has no application (placeholder, CLI draft): Desktop
+    # then sends one to the re-authorize call. ``oauth_app_name`` is null with it.
+    oauth_app_id: uuid.UUID | None = None
+    oauth_app_name: str | None = None
     # ``file`` credentials only: the stored file's {filename, size, sha256}. Null
     # for other types, an empty draft, and when ``local_use_allowed`` is false.
     file_facts: DesktopFileFacts | None = None
@@ -144,6 +151,15 @@ class DesktopCredentialMaterializeResponse(SQLModel):
     # Always null: issued keys bind identity to the key, connections are never
     # delivered to a device. Kept so existing Desktop clients parse.
     owner_identity: dict[str, Any] | None = None
+
+
+class DesktopOAuthReauthorize(SQLModel):
+    """Optional body of the re-authorize call: the OAuth Application to use
+    for an ``oauth2_app`` credential that has none yet."""
+
+    # A string so a malformed id reaches the service and answers the coded 422
+    # ``oauth_app_not_found`` instead of a validation-error list.
+    oauth_app_id: str | None = None
 
 
 class DesktopOAuthCredentialCreate(SQLModel):

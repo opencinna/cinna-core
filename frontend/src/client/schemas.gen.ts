@@ -23282,6 +23282,40 @@ export const DesktopCredentialListItemSchema = {
             ],
             title: 'Granted User Email'
         },
+        granted_user_name: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Granted User Name'
+        },
+        oauth_app_id: {
+            anyOf: [
+                {
+                    type: 'string',
+                    format: 'uuid'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Oauth App Id'
+        },
+        oauth_app_name: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Oauth App Name'
+        },
         file_facts: {
             anyOf: [
                 {
@@ -23610,6 +23644,26 @@ export const DesktopOAuthCredentialCreateSchema = {
     title: 'DesktopOAuthCredentialCreate',
     description: `Create an OAuth credential (Google or \`\`oauth2_app\`\`) from a Desktop
 client (then authorize it).`
+} as const;
+
+export const DesktopOAuthReauthorizeSchema = {
+    properties: {
+        oauth_app_id: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Oauth App Id'
+        }
+    },
+    type: 'object',
+    title: 'DesktopOAuthReauthorize',
+    description: `Optional body of the re-authorize call: the OAuth Application to use
+for an \`\`oauth2_app\`\` credential that has none yet.`
 } as const;
 
 export const DeviceInputSchema = {

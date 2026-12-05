@@ -12381,12 +12381,17 @@ export class ExternalService {
     
     /**
      * Reauthorize Oauth Credential
-     * Start a new Google authorization for a credential the caller owns.
+     * Start a new authorization for a credential the caller owns.
      *
-     * Errors carry ``detail = {"code", "message"}``: 404 ``credential_not_found``
-     * (missing or not owned), 422 ``unsupported_type``, 503 ``oauth_not_configured``.
+     * The optional body ``{"oauth_app_id"}`` chooses the OAuth Application of an
+     * ``oauth2_app`` record that has none (or, while no token is stored, replaces
+     * it). Errors carry ``detail = {"code", "message"}``: 404
+     * ``credential_not_found`` (missing or not owned), 422 ``unsupported_type``,
+     * 503 ``oauth_not_configured``, 422 ``oauth_app_required`` /
+     * ``oauth_app_not_found`` / ``oauth_app_mismatch``, 409 ``oauth_app_disabled``.
      * @param data The data for the request.
      * @param data.credentialId
+     * @param data.requestBody
      * @returns DesktopOAuthAuthorizeResponse Successful Response
      * @throws ApiError
      */
@@ -12397,6 +12402,8 @@ export class ExternalService {
             path: {
                 credential_id: data.credentialId
             },
+            body: data.requestBody,
+            mediaType: 'application/json',
             errors: {
                 422: 'Validation Error'
             }

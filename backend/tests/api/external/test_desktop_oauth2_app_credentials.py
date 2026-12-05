@@ -9,12 +9,15 @@ from unittest.mock import patch
 
 import pytest
 from fastapi.testclient import TestClient
+from sqlmodel import Session
 
 from app.core.config import settings
+from app.models import Credential
 from tests.stubs.socketio_stub import StubSocketIOConnector
 from tests.utils.desktop_credentials import (
     DESKTOP_CREDENTIALS_URL,
     MATERIALIZE_URL,
+    create_credential_via_api,
     desktop_session,
     list_desktop_credentials,
 )
@@ -22,9 +25,11 @@ from tests.utils.oauth_app import (
     AUTHORIZE_URL,
     GRANT_ACCESS,
     GRANT_REFRESH,
+    create_oauth2_app_credential,
     create_oauth_app,
     fake_provider,
     google_unconfigured,
+    odoo_userinfo,
     post_oauth_callback,
     query_of,
     update_oauth_app,
@@ -222,3 +227,166 @@ def test_materialize_and_token_refuse_a_disabled_app(
     for r in (token, reauth):
         assert r.status_code == 409, (r.request.url, r.text)
         assert r.json()["detail"]["code"] == "oauth_app_disabled"
+
+
+# ── Reauthorize with an app choice / list app facts ──────────────────────────
+
+UNKNOWN_ID = "00000000-0000-4000-8000-000000000001"
+
+
+def _appless(client, uh, su, db) -> str:
+    """An owned oauth2_app record with no application, like a bundle placeholder
+    or CLI draft (no API creates one: the column is cleared directly)."""
+    app = create_oauth_app(client, su)
+    cid = create_oauth2_app_credential(client, uh, app["id"])["id"]
+    row = db.get(Credential, uuid.UUID(cid))
+    row.oauth_app_id = None
+    db.add(row)
+    db.commit()
+    return cid
+
+
+def _reauth(client, dh, cid, body=None):
+    return client.post(f"{DESKTOP_CREDENTIALS_URL}/{cid}/oauth/authorize", headers=dh, json=body)
+
+
+def test_authorize_without_app_needs_a_body_and_validates_the_choice(
+    client: TestClient, superuser_token_headers, db: Session
+) -> None:
+    """
+    1. appless record: no body / {} → 422 oauth_app_required
+    2. unknown id → 422 oauth_app_not_found; malformed id → 422 (validation)
+    3. valid app → 200, app stored on the record (list shows it), URL points at it
+    """
+    su = superuser_token_headers
+    app = create_oauth_app(client, su)
+    _, uh = create_random_user_with_headers(client)
+    dh, _ = desktop_session(client, uh)
+    cid = _appless(client, uh, su, db)
+
+    with fake_provider():
+        for body in (None, {}):
+            r = _reauth(client, dh, cid, body)
+            assert r.status_code == 422, r.text
+            assert r.json()["detail"]["code"] == "oauth_app_required"
+
+        r = _reauth(client, dh, cid, {"oauth_app_id": UNKNOWN_ID})
+        assert r.status_code == 422, r.text
+        assert r.json()["detail"]["code"] == "oauth_app_not_found"
+
+        # A malformed id is rejected by request validation (list-shaped detail,
+        # not the {"code"} object the contract note describes).
+        r = _reauth(client, dh, cid, {"oauth_app_id": "not-a-uuid"})
+        assert r.status_code == 422, r.text
+
+        r = _reauth(client, dh, cid, {"oauth_app_id": app["id"]})
+        assert r.status_code == 200, r.text
+        assert r.json()["authorization_url"].startswith(AUTHORIZE_URL)
+        item = _item(list_desktop_credentials(client, dh), cid)
+        assert item["oauth_app_id"] == app["id"]
+        assert item["oauth_app_name"] == app["name"]
+
+
+def test_authorize_choosing_a_disabled_app_is_409_and_leaves_the_record_appless(
+    client: TestClient, superuser_token_headers, db: Session
+) -> None:
+    su = superuser_token_headers
+    disabled = create_oauth_app(client, su, enabled=False)
+    _, uh = create_random_user_with_headers(client)
+    dh, _ = desktop_session(client, uh)
+    cid = _appless(client, uh, su, db)
+
+    with fake_provider():
+        r = _reauth(client, dh, cid, {"oauth_app_id": disabled["id"]})
+        assert r.status_code == 409, r.text
+        assert r.json()["detail"]["code"] == "oauth_app_disabled"
+    assert _item(list_desktop_credentials(client, dh), cid)["oauth_app_id"] is None
+
+
+def test_authorize_with_an_app_same_is_noop_different_depends_on_stored_token(
+    client: TestClient, superuser_token_headers
+) -> None:
+    """
+    1. Pending record (no token): same id → 200 no-op; another id → app replaced
+    2. After the callback stored a token: another id → 422 oauth_app_mismatch,
+       the same id → 200; the app on the record is unchanged
+    """
+    su = superuser_token_headers
+    first = create_oauth_app(client, su)
+    second = create_oauth_app(client, su)
+    _, uh = create_random_user_with_headers(client)
+    dh, _ = desktop_session(client, uh)
+
+    with fake_provider():
+        r = _create(client, dh, first["id"])
+        cid = r.json()["credential_id"]
+
+        assert _reauth(client, dh, cid, {"oauth_app_id": first["id"]}).status_code == 200
+        assert _item(list_desktop_credentials(client, dh), cid)["oauth_app_id"] == first["id"]
+
+        r = _reauth(client, dh, cid, {"oauth_app_id": second["id"]})
+        assert r.status_code == 200, r.text
+        assert _item(list_desktop_credentials(client, dh), cid)["oauth_app_id"] == second["id"]
+
+        r = _reauth(client, dh, cid, {"oauth_app_id": second["id"]})
+        cb = post_oauth_callback(client, query_of(r.json()["authorization_url"])["state"][0])
+        assert cb.status_code == 200, cb.text
+
+        r = _reauth(client, dh, cid, {"oauth_app_id": first["id"]})
+        assert r.status_code == 422, r.text
+        assert r.json()["detail"]["code"] == "oauth_app_mismatch"
+        assert _reauth(client, dh, cid, {"oauth_app_id": second["id"]}).status_code == 200
+        assert _item(list_desktop_credentials(client, dh), cid)["oauth_app_id"] == second["id"]
+
+
+def test_authorize_body_is_ignored_for_google_credentials(
+    client: TestClient, superuser_token_headers
+) -> None:
+    """A non-oauth2_app type never inspects the body (no app validation error)."""
+    _, uh = create_random_user_with_headers(client)
+    dh, _ = desktop_session(client, uh)
+    cid = create_credential_via_api(
+        client, uh, "gmail_oauth", {}, name="g-cred"
+    )["id"]
+    r = _reauth(client, dh, cid, {"oauth_app_id": UNKNOWN_ID})
+    # Google is unconfigured here: the failure is the Google one, not an app one.
+    assert r.status_code == 503, r.text
+    assert r.json()["detail"]["code"] == "oauth_not_configured"
+
+
+def test_list_exposes_app_id_name_and_granted_user_name(
+    client: TestClient, superuser_token_headers, db: Session
+) -> None:
+    """
+    1. Appless oauth2_app: oauth_app_id / oauth_app_name / granted_user_name null
+    2. Pending with app: id + name set, granted_user_name still null
+    3. After the callback: granted_user_name is the provider's userinfo name
+    4. A non-oauth2_app credential carries null for all three
+    """
+    su = superuser_token_headers
+    app = create_oauth_app(client, su)
+    _, uh = create_random_user_with_headers(client)
+    dh, _ = desktop_session(client, uh)
+    appless = _appless(client, uh, su, db)
+    plain = create_credential_via_api(
+        client, uh, "api_token", {"api_token_type": "bearer", "api_token_template": "Authorization: Bearer {TOKEN}", "api_token": "sk-test"}
+    )["id"]
+
+    with fake_provider():
+        cid = _create(client, dh, app["id"]).json()["credential_id"]
+        items = list_desktop_credentials(client, dh)
+        for key in ("oauth_app_id", "oauth_app_name", "granted_user_name"):
+            assert _item(items, appless)[key] is None
+            assert _item(items, plain)[key] is None
+        pending = _item(items, cid)
+        assert pending["oauth_app_id"] == app["id"]
+        assert pending["oauth_app_name"] == app["name"]
+        assert pending["granted_user_name"] is None
+
+        r = _reauth(client, dh, cid)
+        cb = post_oauth_callback(client, query_of(r.json()["authorization_url"])["state"][0])
+        assert cb.status_code == 200, cb.text
+
+    granted = _item(list_desktop_credentials(client, dh), cid)
+    assert granted["granted_user_name"] == odoo_userinfo()["name"]
+    assert granted["oauth_app_name"] == app["name"]

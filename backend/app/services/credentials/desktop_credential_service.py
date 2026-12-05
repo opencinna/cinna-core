@@ -384,6 +384,22 @@ class DesktopCredentialService:
         )
 
         app_state = DesktopCredentialService._oauth_app_state(session, visible)
+        app_ids = {
+            c.oauth_app_id
+            for c in visible
+            if c.type == CredentialType.OAUTH2_APP and c.oauth_app_id
+        }
+        app_names: dict[uuid.UUID, str] = (
+            dict(
+                session.exec(
+                    select(OAuthApp.id, OAuthApp.name).where(
+                        OAuthApp.id.in_(list(app_ids))  # type: ignore[attr-defined]
+                    )
+                ).all()
+            )
+            if app_ids
+            else {}
+        )
         metadata = [
             DesktopCredentialService._list_metadata(
                 c,
@@ -427,6 +443,19 @@ class DesktopCredentialService:
                     granted_user_email=(
                         data.get("granted_user_email")
                         if is_oauth and meta["local_use_allowed"]
+                        else None
+                    ),
+                    granted_user_name=(
+                        data.get("granted_user_name")
+                        if is_oauth and meta["local_use_allowed"]
+                        else None
+                    ),
+                    oauth_app_id=(
+                        c.oauth_app_id if c.type == CredentialType.OAUTH2_APP else None
+                    ),
+                    oauth_app_name=(
+                        app_names.get(c.oauth_app_id)
+                        if c.type == CredentialType.OAUTH2_APP and c.oauth_app_id
                         else None
                     ),
                     file_facts=(

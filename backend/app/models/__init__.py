@@ -226,6 +226,7 @@ from .credentials.desktop_credential import (
     DesktopMaterializedCredential,
     DesktopOAuthAuthorizeResponse,
     DesktopOAuthCredentialCreate,
+    DesktopOAuthReauthorize,
 )
 from .bundles.agent_bundle import (
     AgentBundle,
@@ -1454,6 +1455,7 @@ __all__ = [
     "DesktopMaterializedCredential",
     "DesktopOAuthAuthorizeResponse",
     "DesktopOAuthCredentialCreate",
+    "DesktopOAuthReauthorize",
     "CredentialShareCreate",
     "CredentialSharesPublic",
     "SharedCredentialPublic",

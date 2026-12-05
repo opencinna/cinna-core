@@ -9,7 +9,9 @@ Refresh answers come from :class:`RotatingRefresh`: every refresh issues a new
 access/refresh pair (``odoo-access-r1`` / ``odoo-refresh-r1``, ...), so each
 request proves which refresh token the previous one stored.
 """
+import json
 import time
+import uuid
 from unittest.mock import patch
 
 import httpx
@@ -17,7 +19,9 @@ import pytest
 from fastapi.testclient import TestClient
 from sqlmodel import Session
 
+from app.core import security
 from app.core.config import settings
+from app.models import Credential
 from tests.stubs.environment_adapter_stub import EnvironmentTestAdapter
 from tests.stubs.socketio_stub import StubSocketIOConnector
 from tests.utils.agent import create_agent_via_api, get_agent
@@ -303,3 +307,118 @@ def test_access_token_for_never_authorized_credential_is_409(
     assert r.status_code == 409, r.text
     assert r.json()["detail"]["code"] == "reauthorization_required"
     assert fake.requests == []
+
+
+# ── invalid_client, scope, concurrent-save merge ─────────────────────────────
+
+
+@pytest.mark.parametrize("status", [400, 401])
+def test_invalid_client_is_a_provider_error_with_an_admin_message(
+    client: TestClient, ctx: Ctx, status: int
+) -> None:
+    """A rejected client secret is the app's fault, not the grant's: cooldown
+    (provider_error, 502), status stays ready, the message names the app."""
+    with fake_provider() as fake:
+        fake.refresh_answer = (status, {"error": "invalid_client"})
+        app, cred = _granted(client, ctx, fake, expires_in=-30)
+        link_credential_to_agent(client, ctx.headers, ctx.agent["id"], cred["id"])
+
+        r = _access_token(client, ctx, cred["id"])
+        assert r.status_code == 502, r.text
+        assert r.json()["detail"]["code"] == "provider_error"
+        assert len(fake.token_calls("refresh_token")) == 1
+
+    meta = get_oauth_metadata(client, ctx.headers, cred["id"])
+    assert meta["status"] == "ready" and meta["needs_reauthorization"] is False
+    assert meta["refresh_error"] == (
+        f"{app['name']} rejected the OAuth application's client credentials "
+        "(invalid_client). An administrator must check the OAuth application's "
+        "client credentials."
+    )
+
+
+def test_refresh_stores_the_scope_from_the_response(
+    client: TestClient, ctx: Ctx, db: Session
+) -> None:
+    with fake_provider() as fake:
+        _app, cred = _granted(client, ctx, fake, expires_in=3600)
+        assert _stored(db, cred["id"])["scope"] == "all"
+        fake.refresh_answer = (
+            200,
+            odoo_token_response(access_token="odoo-access-s", scope="read write"),
+        )
+        r = client.post(f"{API}/credentials/{cred['id']}/oauth/refresh", headers=ctx.headers)
+        assert r.status_code == 200, r.text
+
+    assert _stored(db, cred["id"])["scope"] == "read write"
+
+
+def _concurrent_save(db: Session, credential_id: str, **changes):
+    """Rewrite the stored blob as another request would (during the provider call)."""
+    row = db.get(Credential, uuid.UUID(credential_id))
+    data = json.loads(security.decrypt_field(row.encrypted_data))
+    data.update(changes)
+    row.encrypted_data = security.encrypt_field(json.dumps(data))
+    db.add(row)
+    db.commit()
+
+
+def _stored(db: Session, credential_id: str) -> dict:
+    db.expire_all()
+    row = db.get(Credential, uuid.UUID(credential_id))
+    return json.loads(security.decrypt_field(row.encrypted_data))
+
+
+def test_concurrent_save_with_same_refresh_token_keeps_the_rotated_token(
+    client: TestClient, ctx: Ctx, db: Session
+) -> None:
+    """
+    1. The provider rotates the refresh token; meanwhile another save changes a
+       different field but keeps the refresh token this refresh used
+    2. The response is applied onto the CURRENT data: rotated tokens stored,
+       the concurrent change preserved; the next refresh uses the rotated token
+    """
+    with fake_provider() as fake:
+        _app, cred = _granted(client, ctx, fake, expires_in=3600)
+        rotating = RotatingRefresh()
+
+        def answer(request: httpx.Request) -> httpx.Response:
+            _concurrent_save(db, cred["id"], concurrent_marker="kept")
+            return rotating(request)
+
+        fake.refresh_answer = answer
+        r = client.post(f"{API}/credentials/{cred['id']}/oauth/refresh", headers=ctx.headers)
+        assert r.status_code == 200, r.text
+
+        stored = _stored(db, cred["id"])
+        assert stored["refresh_token"] == "odoo-refresh-r1"
+        assert stored["access_token"] == "odoo-access-r1"
+        assert stored["concurrent_marker"] == "kept"
+
+        fake.refresh_answer = rotating
+        client.post(f"{API}/credentials/{cred['id']}/oauth/refresh", headers=ctx.headers)
+        assert fake.token_calls("refresh_token")[-1].form["refresh_token"] == "odoo-refresh-r1"
+
+
+def test_concurrent_new_grant_discards_the_stale_refresh_response(
+    client: TestClient, ctx: Ctx, db: Session
+) -> None:
+    """A re-authorization landed during the call (different refresh token): the
+    stale response is dropped and the new grant's tokens survive."""
+    with fake_provider() as fake:
+        _app, cred = _granted(client, ctx, fake, expires_in=3600)
+        rotating = RotatingRefresh()
+
+        def answer(request: httpx.Request) -> httpx.Response:
+            _concurrent_save(
+                db, cred["id"],
+                refresh_token="odoo-refresh-new-grant", access_token="odoo-access-new-grant",
+            )
+            return rotating(request)
+
+        fake.refresh_answer = answer
+        client.post(f"{API}/credentials/{cred['id']}/oauth/refresh", headers=ctx.headers)
+
+        stored = _stored(db, cred["id"])
+        assert stored["refresh_token"] == "odoo-refresh-new-grant"
+        assert stored["access_token"] == "odoo-access-new-grant"

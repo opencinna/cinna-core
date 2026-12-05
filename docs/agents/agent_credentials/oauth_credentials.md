@@ -123,13 +123,13 @@ With the 30-minute threshold and 10-minute sweep, a token in a running environme
 
 ### Concurrency
 
-A refresh takes a per-credential in-process lock plus a Postgres advisory lock (non-blocking try-lock, re-read after acquiring), so concurrent triggers on one or many workers refresh once. If another worker holds the lock for ~5 s the caller proceeds with the current token. If the owner re-authorizes while a refresh is in flight, the stale refresh result is dropped.
+A refresh takes a per-credential in-process lock plus a Postgres advisory lock (non-blocking try-lock, re-read after acquiring), so concurrent triggers on one or many workers refresh once. If another worker holds the lock for ~5 s the caller proceeds with the current token. If the data changed while a refresh was in flight, the provider's response is still applied (providers such as Odoo revoke the grant on replay) when the stored `refresh_token` is unchanged, merged onto the current data; if the owner re-authorized (a different `refresh_token`), the stale response is discarded.
 
 ### Failure States
 
 - **`reauth_required`** - no refresh token, or Google answered `invalid_grant` / `unauthorized_client`. Automatic attempts (sync, stream, sweep, container endpoint) stop until the owner re-authorizes or manually refreshes. Re-authorization (the OAuth callback rebuilds the stored data) clears the error.
 - **`app_disabled`** (`oauth2_app`) - the application is disabled: automatic refresh returns `failed` without a network call and writes nothing to the stored tokens.
-- **`provider_error`** - Google 5xx, timeout or network failure. Retried after a 60 s cooldown (`OAUTH_REFRESH_COOLDOWN_SECONDS`).
+- **`provider_error`** - Google 5xx, timeout or network failure; for an `oauth2_app`, also `invalid_client` (400/401) from the token endpoint, with a message telling an administrator to check the application's client credentials (the user's grant is fine, so no reauthorization). Retried after a 60 s cooldown (`OAUTH_REFRESH_COOLDOWN_SECONDS`).
 - Failures never block streaming or syncing: the stale token is pushed as-is and the error is recorded on the credential.
 - Known gap: `mcp_provider` `oauth_dcr` refresh has no failure cooldown; a failing one is retried on every sync, start and stream.
 
