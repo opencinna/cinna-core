@@ -32,7 +32,7 @@ installed. An `oauth2_app` slot now finds its OAuth application by the slot URI.
   `type`, optional `description`, as a skill's `credentials:`). Unknown keys are
   ignored at both levels. Pointed at from `kit.json` → `plugin_schema`.
 - **`templates/agent/scripts/cinna_credentials.py`** (`HELPER_VERSION` 1.30.0 →
-  1.35.0) — `access_token(credential_id, *, min_ttl=300) -> str`, the same
+  1.35.1) — `access_token(credential_id, *, min_ttl=300) -> str`, the same
   signature, clamp (0..1800) and error codes as the cloud SDK's
   `credentials.access_token`. It returns the delivered token while it has more
   than `min_ttl` left, else asks Cinna Desktop
@@ -53,7 +53,8 @@ installed. An `oauth2_app` slot now finds its OAuth application by the slot URI.
   `CINNA_CREDENTIALS_PATH` → `CINNA_SLOTS_FILE`, `CINNA_CREDENTIALS_URL` →
   `CINNA_SLOTS_BROKER_URL`, `CINNA_CREDENTIALS_TOKEN` → `CINNA_SLOTS_BEARER`,
   `CINNA_CREDENTIALS_TOKEN_URL` → `CINNA_SLOTS_REFRESH_URL`,
-  `CINNA_CREDENTIALS_SCRATCH` → `CINNA_SLOTS_SCRATCH`.
+  `CINNA_CREDENTIALS_SCRATCH` → `CINNA_SLOTS_SCRATCH`. The reader of the new names
+  ships as helper 1.35.1.
 - **`guides/04-credentials.md`** — §4 names those variables and shows OAuth use in the agent's scripts
   (`require_credential` + `access_token`) and in a skill script
   (`from core.cinna_api import credentials`, `credentials.require_slot(...)`
@@ -72,12 +73,14 @@ installed. An `oauth2_app` slot now finds its OAuth application by the slot URI.
 
 An older helper has no `access_token`, so a script calling it fails with
 `AttributeError`; a host that serves `CINNA_SLOTS_REFRESH_URL` should ask for
-the helper to be updated (`HELPER_VERSION` 1.35.0 or newer). An older helper reads
+the helper to be updated (`HELPER_VERSION` 1.35.1 or newer). An older helper reads
 only the `CINNA_CREDENTIALS_*` names, so a host serves it only by setting those
 too, and they reach it only where the engine does not scrub them. A helper without
 the new names cannot see a lock set only through them (or one whose old names are
 scrubbed): it falls through to the credential files, the environment and `.env`. A
 host must therefore not treat an agent as locked until its helper has been updated.
+A host that needs the `CINNA_SLOTS_*` names, to see a lock or to refresh under an
+engine that scrubs the environment, should require `HELPER_VERSION` 1.35.1 or newer.
 A host on an older core gets a 404 from `/oauth-apps/match` and keeps letting the
 user pick the application.
 

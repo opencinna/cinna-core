@@ -63,7 +63,7 @@ content sync, frontend surfaces, and tests.
   `<LocalAgentKitCard />` on the Interface tab
 - `frontend/nginx.conf` — `location ~ ^/agent-start(/|$)` proxy block
 
-#### The credential reader (`templates/agent/scripts/cinna_credentials.py`, `HELPER_VERSION` 1.30.0)
+#### The credential reader (`templates/agent/scripts/cinna_credentials.py`, `HELPER_VERSION` 1.35.1)
 
 Ships in every agent folder and is copied to `knowledge/local-kit/` by the sync. Besides the
 file chain (`CINNA_SLOTS_FILE`, older `CINNA_CREDENTIALS_PATH`; `credentials/credentials.json`, legacy root object,

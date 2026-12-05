@@ -60,7 +60,7 @@
 
 - `docs/local_agent_kit/templates/agent/scripts/cinna_credentials.py` (mirrored to
   `backend/app/env-templates/platform-knowledge-env/app/workspace/knowledge/local-kit/templates/agent/scripts/cinna_credentials.py`
-  by `sync_platform_knowledge.py`) — `HELPER_VERSION = "1.29.1"` (kit contract 1.29.0 adds the Credentials Lock broker reader, below, and 1.29.1 stops it re-creating the scratch root; 1.23.0: an `api_token` slot from env/`.env` also gets `http_header_name` / `http_header_value`, derived as core's `_process_api_token_credential` does; `api_token_headers(slot)`). Reads, in order:
+  by `sync_platform_knowledge.py`) — `HELPER_VERSION = "1.35.1"` (1.35.1 reads the `CINNA_SLOTS_*` names; kit contract 1.29.0 adds the Credentials Lock broker reader, below, and 1.29.1 stops it re-creating the scratch root; 1.23.0: an `api_token` slot from env/`.env` also gets `http_header_name` / `http_header_value`, derived as core's `_process_api_token_credential` does; `api_token_headers(slot)`). Reads, in order:
   `CINNA_SLOTS_FILE`, else the older `CINNA_CREDENTIALS_PATH` (if set), then `credentials/credentials.json` (array or `{"credentials":
   [...]}` envelope), then the legacy root object, then environment variables, then
   `credentials/.env`. `by_slot` / `require_slot` match on `service_uri` only, never on name or
@@ -102,7 +102,8 @@ unchanged: the cloud never sets these variables.
   `required=False`; the helper's `main()` prints the error once and returns 1 instead of
   asking per slot.
 - A host that locks a folder must refuse when its helper reports a `HELPER_VERSION` older
-  than 1.29.0 (see the kit `CHANGELOG.md`).
+  than 1.29.0, and than 1.35.1 when it sets the lock through the `CINNA_SLOTS_*` names (see
+  the kit `CHANGELOG.md`).
 
 ### Migrations
 
