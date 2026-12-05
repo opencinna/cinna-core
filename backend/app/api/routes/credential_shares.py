@@ -51,6 +51,7 @@ def _credential_to_public(session, credential: Credential) -> CredentialPublic:
         group_share_count=CredentialShareService.get_group_share_count_for_credential(
             session, credential.id
         ),
+        oauth_app_id=credential.oauth_app_id,
     )
 
 

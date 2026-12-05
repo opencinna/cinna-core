@@ -1,6 +1,7 @@
 import { Link as RouterLink, useRouterState } from "@tanstack/react-router"
 import { Shield, User, Users, Store, BookOpen, Library, Plug, Server, Sparkles, SlidersHorizontal } from "lucide-react"
 
+import { OAUTH_APP_ICON as OAuthAppIcon } from "@/components/Credentials/credentialTypes"
 import {
   SidebarMenuButton,
   SidebarMenuItem,
@@ -90,6 +91,12 @@ export function AdminMenu() {
             <RouterLink to="/admin/ai-credentials" onClick={handleMenuClick}>
               <Sparkles className="mr-2 h-4 w-4" />
               AI Credentials
+            </RouterLink>
+          </DropdownMenuItem>
+          <DropdownMenuItem asChild>
+            <RouterLink to="/admin/oauth-apps" onClick={handleMenuClick}>
+              <OAuthAppIcon className="mr-2 h-4 w-4" />
+              OAuth Applications
             </RouterLink>
           </DropdownMenuItem>
           <DropdownMenuItem asChild>

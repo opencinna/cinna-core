@@ -19,8 +19,9 @@ Routes marked *Not available via `cinna api`* are refused by the account CLI esc
 | Addons | [addons.md](./addons.md) | 1 |
 | Admin Ai Keys | [admin_ai_keys.md](./admin_ai_keys.md) | 5 |
 | Admin Ai Providers | [admin_ai_providers.md](./admin_ai_providers.md) | 10 |
-| Admin Environments | [admin_environments.md](./admin_environments.md) | 3 |
+| Admin Environments | [admin_environments.md](./admin_environments.md) | 6 |
 | Admin Llm Providers | [admin_llm_providers.md](./admin_llm_providers.md) | 7 |
+| Admin Oauth Apps | [admin_oauth_apps.md](./admin_oauth_apps.md) | 6 |
 | Admin Routing | [admin_routing.md](./admin_routing.md) | 6 |
 | Admin User Groups | [admin_user_groups.md](./admin_user_groups.md) | 13 |
 | Agent Api | [agent_api.md](./agent_api.md) | 19 |
@@ -47,7 +48,7 @@ Routes marked *Not available via `cinna api`* are refused by the account CLI esc
 | Credentials | [credentials.md](./credentials.md) | 28 |
 | Desktop Auth | [desktop_auth.md](./desktop_auth.md) | 9 |
 | Desktop Download | [desktop_download.md](./desktop_download.md) | 1 |
-| Environments | [environments.md](./environments.md) | 17 |
+| Environments | [environments.md](./environments.md) | 18 |
 | Events | [events.md](./events.md) | 3 |
 | External | [external.md](./external.md) | 13 |
 | External A2A | [external_a2a.md](./external_a2a.md) | 6 |
@@ -69,6 +70,7 @@ Routes marked *Not available via `cinna api`* are refused by the account CLI esc
 | Messages | [messages.md](./messages.md) | 5 |
 | Mfa | [mfa.md](./mfa.md) | 13 |
 | Notification Settings | [notification_settings.md](./notification_settings.md) | 2 |
+| Oauth Apps | [oauth_apps.md](./oauth_apps.md) | 1 |
 | Server Channels | [server_channels.md](./server_channels.md) | 16 |
 | Server Config | [server_config.md](./server_config.md) | 5 |
 | Sessions | [sessions.md](./sessions.md) | 9 |

@@ -1,7 +1,7 @@
 import { zodResolver } from "@hookform/resolvers/zod"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import { createFileRoute, useNavigate } from "@tanstack/react-router"
-import { ArrowLeft, KeyRound, Lock, Trash2, Users } from "lucide-react"
+import { ArrowLeft, FileText, KeyRound, Lock, Trash2, Users } from "lucide-react"
 import { useCallback, useEffect, useState } from "react"
 import { useForm } from "react-hook-form"
 import { z } from "zod"
@@ -103,6 +103,8 @@ function getCredentialTypeLabel(type: string): string {
       return "MCP Provider"
     case "file":
       return "Secret file"
+    case "oauth2_app":
+      return "OAuth2 Application"
     default:
       return type
   }
@@ -319,6 +321,7 @@ function OwnedCredentialView({
     "gmeet_oauth",
     "gmeet_oauth_readonly",
     "gtasks_oauth",
+    "oauth2_app",
   ].includes(credential.type)
 
   // file ("Secret file") has its own grid: the stored file's facts with
@@ -398,8 +401,11 @@ function OwnedCredentialView({
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-6 items-start">
           {/* Left Card: Basic Information */}
           <Card>
-            <CardHeader>
-              <CardTitle>Basic Information</CardTitle>
+            <CardHeader className="pb-3">
+              <CardTitle className="flex items-center gap-2 min-w-0">
+                <FileText className="h-5 w-5 shrink-0" />
+                Basic Information
+              </CardTitle>
               <CardDescription>
                 Update the name and notes for this credential.
               </CardDescription>

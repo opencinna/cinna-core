@@ -42,6 +42,17 @@ Allowed fields: `access_token`, `token_type`, `expires_at`, `scope`, `granted_us
 
 Excluded (backend-only): `refresh_token`, `client_secret`, `granted_at`
 
+### OAuth Applications (`oauth2_app`)
+
+Allowed fields: `access_token`, `token_type`, `expires_at`, `scope`, `granted_user_email`, `granted_user_name`, `api_base_url`, `agent_params`, `oauth_app_name`, `identity`
+
+- **Copied at grant time** (per user, stored in the credential): tokens, `scope`, `identity`, `granted_user_email`, `granted_user_name`.
+- **Resolved from the OAuth Application at materialization** (never stored in the credential): `api_base_url`, `agent_params`, `oauth_app_name`, so admin edits reach agents on the next sync.
+- Excluded: `refresh_token`, client secret, `granted_at`, refresh bookkeeping.
+- When the application is disabled the entry ships with no `access_token` and a top-level `unavailable_reason: "oauth_app_disabled"` (like an `agent_api` key that is not active).
+
+See [OAuth Applications](oauth_applications.md).
+
 ### Non-OAuth Credentials
 
 - **email_imap** - Allowed: `host`, `port`, `login`, `password`, `is_ssl`
@@ -88,7 +99,7 @@ When adding a new credential type, the whitelist must be explicitly updated:
 
 1. Define the database model and add to `CredentialType` enum
 2. Add whitelist entry to `AGENT_ENV_ALLOWED_FIELDS` — only include fields the agent needs
-3. Add redaction rules to `SENSITIVE_FIELDS` for README generation
+3. Add redaction rules to `SENSITIVE_FIELDS` for README generation, and mirror them in the in-container `credential_guard.py` map (a unit test checks the OAuth types)
 4. Never include refresh tokens, client secrets, or backend-only API keys
 5. Test that sensitive fields are excluded from agent environment output
 

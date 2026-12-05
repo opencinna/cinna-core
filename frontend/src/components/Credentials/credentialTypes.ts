@@ -14,6 +14,7 @@ import {
   KeyRound,
   KeySquare,
   ListTodo,
+  LockKeyhole,
   Mail,
   Network,
   Plug,
@@ -56,6 +57,17 @@ export interface CredentialTypeGroup {
   badgeClass: string
   options: CredentialTypeOption[]
 }
+
+/**
+ * The "Applications" group's palette. Shared with the ``oauth2_app`` display
+ * meta: the admin-registered OAuth applications are offered as pills in that
+ * group (one per app, see ``AddCredential``), so their badge matches.
+ */
+const APPLICATIONS_BADGE_CLASS =
+  "bg-violet-50 text-violet-900 border-violet-200 hover:bg-violet-100 dark:bg-violet-950/40 dark:text-violet-100 dark:border-violet-900 dark:hover:bg-violet-900/40"
+
+/** Product-wide glyph for an OAuth application (admin menu, pills, badge). */
+export const OAUTH_APP_ICON: LucideIcon = LockKeyhole
 
 export const CREDENTIAL_TYPE_GROUPS: CredentialTypeGroup[] = [
   {
@@ -219,8 +231,7 @@ export const CREDENTIAL_TYPE_GROUPS: CredentialTypeGroup[] = [
   {
     key: "applications",
     label: "Applications",
-    badgeClass:
-      "bg-violet-50 text-violet-900 border-violet-200 hover:bg-violet-100 dark:bg-violet-950/40 dark:text-violet-100 dark:border-violet-900 dark:hover:bg-violet-900/40",
+    badgeClass: APPLICATIONS_BADGE_CLASS,
     options: [
       {
         type: "odoo",
@@ -266,6 +277,15 @@ const DISPLAY_ONLY_META: CredentialTypeMeta[] = [
     icon: Plug,
     badgeClass:
       "bg-indigo-50 text-indigo-900 border-indigo-200 hover:bg-indigo-100 dark:bg-indigo-950/40 dark:text-indigo-100 dark:border-indigo-900 dark:hover:bg-indigo-900/40",
+  },
+  // oauth2_app credentials are created from the per-app pills the picker
+  // builds from ``OauthAppsService`` (one per admin-registered app), not from
+  // a static option.
+  {
+    type: "oauth2_app",
+    label: "OAuth2 Application",
+    icon: OAUTH_APP_ICON,
+    badgeClass: APPLICATIONS_BADGE_CLASS,
   },
 ]
 

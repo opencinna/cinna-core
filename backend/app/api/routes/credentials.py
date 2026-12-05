@@ -34,6 +34,7 @@ from app.services.credentials.credentials_service import (
     FileCredentialsTotalError,
 )
 from app.services.credentials.credential_share_service import CredentialShareService
+from app.services.credentials.oauth_app_service import OAuthAppError
 from app.services.credentials.issued_credentials_service import (
     IssuedCredentialsService,
 )
@@ -133,6 +134,7 @@ def _credential_to_public(
         owner_email=owner_email,
         is_placeholder=credential.is_placeholder,
         placeholder_source_id=credential.placeholder_source_id,
+        oauth_app_id=credential.oauth_app_id,
         status=status,
         category=category,
         agent_usage_count=agent_usage_count,
@@ -356,6 +358,22 @@ def read_credential_with_data(
                 credential_data_dict["credential_data"] = {
                     key: value for key, value in data.items() if key != "content_base64"
                 }
+        # ``oauth2_app``: tokens never reach the edit dialog; the app id (a
+        # column) is echoed inside credential_data so the dialog round-trips.
+        if credential_data_dict.get("type") == CredentialType.OAUTH2_APP.value:
+            data = credential_data_dict.get("credential_data")
+            data = data if isinstance(data, dict) else {}
+            stored = session.get(Credential, id)
+            credential_data_dict["credential_data"] = {
+                **{
+                    key: value
+                    for key, value in data.items()
+                    if key not in ("access_token", "refresh_token")
+                },
+                "oauth_app_id": str(stored.oauth_app_id)
+                if stored and stored.oauth_app_id
+                else None,
+            }
         return CredentialWithData(**credential_data_dict)
     except ValueError as e:
         # Service raises ValueError for not found or permission errors
@@ -511,6 +529,8 @@ def create_credential(
         )
     except FileCredentialError as e:
         raise HTTPException(status_code=422, detail=e.code)
+    except OAuthAppError as e:
+        raise HTTPException(status_code=e.status_code, detail=e.detail)
     return _credential_to_public(session, credential)
 
 
@@ -568,6 +588,8 @@ async def update_credential(
         raise HTTPException(
             status_code=400, detail={"code": e.code, "message": e.message}
         )
+    except OAuthAppError as e:
+        raise HTTPException(status_code=e.status_code, detail=e.detail)
     except ValueError as e:
         # Service raises ValueError for not found or permission errors
         status_code = 404 if "not found" in str(e).lower() else 400

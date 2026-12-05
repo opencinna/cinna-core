@@ -16,7 +16,11 @@ from sqlmodel import Field, SQLModel
 from app.models.credentials.credential import CredentialType, normalize_service_uri
 
 DesktopCredentialRelation = Literal["owned", "shared"]
-DesktopOAuthStatus = Literal["pending_authorization", "ready", "reauth_required"]
+# ``app_disabled``: an ``oauth2_app`` credential whose OAuth Application an
+# administrator disabled (checked before the other states).
+DesktopOAuthStatus = Literal[
+    "pending_authorization", "ready", "reauth_required", "app_disabled"
+]
 
 # Why a requested credential was not delivered. Per item, never batch-fatal.
 DesktopCredentialRefusalReason = Literal[
@@ -31,6 +35,8 @@ DesktopCredentialRefusalReason = Literal[
     "pending_authorization",
     "reauthorization_required",
     "token_unavailable",
+    # ``oauth2_app``: its OAuth Application is disabled by an administrator.
+    "oauth_app_disabled",
     # Issued agent_api keys (only with ``include=agent_api_keys``). Each carries
     # the detailed ``key_status``.
     "key_revoked",  # revoked_by_issuer | producer_removed | issuer_removed
@@ -90,9 +96,10 @@ class DesktopCredentialListItem(SQLModel):
     # Unknown future values: treat as unavailable.
     key_status: str | None = None
     agent_api: DesktopAgentApiKeyFacts | None = None
-    # Google OAuth types only; null otherwise. Derived from the payload.
+    # OAuth types (Google and ``oauth2_app``) only; null otherwise. Derived
+    # from the payload (and, for ``oauth2_app``, the app's enabled flag).
     oauth_status: DesktopOAuthStatus | None = None
-    # The Google account the credential was authorized for. Null for non-OAuth
+    # The account the credential was authorized for. Null for non-OAuth
     # types, before authorization, and when ``local_use_allowed`` is false.
     granted_user_email: str | None = None
     # ``file`` credentials only: the stored file's {filename, size, sha256}. Null
@@ -140,10 +147,15 @@ class DesktopCredentialMaterializeResponse(SQLModel):
 
 
 class DesktopOAuthCredentialCreate(SQLModel):
-    """Create a Google OAuth credential from a Desktop client (then authorize it)."""
+    """Create an OAuth credential (Google or ``oauth2_app``) from a Desktop
+    client (then authorize it)."""
 
     type: CredentialType
-    # Defaults to the type's display name ("Gmail", "Google Drive (read-only)", ...).
+    # The OAuth Application of an ``oauth2_app`` credential (required for that
+    # type, ignored otherwise).
+    oauth_app_id: uuid.UUID | None = None
+    # Defaults to the type's display name ("Gmail", "Google Drive (read-only)",
+    # ...) or, for ``oauth2_app``, the application's name.
     name: str | None = Field(default=None, min_length=1, max_length=255)
     # The slot the credential fills (``Credential.service_uri``). Absent, empty
     # or whitespace-only means none. A pending record is reused only when its

@@ -22,7 +22,8 @@ script can fail in a way the agent can relay to the user verbatim.
 
 OAuth access tokens
 -------------------
-:meth:`_Credentials.access_token` returns a Google OAuth access token that is
+:meth:`_Credentials.access_token` returns an OAuth access token (Google or an
+OAuth Application credential) that is
 valid for at least ``min_ttl`` seconds: the synced token when it has enough
 life left, otherwise one fetched (and refreshed if needed) from the platform's
 ``POST /api/v1/agent/credentials/{id}/access-token``. Failures raise
@@ -92,12 +93,14 @@ _UNAVAILABLE_REASON_WORDS = {
     "key_revoked": "the key was revoked by its issuer or its producer is gone",
     "key_expired": "the key has expired",
     "key_paused": "the producer has paused API access",
+    "oauth_app_disabled": "an administrator disabled this OAuth application",
 }
 
 _UNAVAILABLE_REASON_FIXES = {
     "key_revoked": "ask the producer's owner for a new key.",
     "key_expired": "ask the producer's owner for a new key.",
     "key_paused": "it works again by itself once the producer's owner resumes access.",
+    "oauth_app_disabled": "it works again once an administrator enables the application.",
 }
 
 
@@ -188,21 +191,26 @@ _REFRESH_ERROR_MESSAGES = {
         "Credentials tab and link it."
     ),
     "not_refreshable": (
-        "credential '{cid}' is not a Google OAuth credential, so it has no "
+        "credential '{cid}' is not an OAuth credential, so it has no "
         "access token to fetch."
     ),
     "reauthorization_required": (
-        "Google no longer accepts the authorization for credential '{cid}'. "
+        "the OAuth provider no longer accepts the authorization for credential '{cid}'. "
         "Fix: ask the user to re-authorize this credential in the platform's "
         "credential settings."
     ),
     "provider_error": (
-        "Google could not issue a new access token for credential '{cid}' right "
+        "the OAuth provider could not issue a new access token for credential '{cid}' right "
         "now. Try again in a minute."
     ),
     "oauth_not_configured": (
         "Google OAuth is not configured on the platform, so the token for "
         "credential '{cid}' cannot be refreshed. Ask a platform administrator."
+    ),
+    "oauth_app_disabled": (
+        "the OAuth application behind credential '{cid}' is disabled by an "
+        "administrator, so no access token can be issued. Tell the user; it "
+        "works again once an administrator re-enables the application."
     ),
     "refresh_in_progress": (
         "another refresh of credential '{cid}' is in progress and the synced "
@@ -287,7 +295,7 @@ class CredentialRefreshError(Exception):
 
     ``code`` is one of ``credential_not_linked``, ``not_refreshable``,
     ``reauthorization_required``, ``provider_error``, ``refresh_in_progress``,
-    ``oauth_not_configured``, ``unauthorized`` or ``unavailable``. ``str(exc)`` is written for a person: relay it verbatim.
+    ``oauth_not_configured``, ``oauth_app_disabled``, ``unauthorized`` or ``unavailable``. ``str(exc)`` is written for a person: relay it verbatim.
     """
 
     def __init__(self, code: str, credential_id: str):
@@ -504,7 +512,7 @@ class _Credentials:
 
     def access_token(self, credential_id: str, *, min_ttl: int = 300) -> str:
         """
-        Return a Google OAuth access token valid for at least ``min_ttl`` seconds.
+        Return an OAuth access token (Google or an OAuth Application) valid for at least ``min_ttl`` seconds.
 
         Uses the synced token when it has enough life left (no network);
         otherwise asks the platform, which refreshes it if needed. Call it again

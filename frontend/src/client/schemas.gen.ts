@@ -21217,6 +21217,18 @@ export const CredentialPublicSchema = {
             type: 'boolean',
             title: 'Allow Bundle Reuse Effective',
             default: false
+        },
+        oauth_app_id: {
+            anyOf: [
+                {
+                    type: 'string',
+                    format: 'uuid'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Oauth App Id'
         }
     },
     type: 'object',
@@ -21514,7 +21526,7 @@ This row surfaces that gap so the UI can prompt a republish.`
 
 export const CredentialTypeSchema = {
     type: 'string',
-    enum: ['email_imap', 'email_smtp', 'odoo', 'gmail_oauth', 'gmail_oauth_readonly', 'gdrive_oauth', 'gdrive_oauth_readonly', 'gcalendar_oauth', 'gcalendar_oauth_readonly', 'gmeet_oauth', 'gmeet_oauth_readonly', 'gtasks_oauth', 'google_service_account', 'api_token', 'ssh_key', 'agent_api', 'mcp_provider', 'file'],
+    enum: ['email_imap', 'email_smtp', 'odoo', 'gmail_oauth', 'gmail_oauth_readonly', 'gdrive_oauth', 'gdrive_oauth_readonly', 'gcalendar_oauth', 'gcalendar_oauth_readonly', 'gmeet_oauth', 'gmeet_oauth_readonly', 'gtasks_oauth', 'google_service_account', 'api_token', 'ssh_key', 'agent_api', 'mcp_provider', 'file', 'oauth2_app'],
     title: 'CredentialType'
 } as const;
 
@@ -21896,6 +21908,18 @@ export const CredentialWithDataSchema = {
             type: 'boolean',
             title: 'Allow Bundle Reuse Effective',
             default: false
+        },
+        oauth_app_id: {
+            anyOf: [
+                {
+                    type: 'string',
+                    format: 'uuid'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Oauth App Id'
         },
         credential_data: {
             additionalProperties: true,
@@ -23239,7 +23263,7 @@ export const DesktopCredentialListItemSchema = {
             anyOf: [
                 {
                     type: 'string',
-                    enum: ['pending_authorization', 'ready', 'reauth_required']
+                    enum: ['pending_authorization', 'ready', 'reauth_required', 'app_disabled']
                 },
                 {
                     type: 'null'
@@ -23352,7 +23376,7 @@ export const DesktopCredentialRefusalSchema = {
         },
         reason: {
             type: 'string',
-            enum: ['not_found', 'no_access', 'not_local_category', 'local_use_not_allowed', 'unsupported_type', 'pending_authorization', 'reauthorization_required', 'token_unavailable', 'key_revoked', 'key_expired', 'key_paused'],
+            enum: ['not_found', 'no_access', 'not_local_category', 'local_use_not_allowed', 'unsupported_type', 'pending_authorization', 'reauthorization_required', 'token_unavailable', 'oauth_app_disabled', 'key_revoked', 'key_expired', 'key_paused'],
             title: 'Reason'
         },
         key_status: {
@@ -23544,6 +23568,18 @@ export const DesktopOAuthCredentialCreateSchema = {
         type: {
             '$ref': '#/components/schemas/CredentialType'
         },
+        oauth_app_id: {
+            anyOf: [
+                {
+                    type: 'string',
+                    format: 'uuid'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Oauth App Id'
+        },
         name: {
             anyOf: [
                 {
@@ -23572,7 +23608,8 @@ export const DesktopOAuthCredentialCreateSchema = {
     type: 'object',
     required: ['type'],
     title: 'DesktopOAuthCredentialCreate',
-    description: 'Create a Google OAuth credential from a Desktop client (then authorize it).'
+    description: `Create an OAuth credential (Google or \`\`oauth2_app\`\`) from a Desktop
+client (then authorize it).`
 } as const;
 
 export const DeviceInputSchema = {
@@ -33155,6 +33192,601 @@ export const NotificationSettingsPublicSchema = {
     title: 'NotificationSettingsPublic'
 } as const;
 
+export const OAuthAppAdminPublicSchema = {
+    properties: {
+        id: {
+            type: 'string',
+            format: 'uuid',
+            title: 'Id'
+        },
+        name: {
+            type: 'string',
+            title: 'Name'
+        },
+        description: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Description'
+        },
+        authorization_endpoint: {
+            type: 'string',
+            title: 'Authorization Endpoint'
+        },
+        token_endpoint: {
+            type: 'string',
+            title: 'Token Endpoint'
+        },
+        revocation_endpoint: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Revocation Endpoint'
+        },
+        userinfo_endpoint: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Userinfo Endpoint'
+        },
+        api_base_url: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Api Base Url'
+        },
+        client_id: {
+            type: 'string',
+            title: 'Client Id'
+        },
+        has_client_secret: {
+            type: 'boolean',
+            title: 'Has Client Secret'
+        },
+        scopes: {
+            type: 'string',
+            title: 'Scopes'
+        },
+        token_endpoint_auth_method: {
+            type: 'string',
+            title: 'Token Endpoint Auth Method'
+        },
+        agent_params: {
+            additionalProperties: true,
+            type: 'object',
+            title: 'Agent Params'
+        },
+        use_pkce: {
+            type: 'boolean',
+            title: 'Use Pkce'
+        },
+        enabled: {
+            type: 'boolean',
+            title: 'Enabled'
+        },
+        created_by_id: {
+            anyOf: [
+                {
+                    type: 'string',
+                    format: 'uuid'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Created By Id'
+        },
+        created_at: {
+            type: 'string',
+            format: 'date-time',
+            title: 'Created At'
+        },
+        updated_at: {
+            type: 'string',
+            format: 'date-time',
+            title: 'Updated At'
+        },
+        credential_count: {
+            type: 'integer',
+            title: 'Credential Count',
+            default: 0
+        },
+        redirect_uri: {
+            type: 'string',
+            title: 'Redirect Uri'
+        }
+    },
+    type: 'object',
+    required: ['id', 'name', 'authorization_endpoint', 'token_endpoint', 'client_id', 'has_client_secret', 'scopes', 'token_endpoint_auth_method', 'agent_params', 'use_pkce', 'enabled', 'created_at', 'updated_at', 'redirect_uri'],
+    title: 'OAuthAppAdminPublic'
+} as const;
+
+export const OAuthAppCreateSchema = {
+    properties: {
+        name: {
+            type: 'string',
+            maxLength: 255,
+            minLength: 1,
+            title: 'Name'
+        },
+        description: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Description'
+        },
+        authorization_endpoint: {
+            type: 'string',
+            title: 'Authorization Endpoint'
+        },
+        token_endpoint: {
+            type: 'string',
+            title: 'Token Endpoint'
+        },
+        revocation_endpoint: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Revocation Endpoint'
+        },
+        userinfo_endpoint: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Userinfo Endpoint'
+        },
+        api_base_url: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Api Base Url'
+        },
+        client_id: {
+            type: 'string',
+            maxLength: 512,
+            minLength: 1,
+            title: 'Client Id'
+        },
+        client_secret: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Client Secret'
+        },
+        scopes: {
+            type: 'string',
+            title: 'Scopes',
+            default: ''
+        },
+        token_endpoint_auth_method: {
+            type: 'string',
+            enum: ['client_secret_post', 'client_secret_basic', 'none'],
+            title: 'Token Endpoint Auth Method',
+            default: 'client_secret_basic'
+        },
+        agent_params: {
+            additionalProperties: true,
+            type: 'object',
+            title: 'Agent Params'
+        },
+        use_pkce: {
+            type: 'boolean',
+            title: 'Use Pkce',
+            default: true
+        },
+        enabled: {
+            type: 'boolean',
+            title: 'Enabled',
+            default: true
+        }
+    },
+    type: 'object',
+    required: ['name', 'authorization_endpoint', 'token_endpoint', 'client_id'],
+    title: 'OAuthAppCreate'
+} as const;
+
+export const OAuthAppDiscoverRequestSchema = {
+    properties: {
+        issuer_url: {
+            type: 'string',
+            title: 'Issuer Url'
+        }
+    },
+    type: 'object',
+    required: ['issuer_url'],
+    title: 'OAuthAppDiscoverRequest'
+} as const;
+
+export const OAuthAppDiscoverResponseSchema = {
+    properties: {
+        issuer: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Issuer'
+        },
+        authorization_endpoint: {
+            type: 'string',
+            title: 'Authorization Endpoint'
+        },
+        token_endpoint: {
+            type: 'string',
+            title: 'Token Endpoint'
+        },
+        revocation_endpoint: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Revocation Endpoint'
+        },
+        userinfo_endpoint: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Userinfo Endpoint'
+        },
+        scopes_supported: {
+            anyOf: [
+                {
+                    items: {
+                        type: 'string'
+                    },
+                    type: 'array'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Scopes Supported'
+        },
+        token_endpoint_auth_methods_supported: {
+            anyOf: [
+                {
+                    items: {
+                        type: 'string'
+                    },
+                    type: 'array'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Token Endpoint Auth Methods Supported'
+        },
+        code_challenge_methods_supported: {
+            anyOf: [
+                {
+                    items: {
+                        type: 'string'
+                    },
+                    type: 'array'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Code Challenge Methods Supported'
+        }
+    },
+    type: 'object',
+    required: ['authorization_endpoint', 'token_endpoint'],
+    title: 'OAuthAppDiscoverResponse'
+} as const;
+
+export const OAuthAppPublicSchema = {
+    properties: {
+        id: {
+            type: 'string',
+            format: 'uuid',
+            title: 'Id'
+        },
+        name: {
+            type: 'string',
+            title: 'Name'
+        },
+        description: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Description'
+        },
+        api_base_url: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Api Base Url'
+        }
+    },
+    type: 'object',
+    required: ['id', 'name'],
+    title: 'OAuthAppPublic',
+    description: 'What a signed-in user sees of an enabled app (credential picker).'
+} as const;
+
+export const OAuthAppUpdateSchema = {
+    properties: {
+        name: {
+            anyOf: [
+                {
+                    type: 'string',
+                    maxLength: 255,
+                    minLength: 1
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Name'
+        },
+        description: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Description'
+        },
+        authorization_endpoint: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Authorization Endpoint'
+        },
+        token_endpoint: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Token Endpoint'
+        },
+        revocation_endpoint: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Revocation Endpoint'
+        },
+        userinfo_endpoint: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Userinfo Endpoint'
+        },
+        api_base_url: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Api Base Url'
+        },
+        client_id: {
+            anyOf: [
+                {
+                    type: 'string',
+                    maxLength: 512,
+                    minLength: 1
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Client Id'
+        },
+        client_secret: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Client Secret'
+        },
+        scopes: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Scopes'
+        },
+        token_endpoint_auth_method: {
+            anyOf: [
+                {
+                    type: 'string',
+                    enum: ['client_secret_post', 'client_secret_basic', 'none']
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Token Endpoint Auth Method'
+        },
+        agent_params: {
+            anyOf: [
+                {
+                    additionalProperties: true,
+                    type: 'object'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Agent Params'
+        },
+        use_pkce: {
+            anyOf: [
+                {
+                    type: 'boolean'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Use Pkce'
+        },
+        enabled: {
+            anyOf: [
+                {
+                    type: 'boolean'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Enabled'
+        }
+    },
+    type: 'object',
+    title: 'OAuthAppUpdate',
+    description: `PATCH body: every field optional; omitted means unchanged.
+
+\`\`client_secret\`\`: omitted or \`\`null\`\` = unchanged, \`\`""\`\` = clear, any
+other value = replace. The auth-method / secret / PKCE rule is checked on
+the merged row by the service. Non-nullable fields refuse an explicit null.`
+} as const;
+
+export const OAuthAppsAdminPublicSchema = {
+    properties: {
+        data: {
+            items: {
+                '$ref': '#/components/schemas/OAuthAppAdminPublic'
+            },
+            type: 'array',
+            title: 'Data'
+        },
+        count: {
+            type: 'integer',
+            title: 'Count'
+        },
+        redirect_uri: {
+            type: 'string',
+            title: 'Redirect Uri'
+        }
+    },
+    type: 'object',
+    required: ['data', 'count', 'redirect_uri'],
+    title: 'OAuthAppsAdminPublic'
+} as const;
+
+export const OAuthAppsPublicSchema = {
+    properties: {
+        data: {
+            items: {
+                '$ref': '#/components/schemas/OAuthAppPublic'
+            },
+            type: 'array',
+            title: 'Data'
+        },
+        count: {
+            type: 'integer',
+            title: 'Count'
+        }
+    },
+    type: 'object',
+    required: ['data', 'count'],
+    title: 'OAuthAppsPublic'
+} as const;
+
 export const OAuthAuthorizeRequestSchema = {
     properties: {
         return_scheme: {
@@ -33238,6 +33870,17 @@ export const OAuthCallbackResponseSchema = {
                 }
             ],
             title: 'Owner Email Masked'
+        },
+        provider_name: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Provider Name'
         }
     },
     type: 'object',
@@ -33262,6 +33905,27 @@ export const OAuthConfigSchema = {
 \`\`UserPublic.can_change_email\`\`, which is the object the profile form
 already holds — a second projection of one policy fact is how the UI and
 the API end up disagreeing about it.`
+} as const;
+
+export const OAuthMetadataAppSchema = {
+    properties: {
+        id: {
+            type: 'string',
+            format: 'uuid',
+            title: 'Id'
+        },
+        name: {
+            type: 'string',
+            title: 'Name'
+        },
+        enabled: {
+            type: 'boolean',
+            title: 'Enabled'
+        }
+    },
+    type: 'object',
+    required: ['id', 'name', 'enabled'],
+    title: 'OAuthMetadataApp'
 } as const;
 
 export const OAuthMetadataResponseSchema = {
@@ -33339,6 +34003,34 @@ export const OAuthMetadataResponseSchema = {
             type: 'boolean',
             title: 'Needs Reauthorization',
             default: false
+        },
+        status: {
+            type: 'string',
+            enum: ['pending_authorization', 'ready', 'reauth_required', 'app_disabled'],
+            title: 'Status',
+            default: 'pending_authorization'
+        },
+        identity: {
+            anyOf: [
+                {
+                    additionalProperties: true,
+                    type: 'object'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Identity'
+        },
+        oauth_app: {
+            anyOf: [
+                {
+                    '$ref': '#/components/schemas/OAuthMetadataApp'
+                },
+                {
+                    type: 'null'
+                }
+            ]
         }
     },
     type: 'object',

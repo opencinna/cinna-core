@@ -65,6 +65,7 @@ import { Route as LayoutAdminUsersRouteImport } from './routes/_layout/admin/use
 import { Route as LayoutAdminUserGroupsRouteImport } from './routes/_layout/admin/user-groups'
 import { Route as LayoutAdminServerConfigurationRouteImport } from './routes/_layout/admin/server-configuration'
 import { Route as LayoutAdminRoutingTuningRouteImport } from './routes/_layout/admin/routing-tuning'
+import { Route as LayoutAdminOauthAppsRouteImport } from './routes/_layout/admin/oauth-apps'
 import { Route as LayoutAdminMcpDirectoryRouteImport } from './routes/_layout/admin/mcp-directory'
 import { Route as LayoutAdminMarketplacesRouteImport } from './routes/_layout/admin/marketplaces'
 import { Route as LayoutAdminLlmProvidersRouteImport } from './routes/_layout/admin/llm-providers'
@@ -373,6 +374,11 @@ const LayoutAdminRoutingTuningRoute =
     path: '/admin/routing-tuning',
     getParentRoute: () => LayoutRoute,
   } as any)
+const LayoutAdminOauthAppsRoute = LayoutAdminOauthAppsRouteImport.update({
+  id: '/admin/oauth-apps',
+  path: '/admin/oauth-apps',
+  getParentRoute: () => LayoutRoute,
+} as any)
 const LayoutAdminMcpDirectoryRoute = LayoutAdminMcpDirectoryRouteImport.update({
   id: '/admin/mcp-directory',
   path: '/admin/mcp-directory',
@@ -515,6 +521,7 @@ export interface FileRoutesByFullPath {
   '/admin/llm-providers': typeof LayoutAdminLlmProvidersRoute
   '/admin/marketplaces': typeof LayoutAdminMarketplacesRoute
   '/admin/mcp-directory': typeof LayoutAdminMcpDirectoryRoute
+  '/admin/oauth-apps': typeof LayoutAdminOauthAppsRoute
   '/admin/routing-tuning': typeof LayoutAdminRoutingTuningRoute
   '/admin/server-configuration': typeof LayoutAdminServerConfigurationRoute
   '/admin/user-groups': typeof LayoutAdminUserGroupsRoute
@@ -586,6 +593,7 @@ export interface FileRoutesByTo {
   '/admin/llm-providers': typeof LayoutAdminLlmProvidersRoute
   '/admin/marketplaces': typeof LayoutAdminMarketplacesRoute
   '/admin/mcp-directory': typeof LayoutAdminMcpDirectoryRoute
+  '/admin/oauth-apps': typeof LayoutAdminOauthAppsRoute
   '/admin/routing-tuning': typeof LayoutAdminRoutingTuningRoute
   '/admin/server-configuration': typeof LayoutAdminServerConfigurationRoute
   '/admin/user-groups': typeof LayoutAdminUserGroupsRoute
@@ -663,6 +671,7 @@ export interface FileRoutesById {
   '/_layout/admin/llm-providers': typeof LayoutAdminLlmProvidersRoute
   '/_layout/admin/marketplaces': typeof LayoutAdminMarketplacesRoute
   '/_layout/admin/mcp-directory': typeof LayoutAdminMcpDirectoryRoute
+  '/_layout/admin/oauth-apps': typeof LayoutAdminOauthAppsRoute
   '/_layout/admin/routing-tuning': typeof LayoutAdminRoutingTuningRoute
   '/_layout/admin/server-configuration': typeof LayoutAdminServerConfigurationRoute
   '/_layout/admin/user-groups': typeof LayoutAdminUserGroupsRoute
@@ -740,6 +749,7 @@ export interface FileRouteTypes {
     | '/admin/llm-providers'
     | '/admin/marketplaces'
     | '/admin/mcp-directory'
+    | '/admin/oauth-apps'
     | '/admin/routing-tuning'
     | '/admin/server-configuration'
     | '/admin/user-groups'
@@ -811,6 +821,7 @@ export interface FileRouteTypes {
     | '/admin/llm-providers'
     | '/admin/marketplaces'
     | '/admin/mcp-directory'
+    | '/admin/oauth-apps'
     | '/admin/routing-tuning'
     | '/admin/server-configuration'
     | '/admin/user-groups'
@@ -887,6 +898,7 @@ export interface FileRouteTypes {
     | '/_layout/admin/llm-providers'
     | '/_layout/admin/marketplaces'
     | '/_layout/admin/mcp-directory'
+    | '/_layout/admin/oauth-apps'
     | '/_layout/admin/routing-tuning'
     | '/_layout/admin/server-configuration'
     | '/_layout/admin/user-groups'
@@ -1343,6 +1355,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof LayoutAdminRoutingTuningRouteImport
       parentRoute: typeof LayoutRoute
     }
+    '/_layout/admin/oauth-apps': {
+      id: '/_layout/admin/oauth-apps'
+      path: '/admin/oauth-apps'
+      fullPath: '/admin/oauth-apps'
+      preLoaderRoute: typeof LayoutAdminOauthAppsRouteImport
+      parentRoute: typeof LayoutRoute
+    }
     '/_layout/admin/mcp-directory': {
       id: '/_layout/admin/mcp-directory'
       path: '/admin/mcp-directory'
@@ -1560,6 +1579,7 @@ interface LayoutRouteChildren {
   LayoutAdminLlmProvidersRoute: typeof LayoutAdminLlmProvidersRoute
   LayoutAdminMarketplacesRoute: typeof LayoutAdminMarketplacesRoute
   LayoutAdminMcpDirectoryRoute: typeof LayoutAdminMcpDirectoryRoute
+  LayoutAdminOauthAppsRoute: typeof LayoutAdminOauthAppsRoute
   LayoutAdminRoutingTuningRoute: typeof LayoutAdminRoutingTuningRoute
   LayoutAdminServerConfigurationRoute: typeof LayoutAdminServerConfigurationRoute
   LayoutAdminUserGroupsRoute: typeof LayoutAdminUserGroupsRoute
@@ -1601,6 +1621,7 @@ const LayoutRouteChildren: LayoutRouteChildren = {
   LayoutAdminLlmProvidersRoute: LayoutAdminLlmProvidersRoute,
   LayoutAdminMarketplacesRoute: LayoutAdminMarketplacesRoute,
   LayoutAdminMcpDirectoryRoute: LayoutAdminMcpDirectoryRoute,
+  LayoutAdminOauthAppsRoute: LayoutAdminOauthAppsRoute,
   LayoutAdminRoutingTuningRoute: LayoutAdminRoutingTuningRoute,
   LayoutAdminServerConfigurationRoute: LayoutAdminServerConfigurationRoute,
   LayoutAdminUserGroupsRoute: LayoutAdminUserGroupsRoute,

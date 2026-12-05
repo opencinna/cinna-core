@@ -1,0 +1,338 @@
+"""OAuth Applications registry: admin CRUD, discovery and the user picker list.
+
+Plan: docs/plans/oauth2_app_credentials_plan.md §1.1–1.4, §4.1 (D-2, D-4, D-5,
+D-10). Everything goes through the API; discovery reaches the provider only
+through the patched ``provider_http_client`` seam (``tests/utils/oauth_app.py``).
+"""
+import uuid
+
+from fastapi.testclient import TestClient
+
+from app.core.config import settings
+from tests.utils.oauth_app import (
+    ADMIN_OAUTH_APPS_URL,
+    CLIENT_SECRET,
+    OAUTH_APPS_URL,
+    ODOO_BROWSER,
+    create_oauth2_app_credential,
+    create_oauth_app,
+    fake_provider,
+    oauth_app_payload,
+    odoo_discovery_document,
+    update_oauth_app,
+)
+from tests.utils.user import create_random_user_with_headers
+
+NEEDS_AGENT_STUBS = False
+NEEDS_DEFAULT_CREDENTIALS = False
+
+API = settings.API_V1_STR
+
+
+def _assert_no_secret(text: str) -> None:
+    assert "client_secret_encrypted" not in text
+    assert CLIENT_SECRET not in text
+    assert '"client_secret"' not in text
+
+
+def test_non_superuser_is_refused_on_every_admin_route(
+    client: TestClient, superuser_token_headers
+) -> None:
+    """
+    1. A normal user gets 403 on list, create, get, patch, delete, discover
+    2. Nothing was created by the refused POST
+    3. The user list without auth is 401
+    """
+    app = create_oauth_app(client, superuser_token_headers)
+    _, uh = create_random_user_with_headers(client)
+    url = f"{ADMIN_OAUTH_APPS_URL}/{app['id']}"
+
+    refused = [
+        client.get(ADMIN_OAUTH_APPS_URL, headers=uh),
+        client.post(ADMIN_OAUTH_APPS_URL, headers=uh, json=oauth_app_payload(name="nope-app")),
+        client.get(url, headers=uh),
+        client.patch(url, headers=uh, json={"enabled": False}),
+        client.delete(url, headers=uh),
+        client.post(
+            f"{ADMIN_OAUTH_APPS_URL}/discover", headers=uh, json={"issuer_url": ODOO_BROWSER}
+        ),
+    ]
+    for r in refused:
+        assert r.status_code == 403, (r.request.method, r.request.url, r.text)
+
+    listed = client.get(ADMIN_OAUTH_APPS_URL, headers=superuser_token_headers).json()
+    assert "nope-app" not in [a["name"] for a in listed["data"]]
+    assert client.get(url, headers=superuser_token_headers).json()["enabled"] is True
+
+    assert client.get(OAUTH_APPS_URL).status_code == 401
+
+
+def test_admin_create_get_list_patch_never_return_the_secret(
+    client: TestClient, superuser_token_headers
+) -> None:
+    """
+    1. Create → 201, has_client_secret true, redirect_uri = GOOGLE_CREDENTIALS_REDIRECT_URI
+    2. Get and list carry the same app; list has redirect_uri and count
+    3. PATCH without client_secret, and with null, keeps it
+    4. PATCH with a new value replaces it (still only has_client_secret)
+    5. PATCH "" clears it (with auth method none, which forbids a secret)
+    6. No response ever carries the secret
+    """
+    su = superuser_token_headers
+    redirect_uri = settings.GOOGLE_CREDENTIALS_REDIRECT_URI
+
+    created = create_oauth_app(client, su, scopes="  all   read ")
+    assert created["has_client_secret"] is True
+    assert created["redirect_uri"] == redirect_uri
+    assert created["scopes"] == "all read"
+    assert created["token_endpoint_auth_method"] == "client_secret_basic"
+    assert created["use_pkce"] is True and created["enabled"] is True
+    assert created["credential_count"] == 0
+    assert created["agent_params"] == {"database": "odoo_test"}
+    assert "client_secret" not in created
+
+    got = client.get(f"{ADMIN_OAUTH_APPS_URL}/{created['id']}", headers=su)
+    assert got.status_code == 200, got.text
+    assert got.json()["name"] == created["name"]
+    assert got.json()["redirect_uri"] == redirect_uri
+
+    listed = client.get(ADMIN_OAUTH_APPS_URL, headers=su)
+    assert listed.status_code == 200, listed.text
+    body = listed.json()
+    assert body["redirect_uri"] == redirect_uri
+    assert body["count"] == len(body["data"])
+    item = next(a for a in body["data"] if a["id"] == created["id"])
+    assert item["has_client_secret"] is True and item["redirect_uri"] == redirect_uri
+
+    kept = update_oauth_app(client, su, created["id"], description="Renamed ERP")
+    assert kept["description"] == "Renamed ERP" and kept["has_client_secret"] is True
+    kept_null = update_oauth_app(client, su, created["id"], client_secret=None)
+    assert kept_null["has_client_secret"] is True
+
+    replaced = update_oauth_app(client, su, created["id"], client_secret="another-secret-value")
+    assert replaced["has_client_secret"] is True
+
+    cleared = update_oauth_app(
+        client, su, created["id"], client_secret="", token_endpoint_auth_method="none"
+    )
+    assert cleared["has_client_secret"] is False
+    assert cleared["token_endpoint_auth_method"] == "none"
+
+    for r in (got, listed):
+        _assert_no_secret(r.text)
+    for body in (created, kept, kept_null, replaced, cleared):
+        assert "client_secret" not in body
+        assert "another-secret-value" not in str(body) and CLIENT_SECRET not in str(body)
+
+
+def test_admin_validation_errors(client: TestClient, superuser_token_headers) -> None:
+    """
+    1. Non-http(s) URL → 422 (schema)
+    2. Auth method none without PKCE → 422 oauth_app_invalid
+    3. Auth method none with a secret → 422 oauth_app_invalid
+    4. client_secret_post / client_secret_basic without a secret → 422 oauth_app_invalid
+    5. Clearing the secret of a basic app via PATCH → 422 oauth_app_invalid
+    6. Duplicate name → 409 oauth_app_name_taken (create and rename)
+    7. Unknown id on GET / PATCH / DELETE → 404 oauth_app_not_found
+    """
+    su = superuser_token_headers
+
+    for field, value in (
+        ("authorization_endpoint", "ftp://odoo.example.com/oauth2/authorize"),
+        ("token_endpoint", "javascript:alert(1)"),
+        ("userinfo_endpoint", "not a url"),
+    ):
+        r = client.post(ADMIN_OAUTH_APPS_URL, headers=su, json=oauth_app_payload(**{field: value}))
+        assert r.status_code == 422, (field, r.text)
+
+    cases = [
+        {"token_endpoint_auth_method": "none", "use_pkce": False, "client_secret": None},
+        {"token_endpoint_auth_method": "none", "use_pkce": True},
+        {"token_endpoint_auth_method": "client_secret_post", "client_secret": None},
+        {"token_endpoint_auth_method": "client_secret_basic", "client_secret": ""},
+    ]
+    for over in cases:
+        r = client.post(ADMIN_OAUTH_APPS_URL, headers=su, json=oauth_app_payload(**over))
+        assert r.status_code == 422, (over, r.text)
+        assert r.json()["detail"]["code"] == "oauth_app_invalid", over
+
+    public_client = create_oauth_app(
+        client, su, token_endpoint_auth_method="none", client_secret=None
+    )
+    assert public_client["has_client_secret"] is False
+
+    basic = create_oauth_app(client, su)
+    r = client.patch(
+        f"{ADMIN_OAUTH_APPS_URL}/{basic['id']}", headers=su, json={"client_secret": ""}
+    )
+    assert r.status_code == 422, r.text
+    assert r.json()["detail"]["code"] == "oauth_app_invalid"
+    assert client.get(
+        f"{ADMIN_OAUTH_APPS_URL}/{basic['id']}", headers=su
+    ).json()["has_client_secret"] is True
+
+    dup = client.post(ADMIN_OAUTH_APPS_URL, headers=su, json=oauth_app_payload(name=basic["name"]))
+    assert dup.status_code == 409, dup.text
+    assert dup.json()["detail"]["code"] == "oauth_app_name_taken"
+    rename = client.patch(
+        f"{ADMIN_OAUTH_APPS_URL}/{public_client['id']}", headers=su, json={"name": basic["name"]}
+    )
+    assert rename.status_code == 409, rename.text
+    assert rename.json()["detail"]["code"] == "oauth_app_name_taken"
+
+    unknown = f"{ADMIN_OAUTH_APPS_URL}/{uuid.uuid4()}"
+    for r in (
+        client.get(unknown, headers=su),
+        client.patch(unknown, headers=su, json={"description": "x"}),
+        client.delete(unknown, headers=su),
+    ):
+        assert r.status_code == 404, r.text
+        assert r.json()["detail"]["code"] == "oauth_app_not_found"
+
+
+def test_delete_in_use_is_409_until_the_credential_is_gone(
+    client: TestClient, superuser_token_headers
+) -> None:
+    """
+    1. A user's oauth2_app credential references the app → credential_count 1
+    2. DELETE → 409 oauth_app_in_use with credential_count 1; app still there
+    3. The credential is deleted → DELETE 204 → GET 404
+    """
+    su = superuser_token_headers
+    app = create_oauth_app(client, su)
+    _, uh = create_random_user_with_headers(client)
+    cred = create_oauth2_app_credential(client, uh, app["id"])
+
+    got = client.get(f"{ADMIN_OAUTH_APPS_URL}/{app['id']}", headers=su).json()
+    assert got["credential_count"] == 1
+
+    r = client.delete(f"{ADMIN_OAUTH_APPS_URL}/{app['id']}", headers=su)
+    assert r.status_code == 409, r.text
+    detail = r.json()["detail"]
+    assert detail["code"] == "oauth_app_in_use"
+    assert detail["credential_count"] == 1
+    assert detail["message"]
+    assert client.get(f"{ADMIN_OAUTH_APPS_URL}/{app['id']}", headers=su).status_code == 200
+
+    gone = client.delete(f"{API}/credentials/{cred['id']}", headers=uh)
+    assert gone.status_code == 200, gone.text
+
+    r = client.delete(f"{ADMIN_OAUTH_APPS_URL}/{app['id']}", headers=su)
+    assert r.status_code == 204, r.text
+    r = client.get(f"{ADMIN_OAUTH_APPS_URL}/{app['id']}", headers=su)
+    assert r.status_code == 404
+    assert r.json()["detail"]["code"] == "oauth_app_not_found"
+
+
+def test_discover_rfc8414_document(client: TestClient, superuser_token_headers) -> None:
+    """The RFC 8414 location answers first; the prefill fields are mapped."""
+    with fake_provider() as fake:
+        fake.routes[("GET", f"{ODOO_BROWSER}/.well-known/oauth-authorization-server")] = (
+            200, odoo_discovery_document(),
+        )
+        r = client.post(
+            f"{ADMIN_OAUTH_APPS_URL}/discover",
+            headers=superuser_token_headers,
+            json={"issuer_url": f"{ODOO_BROWSER}/"},
+        )
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body == {
+        "issuer": ODOO_BROWSER,
+        "authorization_endpoint": f"{ODOO_BROWSER}/oauth2/authorize",
+        "token_endpoint": f"{ODOO_BROWSER}/oauth2/token",
+        "revocation_endpoint": f"{ODOO_BROWSER}/oauth2/revoke",
+        "userinfo_endpoint": f"{ODOO_BROWSER}/oauth2/userinfo",
+        "scopes_supported": ["all"],
+        "token_endpoint_auth_methods_supported": [
+            "client_secret_basic", "client_secret_post", "none",
+        ],
+        "code_challenge_methods_supported": ["S256"],
+    }
+    assert [c.url for c in fake.requests] == [
+        f"{ODOO_BROWSER}/.well-known/oauth-authorization-server"
+    ]
+
+
+def test_discover_falls_back_to_openid_configuration(
+    client: TestClient, superuser_token_headers
+) -> None:
+    """RFC 8414 404s → the OpenID Connect document is used."""
+    issuer = "https://idp.example.com/realms/acme"
+    oidc = {
+        "issuer": issuer,
+        "authorization_endpoint": f"{issuer}/protocol/openid-connect/auth",
+        "token_endpoint": f"{issuer}/protocol/openid-connect/token",
+        "userinfo_endpoint": f"{issuer}/protocol/openid-connect/userinfo",
+    }
+    with fake_provider() as fake:
+        fake.routes[("GET", f"{issuer}/.well-known/openid-configuration")] = (200, oidc)
+        r = client.post(
+            f"{ADMIN_OAUTH_APPS_URL}/discover",
+            headers=superuser_token_headers,
+            json={"issuer_url": issuer},
+        )
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body["authorization_endpoint"] == oidc["authorization_endpoint"]
+    assert body["token_endpoint"] == oidc["token_endpoint"]
+    assert body["userinfo_endpoint"] == oidc["userinfo_endpoint"]
+    assert body["revocation_endpoint"] is None
+    assert [c.url for c in fake.requests] == [
+        "https://idp.example.com/.well-known/oauth-authorization-server/realms/acme",
+        f"{issuer}/.well-known/openid-configuration",
+    ]
+
+
+def test_discover_failure_is_502_discovery_failed(
+    client: TestClient, superuser_token_headers
+) -> None:
+    """Both locations fail (404, then a document without endpoints) → 502."""
+    with fake_provider() as fake:
+        fake.routes[("GET", f"{ODOO_BROWSER}/.well-known/openid-configuration")] = (
+            200, {"issuer": ODOO_BROWSER},
+        )
+        r = client.post(
+            f"{ADMIN_OAUTH_APPS_URL}/discover",
+            headers=superuser_token_headers,
+            json={"issuer_url": ODOO_BROWSER},
+        )
+    assert r.status_code == 502, r.text
+    detail = r.json()["detail"]
+    assert detail["code"] == "discovery_failed"
+    assert "oauth-authorization-server" in detail["message"]
+    assert "openid-configuration" in detail["message"]
+    assert len(fake.requests) == 2
+
+
+def test_user_list_shows_only_enabled_apps_with_four_fields(
+    client: TestClient, superuser_token_headers
+) -> None:
+    """
+    1. Enabled app listed with exactly {id, name, description, api_base_url}
+    2. A disabled app is not listed; re-enabling lists it again
+    3. No endpoint, client or agent_params data leaks to users
+    """
+    su = superuser_token_headers
+    enabled = create_oauth_app(client, su)
+    disabled = create_oauth_app(client, su, enabled=False)
+    _, uh = create_random_user_with_headers(client)
+
+    r = client.get(OAUTH_APPS_URL, headers=uh)
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body["count"] == len(body["data"])
+    by_id = {a["id"]: a for a in body["data"]}
+    assert disabled["id"] not in by_id
+    assert by_id[enabled["id"]] == {
+        "id": enabled["id"],
+        "name": enabled["name"],
+        "description": "Company ERP",
+        "api_base_url": enabled["api_base_url"],
+    }
+    for leaked in ("client_id", "token_endpoint", "agent_params", "odoo_test", CLIENT_SECRET):
+        assert leaked not in r.text
+
+    update_oauth_app(client, su, disabled["id"], enabled=True)
+    ids = [a["id"] for a in client.get(OAUTH_APPS_URL, headers=uh).json()["data"]]
+    assert disabled["id"] in ids

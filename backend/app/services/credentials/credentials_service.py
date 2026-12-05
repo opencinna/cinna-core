@@ -25,6 +25,7 @@ from app.core.ssh_key_utils import (
     validate_key_pair,
 )
 from app.models import Credential, Agent, AgentApiTokenKind, AgentEnvironment, AgentCredentialLink, CredentialCreate, CredentialUpdate, CredentialType, User
+from app.models.credentials.oauth_app import OAuthApp
 from app.models.improvement.agent_improvement_request import (
     CAPABILITY_TITLE_MAX_CHARS,
     CAPABILITY_TITLE_MIN_CHARS,
@@ -136,6 +137,7 @@ class CredentialsService:
         "gmeet_oauth": ["access_token", "refresh_token"],
         "gmeet_oauth_readonly": ["access_token", "refresh_token"],
         "gtasks_oauth": ["access_token", "refresh_token"],
+        "oauth2_app": ["access_token", "refresh_token"],
         "api_token": ["http_header_value"],
         "google_service_account": ["private_key", "private_key_id"],
         # ssh_key: belt-and-suspenders — these fields are already stripped by the
@@ -245,6 +247,21 @@ class CredentialsService:
             "scope",
             "granted_user_email",
             "granted_user_name"
+        ],
+        # oauth2_app: tokens, scope and identity are copied at grant time (the
+        # blob); api_base_url, agent_params and oauth_app_name are resolved
+        # from the OAuth Application at materialization (never stored).
+        "oauth2_app": [
+            "access_token",
+            "token_type",
+            "expires_at",
+            "scope",
+            "granted_user_email",
+            "granted_user_name",
+            "api_base_url",
+            "agent_params",
+            "oauth_app_name",
+            "identity",
         ],
 
         # ssh_key: Only public metadata reaches credentials.json. The private key
@@ -1026,17 +1043,66 @@ class CredentialsService:
             "",
             "If `credentials.access_token` raises `AttributeError`, this environment was "
             "built before the helper existed and needs a rebuild; until then use the HTTP "
-            "call in \"Google OAuth access tokens without Python\" below.",
+            "call in \"OAuth access tokens without Python\" below.",
         ]
+
+    @staticmethod
+    def _oauth_app_readme_lines(cred: dict, cred_name: str, cred_id: str) -> list[str]:
+        """README usage block of an ``oauth2_app`` credential."""
+        data = cred.get("credential_data") or {}
+        provider = data.get("oauth_app_name") or "OAuth application"
+        lines = [
+            f"### OAuth Application Credential ({provider}): {cred_name}",
+            f"**ID**: `{cred_id}`",
+            "",
+        ]
+        if cred.get("unavailable_reason") == "oauth_app_disabled":
+            lines.extend([
+                "**Unavailable**: an administrator disabled this OAuth application, so "
+                "no access token is synced and `credentials.access_token(...)` fails with "
+                "`oauth_app_disabled`. Tell the user; it works again once the application "
+                "is re-enabled.",
+                "",
+            ])
+        lines.extend(CredentialsService._google_oauth_token_note_lines())
+        lines.extend([
+            "",
+            "`identity` is the provider's userinfo for the account that granted access; "
+            "`agent_params` are non-secret parameters set by the platform administrator "
+            "(for example the database name); `api_base_url` is where the provider's API "
+            "lives.",
+            "",
+            "```python",
+            "import json",
+            "import xmlrpc.client",
+            "from core.cinna_api import credentials",
+            "",
+            "with open('credentials/credentials.json', 'r') as f:",
+            "    creds = {c['id']: c['credential_data'] for c in json.load(f)}",
+            "",
+            f"cred_id = '{cred_id}'",
+            "tok = credentials.access_token(cred_id, min_ttl=300)  # refreshes via the platform if needed",
+            "c = creds[cred_id]",
+            "",
+            "# Example (an Odoo provider): XML-RPC with the access token as the password",
+            "uid, db = int(c['identity']['sub']), c['agent_params']['db']",
+            "xmlrpc.client.ServerProxy(f\"{c['api_base_url']}/xmlrpc/2/object\").execute_kw(",
+            "    db, uid, tok, 'res.partner', 'search_read', [[]], {'fields': ['name'], 'limit': 5}",
+            ")",
+            "```",
+            "",
+        ])
+        return lines
 
     @staticmethod
     def _google_oauth_http_fallback_lines() -> list[str]:
         """README section (once) with the raw HTTP access-token call for non-Python callers."""
         return [
-            "### Google OAuth access tokens without Python",
+            "### OAuth access tokens without Python",
             "",
             "Any process in the environment can fetch a valid access token for a linked "
-            "Google OAuth credential (replace `<id>` with the credential ID; the response "
+            "OAuth credential (Google or an OAuth Application; replace `<id>` with the "
+            "credential ID; the response "
             "JSON has `access_token`, `token_type`, `expires_at`, `refreshed`):",
             "",
             "```bash",
@@ -1054,7 +1120,8 @@ class CredentialsService:
             "Errors return `detail.code`: `credential_not_linked`, `not_refreshable`, "
             "`reauthorization_required`, `provider_error` (retry later), "
             "`refresh_in_progress` (HTTP 502 with `Retry-After: 1`; retry in a moment), "
-            "`oauth_not_configured`. HTTP 401/403 (no `detail.code`; the Python helper "
+            "`oauth_not_configured`, `oauth_app_disabled` (an administrator disabled the "
+            "credential's OAuth application). HTTP 401/403 (no `detail.code`; the Python helper "
             "reports it as `unauthorized`) means the environment's platform token was "
             "rejected: restart or rebuild the environment. "
             "The `credentials.access_token(...)` Python helper needs an environment rebuild on "
@@ -1686,6 +1753,10 @@ If you need credentials for integrations (email, APIs, databases), ask the user 
                 lines.append("")
                 lines.append("```")
                 lines.append("")
+            elif cred_type == "oauth2_app":
+                lines.extend(
+                    CredentialsService._oauth_app_readme_lines(cred, cred_name, cred_id)
+                )
             elif cred_type == "api_token":
                 lines.append(f"### API Token Credential: {cred_name}")
                 lines.append(f"**ID**: `{cred_id}`")
@@ -1892,6 +1963,41 @@ If you need credentials for integrations (email, APIs, databases), ask the user 
         return "\n".join(lines)
 
     @staticmethod
+    def _apply_oauth_app_fields(session: Session, credentials: list[dict]) -> None:
+        """Set ``api_base_url``, ``agent_params`` and ``oauth_app_name`` on every
+        ``oauth2_app`` entry from its OAuth Application (one query). A disabled
+        app's entry loses ``access_token`` and gets top-level
+        ``unavailable_reason = "oauth_app_disabled"``. Mutates ``credentials``.
+        """
+        entries = [
+            c for c in credentials
+            if c.get("type") == "oauth2_app" and c.get("id")
+        ]
+        if not entries:
+            return
+        ids = [uuid.UUID(str(c["id"])) for c in entries]
+        rows = session.exec(
+            select(Credential.id, OAuthApp)
+            .join(OAuthApp, OAuthApp.id == Credential.oauth_app_id)
+            .where(col(Credential.id).in_(ids))
+        ).all()
+        apps = {str(cred_id): app for cred_id, app in rows}
+        for entry in entries:
+            data = entry.get("credential_data")
+            if not isinstance(data, dict):
+                data = {}
+                entry["credential_data"] = data
+            app = apps.get(str(entry["id"]))
+            if app is None:
+                continue
+            data["api_base_url"] = app.api_base_url
+            data["agent_params"] = dict(app.agent_params or {})
+            data["oauth_app_name"] = app.name
+            if not app.enabled:
+                data.pop("access_token", None)
+                entry["unavailable_reason"] = "oauth_app_disabled"
+
+    @staticmethod
     def prepare_credentials_for_environment(
         session: Session,
         agent_id: uuid.UUID | None,
@@ -2005,6 +2111,11 @@ If you need credentials for integrations (email, APIs, databases), ask the user 
                     rewrite_origin=desktop_owner is None,
                     usable=not cred.get("unavailable_reason"),
                 )
+
+        # oauth2_app: resolve the app-level fields (never stored in the blob)
+        # and withhold the token of a disabled app. Done before filtering so
+        # the whitelist and the README both see them.
+        CredentialsService._apply_oauth_app_fields(session, credentials)
 
         # Filter out sensitive fields that should never be exposed to agent environment
         # (e.g., refresh tokens, client secrets for OAuth credentials)
@@ -2319,10 +2430,14 @@ If you need credentials for integrations (email, APIs, databases), ask the user 
     def create_credential(
         session: Session,
         credential_in: CredentialCreate,
-        owner_id: uuid.UUID
+        owner_id: uuid.UUID,
+        require_oauth_app: bool = True,
     ) -> Credential:
         """
         Create a new credential.
+
+        ``require_oauth_app=False`` (CLI drafts) lets an ``oauth2_app`` row
+        start with no application, like a placeholder; the user picks it later.
 
         Args:
             session: Database session
@@ -2333,6 +2448,15 @@ If you need credentials for integrations (email, APIs, databases), ask the user 
             Created Credential model
         """
         credential_data = credential_in.credential_data if credential_in.credential_data is not None else {}
+        oauth_app_id: uuid.UUID | None = None
+        if credential_in.type == CredentialType.OAUTH2_APP:
+            # The app lives in the column; the blob is server-owned and starts
+            # empty (posted keys are dropped: users cannot inject tokens).
+            if require_oauth_app or credential_data.get("oauth_app_id"):
+                oauth_app_id = CredentialsService.validate_oauth_app_choice(
+                    session, credential_data.get("oauth_app_id")
+                )
+            credential_data = {}
         if credential_in.type == CredentialType.FILE and credential_data:
             credential_data = CredentialsService.prepare_file_credential_data(
                 credential_data, None
@@ -2357,11 +2481,67 @@ If you need credentials for integrations (email, APIs, databases), ask the user 
             encrypted_data=encrypted_data,
             owner_id=owner_id,
             user_workspace_id=credential_in.user_workspace_id,
+            oauth_app_id=oauth_app_id,
         )
         session.add(db_credential)
         session.commit()
         session.refresh(db_credential)
         return db_credential
+
+    @staticmethod
+    def validate_oauth_app_choice(session: Session, raw_app_id: object) -> uuid.UUID:
+        """The usable OAuth Application id posted in ``credential_data.oauth_app_id``.
+
+        Raises:
+            OAuthAppError: 422 ``oauth_app_required`` / ``oauth_app_not_found``
+                / ``oauth_app_disabled``.
+        """
+        from app.services.credentials.oauth_app_service import (
+            OAuthAppError,
+            OAuthAppService,
+        )
+
+        if raw_app_id in (None, ""):
+            app_id = None
+        else:
+            try:
+                app_id = uuid.UUID(str(raw_app_id))
+            except ValueError:
+                raise OAuthAppError(
+                    "oauth_app_not_found", 422,
+                    "The selected OAuth application does not exist",
+                )
+        return OAuthAppService.require_usable(
+            session, app_id, disabled_status_code=422
+        ).id
+
+    @staticmethod
+    def _apply_oauth_app_update(
+        session: Session, credential: Credential, data_payload: dict
+    ) -> dict:
+        """``oauth2_app`` update: move a posted ``oauth_app_id`` to the column.
+
+        The app may change only while the credential holds no access token
+        (pending / placeholder); after the first grant a different posted id
+        is ignored. Returns the payload without ``oauth_app_id``.
+        """
+        payload = dict(data_payload)
+        raw_app_id = payload.pop("oauth_app_id", None)
+        if raw_app_id in (None, "") or str(raw_app_id) == str(credential.oauth_app_id):
+            return payload
+        stored = CredentialsService.decrypt_credential_data(
+            session=session, credential=credential
+        )
+        if stored.get("access_token"):
+            logger.info(
+                "Ignoring an OAuth application change on authorized credential %s",
+                credential.id,
+            )
+            return payload
+        credential.oauth_app_id = CredentialsService.validate_oauth_app_choice(
+            session, raw_app_id
+        )
+        return payload
 
     @staticmethod
     def write_credential_data(credential: Credential, credential_data: dict) -> None:
@@ -2487,6 +2667,10 @@ If you need credentials for integrations (email, APIs, databases), ask the user 
                     }
                     if stored_token:
                         data_payload["token"] = stored_token
+            if isinstance(data_payload, dict) and credential.type == CredentialType.OAUTH2_APP:
+                data_payload = CredentialsService._apply_oauth_app_update(
+                    session, credential, data_payload
+                )
             # Server-owned fields (minted by a consent flow, refreshed
             # server-side, never typed) are carried forward from the stored
             # blob, stored values winning, so a save made from a stale dialog
@@ -3958,6 +4142,7 @@ If you need credentials for integrations (email, APIs, databases), ask the user 
         "gmeet_oauth",
         "gmeet_oauth_readonly",
         "gtasks_oauth",
+        "oauth2_app",
     }
 
     # mcp_provider fields written by MCPProviderOAuthService for an
@@ -3991,7 +4176,7 @@ If you need credentials for integrations (email, APIs, databases), ask the user 
         """
         The stored fields a generic update keeps for ``credential_type``.
 
-        - Google OAuth types: every field. Tokens come from the consent flow
+        - OAuth types (Google and ``oauth2_app``): every field. Tokens come from the consent flow
           and refresh, and the grant metadata (granted_user_email,
           granted_user_name, granted_at, refresh_error, ...) from the callback
           and refresh paths; nothing in the blob is typed by the user.
@@ -4060,7 +4245,12 @@ If you need credentials for integrations (email, APIs, databases), ask the user 
         stale blob cannot resurrect the old DCR client. A posted ``token``
         survives only when the new mode is not ``oauth_dcr`` (it is then the
         user's static token, e.g. ``fixed_token``).
+
+        ``oauth2_app``: the blob is wholly server-owned, so the stored blob is
+        returned as is and posted keys are dropped (users cannot inject tokens).
         """
+        if credential_type == "oauth2_app":
+            return dict(stored)
         is_dcr_provider = (
             credential_type == "mcp_provider"
             and stored.get("auth_mode") == "oauth_dcr"
@@ -4109,6 +4299,7 @@ If you need credentials for integrations (email, APIs, databases), ask the user 
         "gmeet_oauth": ["access_token"],
         "gmeet_oauth_readonly": ["access_token"],
         "gtasks_oauth": ["access_token"],
+        "oauth2_app": ["access_token"],
         "api_token": ["api_token"],  # Base requirement; api_token_template required only for custom type
         "google_service_account": ["type", "project_id", "private_key", "client_email"],
         "ssh_key": ["public_key", "private_key", "fingerprint", "key_type"],

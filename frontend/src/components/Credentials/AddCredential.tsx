@@ -7,6 +7,7 @@ import {
   CredentialsService,
   type CredentialCreate,
   type CredentialType,
+  type OAuthAppPublic,
 } from "@/client"
 import { Button } from "@/components/ui/button"
 import {
@@ -18,10 +19,12 @@ import {
   DialogTrigger,
 } from "@/components/ui/dialog"
 import { Input } from "@/components/ui/input"
+import useAuth from "@/hooks/useAuth"
 import useCustomToast from "@/hooks/useCustomToast"
 import useWorkspace from "@/hooks/useWorkspace"
 import { cn } from "@/lib/utils"
-import { handleError } from "@/utils"
+import { getErrorMessage, handleError } from "@/utils"
+import { apiErrorCode } from "@/utils/apiErrorCode"
 import {
   CREDENTIAL_TYPE_GROUPS,
   type CredentialTypeOption,
@@ -29,8 +32,19 @@ import {
 import type { AgentApiAccessMode } from "@/components/Credentials/AgentApiAccessModeInfo"
 import { AgentApiKeyDialog } from "@/components/Credentials/AgentApiKeyDialog"
 import { ConnectMcpProviderDialog } from "@/components/Credentials/ConnectMcpProviderDialog"
+import {
+  OAuthAppPills,
+  oauthAppMatches,
+} from "@/components/Credentials/OAuthAppPills"
+import { useEnabledOauthApps } from "@/components/Credentials/useEnabledOauthApps"
 
 type CredentialTypeKey = CredentialType
+
+/** The picker group that also lists the admin-registered OAuth applications. */
+const APPLICATIONS_GROUP = "applications"
+
+/** OAuth-app refusals that mean the list is stale (the app changed since). */
+const STALE_APP_CODES = new Set(["oauth_app_disabled", "oauth_app_not_found"])
 
 const SSH_KEY_DEFAULT_DATA = {
   mode: "generate" as const,
@@ -46,6 +60,8 @@ const AddCredential = ({ trigger }: AddCredentialProps = {}) => {
   const [isOpen, setIsOpen] = useState(false)
   const [query, setQuery] = useState("")
   const [pendingType, setPendingType] = useState<CredentialTypeKey | null>(null)
+  // All app pills share one type, so their pending ring is keyed by app id.
+  const [pendingAppId, setPendingAppId] = useState<string | null>(null)
   const [agentApi, setAgentApi] = useState<{
     open: boolean
     mode: AgentApiAccessMode
@@ -55,9 +71,17 @@ const AddCredential = ({ trigger }: AddCredentialProps = {}) => {
   const navigate = useNavigate()
   const { showSuccessToast, showErrorToast } = useCustomToast()
   const { workspaceFilter } = useWorkspace()
+  const { user } = useAuth()
+  const oauthApps = useEnabledOauthApps({ enabled: isOpen })
+
+  const normalizedQuery = query.trim().toLowerCase()
+  const appsFailed = oauthApps.isError && oauthApps.data === undefined
+  const hasAppMatch = (oauthApps.data?.data ?? []).some((app) =>
+    oauthAppMatches(app, normalizedQuery),
+  )
 
   const filteredGroups = useMemo(() => {
-    const q = query.trim().toLowerCase()
+    const q = normalizedQuery
     if (!q) return CREDENTIAL_TYPE_GROUPS
     return CREDENTIAL_TYPE_GROUPS.map((group) => ({
       ...group,
@@ -66,8 +90,14 @@ const AddCredential = ({ trigger }: AddCredentialProps = {}) => {
           `${opt.label} ${opt.keywords} ${group.label}`.toLowerCase()
         return haystack.includes(q)
       }),
-    })).filter((group) => group.options.length > 0)
-  }, [query])
+    })).filter(
+      (group) =>
+        group.options.length > 0 ||
+        // A failed app list is said whatever the search, never shown as
+        // "no types match".
+        (group.key === APPLICATIONS_GROUP && (hasAppMatch || appsFailed)),
+    )
+  }, [normalizedQuery, hasAppMatch, appsFailed])
 
   const createMutation = useMutation({
     mutationFn: (payload: CredentialCreate) =>
@@ -83,6 +113,14 @@ const AddCredential = ({ trigger }: AddCredentialProps = {}) => {
     },
     onError: (err) => {
       setPendingType(null)
+      setPendingAppId(null)
+      const code = apiErrorCode(err)
+      if (code && STALE_APP_CODES.has(code)) {
+        // The app was disabled or deleted since the list loaded.
+        showErrorToast(getErrorMessage(err, "That application is unavailable"))
+        void oauthApps.refetch()
+        return
+      }
       handleError.bind(showErrorToast)(err as any)
     },
     onSettled: () => {
@@ -110,6 +148,7 @@ const AddCredential = ({ trigger }: AddCredentialProps = {}) => {
 
   const handleSelect = (option: CredentialTypeOption) => {
     if (createMutation.isPending) return
+    setPendingAppId(null)
     setPendingType(option.type)
 
     const payload: CredentialCreate = {
@@ -127,10 +166,22 @@ const AddCredential = ({ trigger }: AddCredentialProps = {}) => {
     createMutation.mutate(payload)
   }
 
+  const handleAppSelect = (app: OAuthAppPublic) => {
+    if (createMutation.isPending) return
+    setPendingAppId(app.id)
+    createMutation.mutate({
+      name: app.name,
+      type: "oauth2_app",
+      credential_data: { oauth_app_id: app.id },
+      user_workspace_id: workspaceFilter || undefined,
+    })
+  }
+
   const handleClose = () => {
     setIsOpen(false)
     setQuery("")
     setPendingType(null)
+    setPendingAppId(null)
   }
 
   const handleOpenChange = (open: boolean) => {
@@ -220,6 +271,7 @@ const AddCredential = ({ trigger }: AddCredentialProps = {}) => {
                       {group.options.map((option) => {
                         const isPending =
                           createMutation.isPending &&
+                          pendingAppId === null &&
                           pendingType === option.type
                         const Icon = option.icon
                         return (
@@ -244,6 +296,20 @@ const AddCredential = ({ trigger }: AddCredentialProps = {}) => {
                           </button>
                         )
                       })}
+                      {group.key === APPLICATIONS_GROUP && (
+                        <OAuthAppPills
+                          apps={oauthApps}
+                          query={normalizedQuery}
+                          badgeClass={group.badgeClass}
+                          pendingAppId={
+                            createMutation.isPending ? pendingAppId : null
+                          }
+                          disabled={createMutation.isPending}
+                          isSuperuser={!!user?.is_superuser}
+                          onPick={handleAppSelect}
+                          onLeave={handleClose}
+                        />
+                      )}
                     </div>
                   </div>
                 ))}

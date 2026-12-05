@@ -67,8 +67,9 @@ from app.services.agent_api.agent_api_key_status import (
 from app.services.agent_api.agent_api_token_service import AgentApiTokenService
 from app.services.common.rate_limiter import RateLimiter
 from app.services.credentials.credentials_service import CredentialsService
+from app.models.credentials.oauth_app import OAuthApp
 from app.services.credentials.oauth_refresh_service import (
-    GOOGLE_OAUTH_TYPES,
+    REFRESHABLE_OAUTH_TYPES,
     AgentEnvTokenError,
     OAuthRefreshService,
     oauth_status,
@@ -89,6 +90,8 @@ MATERIALIZE_OAUTH_MIN_TTL_SECONDS = 600
 #   The entry carries a short-lived access token only; the refresh token and
 #   the OAuth client secret stay in Core, and the Desktop gets later tokens
 #   from the access-token endpoint.
+# - oauth2_app (admin-registered OAuth Application): core-brokered the same way;
+#   a disabled app is listed as ``app_disabled`` and refused on materialize.
 # Everything else is never listed nor delivered:
 # - ssh_key: the private key never leaves Core, so the entry is useless locally.
 # - agent_api: only an issued key owned by and issued to the caller, and only
@@ -111,6 +114,7 @@ LOCALLY_COMPATIBLE_TYPES: frozenset[CredentialType] = frozenset(
         CredentialType.GMEET_OAUTH,
         CredentialType.GMEET_OAUTH_READONLY,
         CredentialType.GTASKS_OAUTH,
+        CredentialType.OAUTH2_APP,
         CredentialType.FILE,
     }
 )
@@ -141,17 +145,26 @@ class DesktopCredentialError(Exception):
 
 class DesktopCredentialService:
     @staticmethod
-    def revision(credential: Credential, key_state: KeyState | None = None) -> str:
+    def revision(
+        credential: Credential,
+        key_state: KeyState | None = None,
+        app_stamp: str | None = None,
+    ) -> str:
         """Opaque per-credential revision.
 
         Non-keys: ``updated_at`` (bumped by DB triggers on every credential
         write and every share insert/update/delete). Issued keys (D25): also the
         read-time ``key_status``, the expiry and the public ``base_url``, so
         revoke, pause, producer/issuer removal, expiry and an origin change all
-        move it without a write.
+        move it without a write. ``oauth2_app`` (``app_stamp``): also the
+        application's ``updated_at`` and ``enabled``, because the app's
+        api_base_url, agent_params and name are injected into the payload.
         """
         if key_state is None:
-            return hashlib.sha256(str(credential.updated_at).encode()).hexdigest()[:32]
+            raw = str(credential.updated_at)
+            if app_stamp is not None:
+                raw = f"{raw}|{app_stamp}"
+            return hashlib.sha256(raw.encode()).hexdigest()[:32]
         facts = DesktopCredentialService.key_facts(key_state)
         raw = (
             f"{credential.updated_at}|{key_state.status.value}|"
@@ -370,9 +383,15 @@ class DesktopCredentialService:
             else {}
         )
 
+        app_state = DesktopCredentialService._oauth_app_state(session, visible)
         metadata = [
             DesktopCredentialService._list_metadata(
-                c, user.id, categories, owner_emails, key_states.get(c.id)
+                c,
+                user.id,
+                categories,
+                owner_emails,
+                key_states.get(c.id),
+                app_state.get(c.id),
             )
             for c in visible
         ]
@@ -392,15 +411,18 @@ class DesktopCredentialService:
                 # "complete" — availability is key_status, not the payload.
                 items.append(DesktopCredentialListItem(**meta, status="complete"))
                 continue
-            is_oauth = c.type.value in GOOGLE_OAUTH_TYPES
+            is_oauth = c.type.value in REFRESHABLE_OAUTH_TYPES
+            enabled = meta.get("oauth_app_enabled", True)
             items.append(
                 DesktopCredentialListItem(
-                    **meta,
+                    **{k: v for k, v in meta.items() if k != "oauth_app_enabled"},
                     status=CredentialsService.check_credential_completeness(
                         c.type.value, data
                     ),
                     expires_at=data.get("expires_at"),
-                    oauth_status=oauth_status(data) if is_oauth else None,
+                    oauth_status=(
+                        oauth_status(data, app_enabled=enabled) if is_oauth else None
+                    ),
                     # A recipient without local-use consent sees no Google account.
                     granted_user_email=(
                         data.get("granted_user_email")
@@ -433,8 +455,14 @@ class DesktopCredentialService:
         categories: dict[uuid.UUID, str],
         owner_emails: dict[uuid.UUID, str],
         key_state: KeyState | None,
+        oauth_app: tuple[bool, object] | None = None,
     ) -> dict:
-        """The ETag-covered metadata of one listed credential."""
+        """The ETag-covered metadata of one listed credential.
+
+        ``oauth_app`` (``oauth2_app`` only, ``(enabled, updated_at)``) is part
+        of it, so an admin disabling the app or editing its fields moves the
+        ETag and the item revision.
+        """
         meta = {
             "id": str(credential.id),
             "name": credential.name,
@@ -447,7 +475,13 @@ class DesktopCredentialService:
             "owner_email": owner_emails.get(credential.owner_id),
             "local_use_allowed": credential.owner_id == user_id
             or credential.allow_local_use,
-            "revision": DesktopCredentialService.revision(credential, key_state),
+            "revision": DesktopCredentialService.revision(
+                credential,
+                key_state,
+                None
+                if oauth_app is None
+                else DesktopCredentialService._app_stamp(*oauth_app),
+            ),
             "user_workspace_id": str(credential.user_workspace_id)
             if credential.user_workspace_id
             else None,
@@ -457,7 +491,53 @@ class DesktopCredentialService:
             meta["key_status"] = key_state.status.value
             meta["expires_at"] = facts.expires_at
             meta["agent_api"] = facts.model_dump(mode="json")
+        if oauth_app is not None:
+            meta["oauth_app_enabled"] = oauth_app[0]
         return meta
+
+    @staticmethod
+    def _app_stamp(enabled: bool, updated_at: object) -> str:
+        return f"{updated_at}|{enabled}"
+
+    @staticmethod
+    def _oauth_app_state(
+        session: Session, credentials: list[Credential]
+    ) -> dict[uuid.UUID, tuple[bool, object]]:
+        """``{credential_id: (app.enabled, app.updated_at)}`` for ``oauth2_app``
+        credentials (one query); a credential with no (or a deleted) app is
+        absent, so it counts as enabled."""
+        app_ids = {
+            c.oauth_app_id
+            for c in credentials
+            if c.type == CredentialType.OAUTH2_APP and c.oauth_app_id
+        }
+        if not app_ids:
+            return {}
+        rows = {
+            row[0]: (row[1], row[2])
+            for row in session.exec(
+                select(OAuthApp.id, OAuthApp.enabled, OAuthApp.updated_at).where(
+                    OAuthApp.id.in_(list(app_ids))  # type: ignore[attr-defined]
+                )
+            ).all()
+        }
+        return {
+            c.id: rows[c.oauth_app_id]
+            for c in credentials
+            if c.type == CredentialType.OAUTH2_APP and c.oauth_app_id in rows
+        }
+
+    @staticmethod
+    def _oauth_app_enabled(
+        session: Session, credentials: list[Credential]
+    ) -> dict[uuid.UUID, bool]:
+        """``{credential_id: app.enabled}``; absent means enabled."""
+        return {
+            cid: state[0]
+            for cid, state in DesktopCredentialService._oauth_app_state(
+                session, credentials
+            ).items()
+        }
 
     # ------------------------------------------------------------------ #
     # Materialize                                                        #
@@ -546,7 +626,7 @@ class DesktopCredentialService:
             )
             if reason is None and credential.type not in LOCALLY_COMPATIBLE_TYPES:
                 reason = "unsupported_type"
-            if reason is None and credential.type.value in GOOGLE_OAUTH_TYPES:
+            if reason is None and credential.type.value in REFRESHABLE_OAUTH_TYPES:
                 # May refresh (and commit) — nothing in this loop writes before it.
                 reason = await DesktopCredentialService._ensure_oauth_token(
                     session, credential
@@ -572,8 +652,15 @@ class DesktopCredentialService:
                     CredentialsService.decrypt_credential_data(session, credential),
                 )
             )
+            app_state = DesktopCredentialService._oauth_app_state(
+                session, [credential]
+            ).get(credential.id)
             revisions[str(cid)] = DesktopCredentialService.revision(
-                credential, key_state
+                credential,
+                key_state,
+                None
+                if app_state is None
+                else DesktopCredentialService._app_stamp(*app_state),
             )
             owners[str(cid)] = credential.owner_id
 
@@ -645,16 +732,22 @@ class DesktopCredentialService:
     async def _ensure_oauth_token(
         session: Session, credential: Credential
     ) -> DesktopCredentialRefusalReason | None:
-        """Make sure a Google OAuth credential holds an access token valid for
+        """Make sure an OAuth credential holds an access token valid for
         ``MATERIALIZE_OAUTH_MIN_TTL_SECONDS``; the refusal reason, or None.
 
         Refreshes through ``OAuthRefreshService.issue_access_token`` (the one
         outcome-to-error mapping). On success the credential is re-read, so the
         caller's decrypt and revision see what a refresh just stored.
         """
+        app_enabled = DesktopCredentialService._oauth_app_enabled(
+            session, [credential]
+        ).get(credential.id, True)
         status = oauth_status(
-            CredentialsService.decrypt_credential_data(session, credential)
+            CredentialsService.decrypt_credential_data(session, credential),
+            app_enabled=app_enabled,
         )
+        if status == "app_disabled":
+            return "oauth_app_disabled"
         if status == "pending_authorization":
             return "pending_authorization"
         if status == "reauth_required":
@@ -668,6 +761,8 @@ class DesktopCredentialService:
                 return "reauthorization_required"
             if e.code == "not_refreshable":
                 return "pending_authorization"
+            if e.code == "oauth_app_disabled":
+                return "oauth_app_disabled"
             return "token_unavailable"
         session.refresh(credential)
         return None

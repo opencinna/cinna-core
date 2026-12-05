@@ -177,6 +177,7 @@ Each agent has a configurable inactivity threshold (agent-level setting, not per
 `last_activity_at` timestamp updated when:
 - User sends a message to the environment
 - User opens a session with the environment
+- Owner/admin start, restart and rebuild (when the environment ends `running`) stamp it to now (`EnvironmentService._bump_activity_after_manual_op`), so the idle check does not suspend a just-started environment
 - Frontend calls `POST /environments/{id}/usage-intent` REST endpoint (primary path — works even when WebSocket is disconnected); the `agent_usage_intent` WebSocket event is a legacy fallback that delegates to the same service function
 
 ### Data Preservation Rules
@@ -248,5 +249,6 @@ User → Frontend → Backend API → Environment Lifecycle Manager → Docker A
 - **[File Upload](../agent_file_management/agent_file_management.md)** - Files uploaded to backend transferred into workspace via Docker adapter
 - **[Event Bus](../../application/realtime_events/event_bus_system.md)** - WebSocket events for environment status changes (activating, activated, suspended, error)
 - **[Knowledge Management](../../application/knowledge_sources/knowledge_sources.md)** - Knowledge base files in `workspace/knowledge/` synced from template during rebuild
+- **[Environment Audit Log](./agent_env_audit_log.md)** - Every lifecycle operation writes an audit row; callers set `env_action_context` so the row records who or what triggered it
 - **[Multi-Image Environments](./agent_multi_image_environments.md)** - Template selection guidance: `python-env-advanced` (lightweight) vs `general-env` (full Debian with system package support)
 

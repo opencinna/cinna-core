@@ -90,6 +90,7 @@ Migration: `backend/app/alembic/versions/5432134b1366_add_security_event_table.p
 ### `CredentialGuard` (`backend/app/env-templates/app_core_base/core/server/security/credential_guard.py`)
 
 - `update_values(credentials_data)` — extracts sensitive values from credential data using `SENSITIVE_FIELDS`, replaces the value set
+- `SENSITIVE_FIELDS` mirrors `CredentialsService.SENSITIVE_FIELDS`, including `oauth2_app` (`access_token`, `refresh_token`).
 - `redact(text)` — scans text for sensitive values, returns `(redacted_text, was_redacted)`
 
 ### `SecurityEventReporter` (`backend/app/env-templates/app_core_base/core/server/security/event_reporter.py`)

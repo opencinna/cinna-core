@@ -1,4 +1,4 @@
-"""Pending Google OAuth authorization states for credentials (table only).
+"""Pending OAuth authorization states for credentials (table only).
 
 One row per started authorization (web, Desktop or Mobile). The raw state never
 touches the database: ``state_hash`` is ``sha256(state).hexdigest()``. A row is
@@ -35,3 +35,11 @@ class CredentialOAuthState(SQLModel, table=True):
         sa_column_kwargs={"server_default": sa.func.now()},
     )
     expires_at: datetime = Field(sa_type=sa.DateTime(timezone=True), index=True)
+    # PKCE code verifier (oauth2_app with use_pkce), Fernet-encrypted with
+    # app.core.security.encrypt_field. NULL for Google flows.
+    code_verifier_encrypted: str | None = Field(default=None, sa_type=sa.Text)
+    # The OAuth Application the flow was started against (oauth2_app only). The
+    # callback rejects the state when the credential's app changed since.
+    oauth_app_id: uuid.UUID | None = Field(
+        default=None, foreign_key="oauth_app.id", ondelete="CASCADE"
+    )

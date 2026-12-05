@@ -202,6 +202,17 @@ from .credentials.credential_share import (
     SharedCredentialPublic,
     SharedCredentialsPublic,
 )
+from .credentials.oauth_app import (
+    OAuthApp,
+    OAuthAppAdminPublic,
+    OAuthAppCreate,
+    OAuthAppDiscoverRequest,
+    OAuthAppDiscoverResponse,
+    OAuthAppPublic,
+    OAuthAppsAdminPublic,
+    OAuthAppsPublic,
+    OAuthAppUpdate,
+)
 from .credentials.credential_oauth_state import (
     CredentialOAuthOrigin,
     CredentialOAuthState,
@@ -1426,6 +1437,15 @@ __all__ = [
     "ReshareVia",
     "CredentialOAuthOrigin",
     "CredentialOAuthState",
+    "OAuthApp",
+    "OAuthAppAdminPublic",
+    "OAuthAppCreate",
+    "OAuthAppDiscoverRequest",
+    "OAuthAppDiscoverResponse",
+    "OAuthAppPublic",
+    "OAuthAppsAdminPublic",
+    "OAuthAppsPublic",
+    "OAuthAppUpdate",
     "DesktopCredentialList",
     "DesktopCredentialListItem",
     "DesktopCredentialMaterializeRequest",

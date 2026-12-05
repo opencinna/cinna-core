@@ -68,6 +68,7 @@ const CREDENTIAL_TYPE_LABELS: Record<CredentialType, string> = {
   agent_api: "Agent REST API",
   mcp_provider: "MCP Provider",
   file: "Secret file",
+  oauth2_app: "OAuth2 Application",
 }
 
 // Read through a `Map` rather than indexing the object with a wire string: the

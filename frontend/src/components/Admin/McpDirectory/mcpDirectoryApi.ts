@@ -11,18 +11,7 @@ import useCustomToast from "@/hooks/useCustomToast"
 import { getErrorMessage } from "@/utils"
 import { MCP_DIRECTORY_KEY } from "./mcpDirectoryCopy"
 
-/**
- * The stable `detail.code` the MCP directory routes answer with
- * (`{code, message}`), or `undefined` for anything else.
- */
-export function apiErrorCode(error: unknown): string | undefined {
-  const detail = (error as { body?: { detail?: unknown } } | null)?.body?.detail
-  if (detail && typeof detail === "object") {
-    const code = (detail as { code?: unknown }).code
-    if (typeof code === "string") return code
-  }
-  return undefined
-}
+export { apiErrorCode } from "@/utils/apiErrorCode"
 
 export function useMcpDirectoryEntries() {
   return useQuery({

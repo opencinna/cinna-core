@@ -1,8 +1,8 @@
-"""Google OAuth credentials for Cinna Desktop, brokered by Core.
+"""OAuth credentials (Google and ``oauth2_app``) for Cinna Desktop, brokered by Core.
 
 Three operations back ``/external/credentials``:
 
-- ``create_oauth_credential`` — create an owned Google OAuth credential
+- ``create_oauth_credential`` — create an owned OAuth credential
   (local use allowed, Default workspace) and start its authorization; an
   existing never-authorized one of the same type is reused instead.
 - ``reauthorize_oauth_credential`` — start a new authorization for an owned one.
@@ -46,9 +46,10 @@ from app.services.credentials.desktop_credential_service import (
     DesktopCredentialError,
     DesktopCredentialService,
 )
+from app.services.credentials.oauth_app_service import OAuthAppError, OAuthAppService
 from app.services.credentials.oauth_credentials_service import OAuthCredentialsService
 from app.services.credentials.oauth_refresh_service import (
-    GOOGLE_OAUTH_TYPES,
+    REFRESHABLE_OAUTH_TYPES,
     AgentEnvTokenError,
     OAuthRefreshService,
     oauth_status,
@@ -88,18 +89,33 @@ def _not_found() -> DesktopCredentialError:
 def _unsupported_type(credential_type: CredentialType) -> DesktopCredentialError:
     return DesktopCredentialError(
         422,
-        f"Credential type {credential_type.value} is not a Google OAuth type",
+        f"Credential type {credential_type.value} is not an OAuth type",
         code="unsupported_type",
     )
 
 
-def _require_oauth_configured() -> None:
+def _require_oauth_configured(
+    session: Session,
+    credential_type: CredentialType,
+    oauth_app_id: uuid.UUID | None = None,
+) -> str | None:
+    """Per-provider readiness; returns the OAuth Application's name, if any.
+
+    Google: 503 ``oauth_not_configured``. ``oauth2_app``: 422
+    ``oauth_app_required`` / ``oauth_app_not_found``, 409 ``oauth_app_disabled``.
+    """
+    if credential_type == CredentialType.OAUTH2_APP:
+        try:
+            return OAuthAppService.require_usable(session, oauth_app_id).name
+        except OAuthAppError as e:
+            raise DesktopCredentialError(e.status_code, e.message, code=e.code) from None
     if not settings.google_oauth_enabled:
         raise DesktopCredentialError(
             503,
             "Google OAuth is not configured on this platform. Ask an administrator.",
             code="oauth_not_configured",
         )
+    return None
 
 
 class DesktopOAuthService:
@@ -119,19 +135,22 @@ class DesktopOAuthService:
         client_id: str,
         body: DesktopOAuthCredentialCreate,
     ) -> DesktopOAuthAuthorizeResponse:
-        """Create an owned Google OAuth credential and start its authorization.
+        """Create an owned OAuth credential and start its authorization.
 
-        Type and configuration are checked before anything is written.
+        Type and configuration (for ``oauth2_app``: a usable ``oauth_app_id``)
+        are checked before anything is written.
         """
         DesktopOAuthService._start_request(
             session, user, client_id, scope="oauth", limit=AUTHORIZE_LIMIT_PER_MINUTE
         )
-        if body.type.value not in GOOGLE_OAUTH_TYPES:
+        if body.type.value not in REFRESHABLE_OAUTH_TYPES:
             raise _unsupported_type(body.type)
-        _require_oauth_configured()
+        is_app = body.type == CredentialType.OAUTH2_APP
+        oauth_app_id = body.oauth_app_id if is_app else None
+        app_name = _require_oauth_configured(session, body.type, oauth_app_id)
 
         credential = DesktopOAuthService._find_pending_credential(
-            session, user.id, body.type, body.service_uri
+            session, user.id, body.type, body.service_uri, oauth_app_id
         )
         created = credential is None
         if credential is None:
@@ -139,11 +158,13 @@ class DesktopOAuthService:
                 session=session,
                 credential_in=CredentialCreate(
                     type=body.type,
-                    name=body.name or default_credential_name(body.type),
+                    name=body.name or app_name or default_credential_name(body.type),
                     allow_local_use=True,
                     service_uri=body.service_uri,
                     user_workspace_id=None,
-                    credential_data={},
+                    credential_data=(
+                        {"oauth_app_id": str(oauth_app_id)} if is_app else {}
+                    ),
                 ),
                 owner_id=user.id,
             )
@@ -162,10 +183,11 @@ class DesktopOAuthService:
         owner_id: uuid.UUID,
         credential_type: CredentialType,
         service_uri: str | None,
+        oauth_app_id: uuid.UUID | None = None,
     ) -> Credential | None:
         """The caller's never-authorized credential a desktop create would make.
 
-        Same owner, type and ``service_uri`` (null matches only null, so a
+        Same owner, type, OAuth Application (``oauth2_app``) and ``service_uri`` (null matches only null, so a
         pending record never hands a slot-less credential to a slot request or
         the reverse), Default workspace, local use allowed, not a
         placeholder, and no token stored yet (``pending_authorization``), so an
@@ -187,6 +209,9 @@ class DesktopOAuthService:
                 Credential.user_workspace_id.is_(None),  # type: ignore[union-attr]
                 Credential.allow_local_use.is_(True),  # type: ignore[attr-defined]
                 Credential.is_placeholder.is_(False),  # type: ignore[attr-defined]
+                Credential.oauth_app_id == oauth_app_id
+                if oauth_app_id is not None
+                else Credential.oauth_app_id.is_(None),  # type: ignore[union-attr]
             )
             .order_by(
                 Credential.updated_at.desc(),  # type: ignore[attr-defined]
@@ -209,7 +234,7 @@ class DesktopOAuthService:
         client_id: str,
         credential_id: uuid.UUID,
     ) -> DesktopOAuthAuthorizeResponse:
-        """Start a new authorization for a Google OAuth credential the caller owns.
+        """Start a new authorization for an OAuth credential the caller owns.
 
         A share does not count: only the owner can authorize.
         """
@@ -219,9 +244,9 @@ class DesktopOAuthService:
         credential = session.get(Credential, credential_id)
         if credential is None or credential.owner_id != user.id:
             raise _not_found()
-        if credential.type.value not in GOOGLE_OAUTH_TYPES:
+        if credential.type.value not in REFRESHABLE_OAUTH_TYPES:
             raise _unsupported_type(credential.type)
-        _require_oauth_configured()
+        _require_oauth_configured(session, credential.type, credential.oauth_app_id)
         return await DesktopOAuthService._authorize(
             session, user, client_id, credential, created=False
         )
@@ -267,7 +292,7 @@ class DesktopOAuthService:
         credential_id: uuid.UUID,
         request: AgentCredentialAccessTokenRequest,
     ) -> AgentCredentialAccessTokenResponse:
-        """A Google access token valid for ``request.min_ttl`` seconds.
+        """An OAuth access token valid for ``request.min_ttl`` seconds.
 
         Access is the materialize rule (``local_access_refusal``); every
         refusal is the same 404, so nothing leaks about existence.

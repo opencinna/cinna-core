@@ -21,7 +21,7 @@ export const Route = createFileRoute("/credentials/oauth/callback")({
 
 /**
  * Desktop-initiated authorizations carry a `desktop.`-prefixed state, so the
- * page can pick its terminal view even when Google returns `?error=` and the
+ * page can pick its terminal view even when the provider returns `?error=` and the
  * backend is never called. On success the response's `origin` is
  * authoritative. A desktop flow runs in the system browser: the tab cannot
  * close itself and there is no web session to redirect into, so the page is
@@ -33,7 +33,7 @@ export const Route = createFileRoute("/credentials/oauth/callback")({
  * and re-read its credential list.
  *
  * Mobile-initiated authorizations carry `mobile.<scheme>.<token>`, where the
- * scheme is the app's return scheme. It is read from the state (Google's
+ * scheme is the app's return scheme. It is read from the state (the provider's
  * `?error=` path never reaches the backend) and honoured only when it fully
  * matches `cinna-mobile(-<suffix>)*`; anything else falls back to the plain
  * web view, so the page never navigates to an arbitrary scheme. The views
@@ -71,10 +71,15 @@ const mobileSuccessLink = (scheme: string, credentialId: string) =>
 const mobileErrorLink = (scheme: string) =>
   `${scheme}://oauth-done?status=error`
 
-function googleErrorMessage(code: string): string {
+/**
+ * The provider's `?error=` code in words. Provider-neutral: this callback
+ * serves Google and every admin-registered OAuth application, and on this
+ * path the backend is never reached, so the provider is unknown.
+ */
+function providerErrorMessage(code: string): string {
   return code === "access_denied"
-    ? "Google access was not granted."
-    : `Google returned: ${code}`
+    ? "Access was not granted."
+    : `The provider returned: ${code}`
 }
 
 function postToOpener(message: Record<string, unknown>, closeAfterMs: number) {
@@ -117,7 +122,13 @@ function OAuthCallback() {
     onError: (error: Error) => {
       if (stateIsDesktop || mobileScheme) return
       if (window.opener) {
-        postToOpener({ type: "oauth_error", error: error.message }, 2000)
+        postToOpener(
+          {
+            type: "oauth_error",
+            error: getErrorMessage(error, "Authorization failed"),
+          },
+          2000,
+        )
       } else {
         navigate({ to: "/credentials" })
       }
@@ -133,9 +144,9 @@ function OAuthCallback() {
     if (handledRef.current) return
     handledRef.current = true
 
-    // Check for OAuth error from Google
+    // Check for an OAuth error from the provider
     if (search.error) {
-      console.error("OAuth error from Google:", search.error)
+      console.error("OAuth error from the provider:", search.error)
       if (stateIsDesktop || mobileScheme) return
       if (window.opener) {
         postToOpener(
@@ -197,27 +208,27 @@ function OAuthCallback() {
     ? "You can close this window now."
     : "Redirecting..."
 
-  // Exactly one block renders: Google's `?error=` wins, then a missing
+  // Exactly one block renders: the provider's `?error=` wins, then a missing
   // code/state, then the mutation's state.
   let content: ReactNode = null
   if (search.error) {
     content = stateIsDesktop ? (
       <FailureBlock
         title="Authorization cancelled"
-        lines={[googleErrorMessage(search.error), RETURN_TO_DESKTOP]}
+        lines={[providerErrorMessage(search.error), RETURN_TO_DESKTOP]}
         desktopLink={DESKTOP_ERROR_LINK}
       />
     ) : mobileScheme ? (
       <FailureBlock
         title="Authorization cancelled"
-        lines={[googleErrorMessage(search.error), RETURN_TO_MOBILE]}
+        lines={[providerErrorMessage(search.error), RETURN_TO_MOBILE]}
         desktopLink={mobileErrorLink(mobileScheme)}
         linkLabel={MOBILE_LINK_LABEL}
       />
     ) : (
       <FailureBlock
         title="Authorization cancelled"
-        lines={[search.error, webFollowUp]}
+        lines={[providerErrorMessage(search.error), webFollowUp]}
       />
     )
   } else if (!hasParams) {
@@ -270,7 +281,11 @@ function OAuthCallback() {
         />
       ) : (
         <SuccessBlock
-          title="Authorization successful!"
+          title={
+            callbackMutation.data.provider_name
+              ? `Connected to ${callbackMutation.data.provider_name}`
+              : "Authorization successful!"
+          }
           account={account}
           line={webFollowUp}
         />

@@ -36,7 +36,7 @@ plain computer are ever eligible, and only with the credential owner's explicit,
   self-contained enough to work on a plain computer: `email_imap`, `email_smtp`, `odoo`,
   `api_token`, `google_service_account` (its full service-account key JSON is delivered alongside
   the entry), `file` (a secret file: its `{filename, content_base64}` is delivered beside the entry as `secret_file`, and Desktop writes it to its own path), and the nine Google OAuth types (`gmail_oauth`, `gdrive_oauth`, `gcalendar_oauth`,
-  `gmeet_oauth` and their `_readonly` variants, plus `gtasks_oauth`, which has no read-only variant), which are Core-brokered (see Google OAuth below). A Desktop-created `gtasks_oauth` credential defaults to the name "Google Tasks".
+  `gmeet_oauth` and their `_readonly` variants, plus `gtasks_oauth`, which has no read-only variant), which are Core-brokered (see Google OAuth below), and `oauth2_app` (an admin-registered OAuth Application, also Core-brokered; see [OAuth Applications](../../agents/agent_credentials/oauth_applications.md)). A Desktop-created `gtasks_oauth` credential defaults to the name "Google Tasks".
   Every other type is refused, listed nowhere, and delivered to no one — see Business
   Rules.
 - **Refusal reason** — materialization is per-item, never batch-fatal: each requested credential
@@ -152,6 +152,8 @@ plain computer are ever eligible, and only with the credential owner's explicit,
   not a remote wipe.
 
 ## Google OAuth Credentials on Desktop
+
+`oauth2_app` credentials use the same endpoints. Differences: `POST /api/v1/external/credentials/oauth` takes `oauth_app_id` (required for that type; 422 `oauth_app_required` / `oauth_app_not_found`, 409 `oauth_app_disabled`); the list `oauth_status` can be `app_disabled`; materialize and access-token refuse with `oauth_app_disabled` while the application is disabled; the entry carries `api_base_url`, `agent_params`, `oauth_app_name` and `identity` resolved from the application. The item revision changes when the application is edited or disabled.
 
 Desktop can create a Google OAuth credential, have the user authorize it in a browser, and use it
 on a local agent, without Core ever handing out the refresh token.

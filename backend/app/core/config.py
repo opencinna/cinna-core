@@ -445,6 +445,16 @@ class Settings(BaseSettings):
     def google_oauth_enabled(self) -> bool:
         return bool(self.GOOGLE_CLIENT_ID and self.GOOGLE_CLIENT_SECRET)
 
+    @property
+    def credentials_oauth_redirect_uri(self) -> str:
+        """Redirect URI of every credential OAuth flow (Google and OAuth Apps).
+
+        Reuses ``GOOGLE_CREDENTIALS_REDIRECT_URI``: the frontend callback page
+        is provider-neutral. Admin OAuth-app responses echo it so the admin can
+        register it at the provider.
+        """
+        return self.GOOGLE_CREDENTIALS_REDIRECT_URI
+
     # ── Retired access-policy settings — SEED ONLY ─────────────────────
     #
     # Both fields below moved into ``server_config`` (the Access tab on

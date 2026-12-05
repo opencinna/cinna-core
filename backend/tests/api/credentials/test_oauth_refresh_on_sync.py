@@ -26,6 +26,7 @@ Covers:
   f) ``invalid_grant`` → metadata ``needs_reauthorization``; automatic paths
      stop calling Google; the re-authorization callback clears the flag.
 """
+import json
 import time
 from contextlib import contextmanager
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -49,6 +50,44 @@ from tests.utils.credential import (
 from tests.utils.environment import get_environment
 from tests.utils.message import send_message
 from tests.utils.session import create_session_via_api
+
+
+class _FakeStreamingResponse:
+    def __init__(self, status_code: int, body: dict) -> None:
+        self.status_code = status_code
+        self.headers = {"content-type": "application/json"}
+        self._content = json.dumps(body).encode()
+
+    async def aiter_bytes(self):
+        yield self._content
+
+
+class _StreamCM:
+    def __init__(self, response: _FakeStreamingResponse) -> None:
+        self._response = response
+
+    async def __aenter__(self) -> _FakeStreamingResponse:
+        return self._response
+
+    async def __aexit__(self, *exc: object) -> bool:
+        return False
+
+
+class _FakeStreamingClient:
+    """Models the slice of ``httpx.AsyncClient`` the OAuth service uses (``stream``)."""
+
+    def __init__(self, responses: dict[str, tuple[int, dict]]) -> None:
+        self._responses = responses
+
+    async def __aenter__(self) -> "_FakeStreamingClient":
+        return self
+
+    async def __aexit__(self, *exc: object) -> bool:
+        return False
+
+    def stream(self, method: str, url: str, **kwargs: object) -> _StreamCM:
+        status, body = self._responses[method]
+        return _StreamCM(_FakeStreamingResponse(status, body))
 
 EXCHANGE = (
     "app.services.credentials.oauth_credentials_service."
@@ -318,20 +357,17 @@ def test_invalid_grant_flags_reauthorization_stops_retries_and_callback_clears(
         assert r.status_code == 200, r.text
         state = r.json()["state"]
 
-        token_resp = MagicMock(status_code=200, text="")
-        token_resp.json.return_value = {
+        token_body = {
             "access_token": NEW_ACCESS,
             "refresh_token": "1//new-refresh",
             "expires_in": 3600,
             "token_type": "Bearer",
             "scope": "x",
         }
-        userinfo_resp = MagicMock(status_code=404)
-        fake_client = MagicMock()
-        fake_client.post = AsyncMock(return_value=token_resp)
-        fake_client.get = AsyncMock(return_value=userinfo_resp)
-        fake_client.__aenter__ = AsyncMock(return_value=fake_client)
-        fake_client.__aexit__ = AsyncMock(return_value=False)
+        # The service reads provider responses via ``client.stream`` + ``aiter_bytes``.
+        fake_client = _FakeStreamingClient(
+            {"POST": (200, token_body), "GET": (404, {})}
+        )
         with patch(
             "app.services.credentials.oauth_credentials_service.httpx.AsyncClient",
             return_value=fake_client,

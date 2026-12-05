@@ -113,7 +113,7 @@ test("Google cancellation offers the error link without navigating", async (t) =
     { status: 500, body: {} },
   )
   await expect(page.getByText("Authorization cancelled")).toBeVisible()
-  await expect(page.getByText("Google access was not granted.")).toBeVisible()
+  await expect(page.getByText("Access was not granted.")).toBeVisible()
   await expect(openDesktop(page)).toHaveAttribute("href", ERROR_LINK)
   await page.waitForTimeout(500)
   assert.deepEqual(deepLinks, [])
@@ -199,7 +199,7 @@ test("mobile Google cancellation offers the error link without navigating", asyn
     { status: 500, body: {} },
   )
   await expect(page.getByText("Authorization cancelled")).toBeVisible()
-  await expect(page.getByText("Google access was not granted.")).toBeVisible()
+  await expect(page.getByText("Access was not granted.")).toBeVisible()
   await expect(returnToCinna(page)).toHaveAttribute("href", MOBILE_ERROR_LINK)
   await page.waitForTimeout(500)
   assert.deepEqual(deepLinks, [])

@@ -8,6 +8,7 @@ from app.api.routes import (
     admin_environments,
     admin_ai_providers,
     admin_llm_providers,
+    admin_oauth_apps,
     admin_routing,
     admin_user_groups,
     brand_theme,
@@ -67,6 +68,7 @@ from app.api.routes import (
     messages,
     notification_settings,
     oauth,
+    oauth_apps,
     oauth_credentials,
     agent_env_credentials,
     private,
@@ -171,6 +173,8 @@ api_router.include_router(knowledge.router)
 api_router.include_router(knowledge_sources.router)
 api_router.include_router(admin_environments.router)
 api_router.include_router(admin_llm_providers.router)
+api_router.include_router(admin_oauth_apps.router)  # /admin/oauth-apps (superuser)
+api_router.include_router(oauth_apps.router)  # /oauth-apps (enabled apps, signed-in users)
 # /admin/ai-providers/* — the provider surface, including the adapters
 # projection that used to live on /admin/provider-adapters. Registered after
 # admin_llm_providers only for readability; the two prefixes do not overlap.

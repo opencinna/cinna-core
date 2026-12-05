@@ -4905,6 +4905,7 @@ export type CredentialPublic = {
     share_source?: (string | null);
     via_groups?: Array<UserGroupRef>;
     allow_bundle_reuse_effective?: boolean;
+    oauth_app_id?: (string | null);
 };
 
 /**
@@ -5007,7 +5008,7 @@ export type CredentialsPublic = {
     count: number;
 };
 
-export type CredentialType = 'email_imap' | 'email_smtp' | 'odoo' | 'gmail_oauth' | 'gmail_oauth_readonly' | 'gdrive_oauth' | 'gdrive_oauth_readonly' | 'gcalendar_oauth' | 'gcalendar_oauth_readonly' | 'gmeet_oauth' | 'gmeet_oauth_readonly' | 'gtasks_oauth' | 'google_service_account' | 'api_token' | 'ssh_key' | 'agent_api' | 'mcp_provider' | 'file';
+export type CredentialType = 'email_imap' | 'email_smtp' | 'odoo' | 'gmail_oauth' | 'gmail_oauth_readonly' | 'gdrive_oauth' | 'gdrive_oauth_readonly' | 'gcalendar_oauth' | 'gcalendar_oauth_readonly' | 'gmeet_oauth' | 'gmeet_oauth_readonly' | 'gtasks_oauth' | 'google_service_account' | 'api_token' | 'ssh_key' | 'agent_api' | 'mcp_provider' | 'file' | 'oauth2_app';
 
 export type CredentialUpdate = {
     name?: (string | null);
@@ -5058,6 +5059,7 @@ export type CredentialWithData = {
     share_source?: (string | null);
     via_groups?: Array<UserGroupRef>;
     allow_bundle_reuse_effective?: boolean;
+    oauth_app_id?: (string | null);
     credential_data: {
         [key: string]: unknown;
     };
@@ -5367,7 +5369,7 @@ export type DesktopCredentialListItem = {
     user_workspace_id?: (string | null);
     key_status?: (string | null);
     agent_api?: (DesktopAgentApiKeyFacts | null);
-    oauth_status?: ('pending_authorization' | 'ready' | 'reauth_required' | null);
+    oauth_status?: ('pending_authorization' | 'ready' | 'reauth_required' | 'app_disabled' | null);
     granted_user_email?: (string | null);
     file_facts?: (DesktopFileFacts | null);
 };
@@ -5392,11 +5394,11 @@ export type DesktopCredentialMaterializeResponse = {
 
 export type DesktopCredentialRefusal = {
     id: string;
-    reason: 'not_found' | 'no_access' | 'not_local_category' | 'local_use_not_allowed' | 'unsupported_type' | 'pending_authorization' | 'reauthorization_required' | 'token_unavailable' | 'key_revoked' | 'key_expired' | 'key_paused';
+    reason: 'not_found' | 'no_access' | 'not_local_category' | 'local_use_not_allowed' | 'unsupported_type' | 'pending_authorization' | 'reauthorization_required' | 'token_unavailable' | 'oauth_app_disabled' | 'key_revoked' | 'key_expired' | 'key_paused';
     key_status?: (string | null);
 };
 
-export type reason3 = 'not_found' | 'no_access' | 'not_local_category' | 'local_use_not_allowed' | 'unsupported_type' | 'pending_authorization' | 'reauthorization_required' | 'token_unavailable' | 'key_revoked' | 'key_expired' | 'key_paused';
+export type reason3 = 'not_found' | 'no_access' | 'not_local_category' | 'local_use_not_allowed' | 'unsupported_type' | 'pending_authorization' | 'reauthorization_required' | 'token_unavailable' | 'oauth_app_disabled' | 'key_revoked' | 'key_expired' | 'key_paused';
 
 /**
  * Non-secret facts of a ``file`` credential's stored content (never the content).
@@ -5444,10 +5446,12 @@ export type DesktopOAuthClientPublic = {
 };
 
 /**
- * Create a Google OAuth credential from a Desktop client (then authorize it).
+ * Create an OAuth credential (Google or ``oauth2_app``) from a Desktop
+ * client (then authorize it).
  */
 export type DesktopOAuthCredentialCreate = {
     type: CredentialType;
+    oauth_app_id?: (string | null);
     name?: (string | null);
     service_uri?: (string | null);
 };
@@ -7834,6 +7838,114 @@ export type NotificationSettingsPublic = {
     data: Array<NotificationSettingItem>;
 };
 
+export type OAuthAppAdminPublic = {
+    id: string;
+    name: string;
+    description?: (string | null);
+    authorization_endpoint: string;
+    token_endpoint: string;
+    revocation_endpoint?: (string | null);
+    userinfo_endpoint?: (string | null);
+    api_base_url?: (string | null);
+    client_id: string;
+    has_client_secret: boolean;
+    scopes: string;
+    token_endpoint_auth_method: string;
+    agent_params: {
+        [key: string]: unknown;
+    };
+    use_pkce: boolean;
+    enabled: boolean;
+    created_by_id?: (string | null);
+    created_at: string;
+    updated_at: string;
+    credential_count?: number;
+    redirect_uri: string;
+};
+
+export type OAuthAppCreate = {
+    name: string;
+    description?: (string | null);
+    authorization_endpoint: string;
+    token_endpoint: string;
+    revocation_endpoint?: (string | null);
+    userinfo_endpoint?: (string | null);
+    api_base_url?: (string | null);
+    client_id: string;
+    client_secret?: (string | null);
+    scopes?: string;
+    token_endpoint_auth_method?: 'client_secret_post' | 'client_secret_basic' | 'none';
+    agent_params?: {
+        [key: string]: unknown;
+    };
+    use_pkce?: boolean;
+    enabled?: boolean;
+};
+
+export type token_endpoint_auth_method = 'client_secret_post' | 'client_secret_basic' | 'none';
+
+export type OAuthAppDiscoverRequest = {
+    issuer_url: string;
+};
+
+export type OAuthAppDiscoverResponse = {
+    issuer?: (string | null);
+    authorization_endpoint: string;
+    token_endpoint: string;
+    revocation_endpoint?: (string | null);
+    userinfo_endpoint?: (string | null);
+    scopes_supported?: (Array<(string)> | null);
+    token_endpoint_auth_methods_supported?: (Array<(string)> | null);
+    code_challenge_methods_supported?: (Array<(string)> | null);
+};
+
+/**
+ * What a signed-in user sees of an enabled app (credential picker).
+ */
+export type OAuthAppPublic = {
+    id: string;
+    name: string;
+    description?: (string | null);
+    api_base_url?: (string | null);
+};
+
+export type OAuthAppsAdminPublic = {
+    data: Array<OAuthAppAdminPublic>;
+    count: number;
+    redirect_uri: string;
+};
+
+export type OAuthAppsPublic = {
+    data: Array<OAuthAppPublic>;
+    count: number;
+};
+
+/**
+ * PATCH body: every field optional; omitted means unchanged.
+ *
+ * ``client_secret``: omitted or ``null`` = unchanged, ``""`` = clear, any
+ * other value = replace. The auth-method / secret / PKCE rule is checked on
+ * the merged row by the service. Non-nullable fields refuse an explicit null.
+ */
+export type OAuthAppUpdate = {
+    name?: (string | null);
+    description?: (string | null);
+    authorization_endpoint?: (string | null);
+    token_endpoint?: (string | null);
+    revocation_endpoint?: (string | null);
+    userinfo_endpoint?: (string | null);
+    api_base_url?: (string | null);
+    client_id?: (string | null);
+    client_secret?: (string | null);
+    scopes?: (string | null);
+    token_endpoint_auth_method?: ('client_secret_post' | 'client_secret_basic' | 'none' | null);
+    agent_params?: ({
+    [key: string]: unknown;
+} | null);
+    use_pkce?: (boolean | null);
+    enabled?: (boolean | null);
+};
+
 export type OAuthAuthorizeRequest = {
     return_scheme: string;
 };
@@ -7854,6 +7966,7 @@ export type OAuthCallbackResponse = {
     message: string;
     origin?: 'web' | 'desktop' | 'mobile';
     owner_email_masked?: (string | null);
+    provider_name?: (string | null);
 };
 
 export type origin = 'web' | 'desktop' | 'mobile';
@@ -7871,6 +7984,12 @@ export type OAuthConfig = {
     google_enabled: boolean;
 };
 
+export type OAuthMetadataApp = {
+    id: string;
+    name: string;
+    enabled: boolean;
+};
+
 export type OAuthMetadataResponse = {
     user_email: (string | null);
     user_name: (string | null);
@@ -7879,7 +7998,14 @@ export type OAuthMetadataResponse = {
     granted_at: (number | null);
     refresh_error?: (string | null);
     needs_reauthorization?: boolean;
+    status?: 'pending_authorization' | 'ready' | 'reauth_required' | 'app_disabled';
+    identity?: ({
+    [key: string]: unknown;
+} | null);
+    oauth_app?: (OAuthMetadataApp | null);
 };
+
+export type status4 = 'pending_authorization' | 'ready' | 'reauth_required' | 'app_disabled';
 
 export type OAuthRefreshResponse = {
     message: string;
@@ -9106,7 +9232,7 @@ export type SetupStatusResponse = {
     setup_url?: (string | null);
 };
 
-export type status4 = 'ready' | 'needs_setup' | 'publisher_broken';
+export type status5 = 'ready' | 'needs_setup' | 'publisher_broken';
 
 /**
  * Response model for AI credentials shared with the current user.
@@ -9667,7 +9793,7 @@ export type SyncPushResult = {
     server_record?: (SyncRecordPublic | null);
 };
 
-export type status5 = 'applied' | 'conflict' | 'unchanged' | 'rejected';
+export type status6 = 'applied' | 'conflict' | 'unchanged' | 'rejected';
 
 export type SyncRecordPublic = {
     collection: string;
@@ -11172,6 +11298,39 @@ export type AdminLlmProvidersTestManagedAiCredentialConnectionData = {
 };
 
 export type AdminLlmProvidersTestManagedAiCredentialConnectionResponse = (AICredentialTestResult);
+
+export type AdminOauthAppsListOauthAppsResponse = (OAuthAppsAdminPublic);
+
+export type AdminOauthAppsCreateOauthAppData = {
+    requestBody: OAuthAppCreate;
+};
+
+export type AdminOauthAppsCreateOauthAppResponse = (OAuthAppAdminPublic);
+
+export type AdminOauthAppsDiscoverOauthAppData = {
+    requestBody: OAuthAppDiscoverRequest;
+};
+
+export type AdminOauthAppsDiscoverOauthAppResponse = (OAuthAppDiscoverResponse);
+
+export type AdminOauthAppsGetOauthAppData = {
+    appId: string;
+};
+
+export type AdminOauthAppsGetOauthAppResponse = (OAuthAppAdminPublic);
+
+export type AdminOauthAppsUpdateOauthAppData = {
+    appId: string;
+    requestBody: OAuthAppUpdate;
+};
+
+export type AdminOauthAppsUpdateOauthAppResponse = (OAuthAppAdminPublic);
+
+export type AdminOauthAppsDeleteOauthAppData = {
+    appId: string;
+};
+
+export type AdminOauthAppsDeleteOauthAppResponse = (void);
 
 export type AdminRoutingListRoutingTracesData = {
     channelId?: (string | null);
@@ -15033,6 +15192,8 @@ export type OauthLinkGoogleAccountEndpointData = {
 export type OauthLinkGoogleAccountEndpointResponse = (Message);
 
 export type OauthUnlinkGoogleAccountEndpointResponse = (Message);
+
+export type OauthAppsListEnabledOauthAppsResponse = (OAuthAppsPublic);
 
 export type PrivateCreateUserData = {
     requestBody: PrivateUserCreate;

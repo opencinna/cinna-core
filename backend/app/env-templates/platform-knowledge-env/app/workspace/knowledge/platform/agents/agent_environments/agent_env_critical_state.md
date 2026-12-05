@@ -45,7 +45,7 @@ Critical state is **persisted** on the `AgentEnvironment` row (`critical_state`,
 
 ### Action Log
 
-Every significant environment operation — rebuild, setup, package install, credential sync, cron-skip — writes an immutable row to the `agent_env_action_log` table. The log captures the full, untruncated error text (uv resolver output, exception strings) so the owner can see exactly what went wrong. The log is the data source for the "Show details" modal and serves as an append-only audit trail of env-operation history.
+Every significant environment operation — rebuild, setup, package install, credential sync, cron-skip — writes a row to the `agent_env_action_log` table, which is now the [env audit log](./agent_env_audit_log.md): rows survive environment deletion and are purged after `ENV_AUDIT_LOG_RETENTION_DAYS`. The log captures the full, untruncated error text (uv resolver output, exception strings) so the owner can see exactly what went wrong. The log is the data source for the "Show details" modal and is the audit trail of env-operation history.
 
 Action-log `detail` is operational text only. It must never contain secrets: credential-sync errors log only the failure reason (transport error type + message), never the credential payload.
 

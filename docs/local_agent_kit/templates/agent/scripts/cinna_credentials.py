@@ -128,10 +128,11 @@ _UNAVAILABLE_HINTS = {
     "key_revoked": "the key was revoked by its issuer or its producer is gone",
     "key_expired": "the key has expired",
     "key_paused": "the producer has paused API access",
-    # Google OAuth types (contract 1.14.0): core holds the refresh token.
-    "pending_authorization": "the Google account has not been connected yet",
-    "reauthorization_required": "Google needs the account reconnected",
-    "token_unavailable": "Google did not issue a token just now; try again",
+    # OAuth types (contract 1.14.0): core holds the refresh token.
+    "pending_authorization": "the account has not been connected yet",
+    "reauthorization_required": "the provider needs the account reconnected",
+    "token_unavailable": "the provider did not issue a token just now; try again",
+    "oauth_app_disabled": "an administrator disabled this OAuth application",
 }
 
 

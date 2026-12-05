@@ -2319,6 +2319,34 @@ def test_account_credential_drafting(
     assert r_no_auth.status_code in (401, 403)
 
 
+def test_account_credential_draft_oauth2_app_has_no_app(
+    client: TestClient,
+    superuser_token_headers: dict[str, str],
+) -> None:
+    """
+    A CLI draft of type ``oauth2_app`` (seam S1):
+      1. POST /account/credentials → 2xx, no 500.
+      2. The draft is pending: it carries no OAuth application (the user picks
+         it on the setup page).
+    """
+    owner_user, owner_headers = _make_user_and_headers(client)
+    promote_to_developer(client, superuser_token_headers, owner_user["id"])
+    account_jwt, _ = bootstrap_account_token(
+        client, owner_headers, machine_name="Oauth2 App Draft Machine"
+    )
+    acc_headers = account_cli_headers(account_jwt)
+
+    r = client.post(
+        f"{_BASE}/account/credentials",
+        headers=acc_headers,
+        json={"name": "Odoo", "type": "oauth2_app", "allow_sharing": False},
+    )
+    assert r.status_code < 300, r.text
+    cred = r.json()["credential"]
+    assert cred["type"] == "oauth2_app"
+    assert cred["oauth_app_id"] is None
+
+
 # ── Scenario 18: POST /account/connect/agent-api — error paths ───────────────
 
 

@@ -156,9 +156,23 @@ Auto-generated from OpenAPI spec. Tag: `environments`
 - `environment_id`: uuid
 
 **Query parameters:**
+- `skip`: integer, default: `0`
 - `limit`: integer, default: `50`
+- `roots_only`: boolean, default: `False`
+- `include_noise`: boolean, default: `True`
 
 **Response:** `AgentEnvActionLogsPublic`
+
+---
+
+## GET `/api/v1/environments/{environment_id}/action-logs/{log_id}`
+**Get Environment Action Log Detail**
+
+**Path parameters:**
+- `environment_id`: uuid
+- `log_id`: uuid
+
+**Response:** `AgentEnvActionLogDetailPublic`
 
 ---
 

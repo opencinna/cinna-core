@@ -85,6 +85,7 @@ cloud. These are the values `type` may take:
 | `gdrive_oauth`, `gdrive_oauth_readonly` | `access_token`, `token_type`, `expires_at`, `scope`, `granted_user_email`, `granted_user_name` | Cloud, and Cinna Desktop when the credential is created in Cinna Desktop (New in Attach credential) or on the platform and attached. |
 | `gcalendar_oauth`, `gcalendar_oauth_readonly` | `access_token`, `token_type`, `expires_at`, `scope`, `granted_user_email`, `granted_user_name` | Cloud, and Cinna Desktop when the credential is created in Cinna Desktop (New in Attach credential) or on the platform and attached. |
 | `gmeet_oauth`, `gmeet_oauth_readonly`, `gtasks_oauth` | `access_token`, `token_type`, `expires_at`, `scope`, `granted_user_email`, `granted_user_name` | Cloud, and Cinna Desktop when the credential is created in Cinna Desktop (New in Attach credential) or on the platform and attached. |
+| `oauth2_app` | `access_token`, `token_type`, `expires_at`, `scope`, `granted_user_email`, `granted_user_name`, `api_base_url`, `agent_params`, `oauth_app_name`, `identity` (never `refresh_token`) | Cloud, and Cinna Desktop when the credential is created in Cinna Desktop (New in Attach credential) or on the platform and attached. |
 | `agent_api` | `base_url`, `spec_url`, `token` | Another agent's REST API. Never typed in `.env`: see below. |
 | `file` | `filename`, `mime_type`, `size`, `sha256` (never the content) | One secret file, such as a certificate or a keystore: "Secret file" in the web app, at most 1 MiB per file and 10 MiB per agent. The host delivers the file; read it with `credential_file_path` / `credential_file_bytes`, see §4. Never typed in `.env`. |
 
@@ -96,6 +97,23 @@ field once and holding it. Call it again right before a long batch. Until the us
 finishes Google consent the slot is unavailable with `pending_authorization`; after
 Google revokes the grant it is `reauthorization_required` until the user reconnects;
 `token_unavailable` means Google did not issue a token just now, so try again later.
+An `oauth2_app` credential works the same way, but the provider is not Google: it
+can be any OAuth application an administrator registered on the platform (for
+example a company Odoo). It has the same refusals, plus `oauth_app_disabled` when the
+administrator switched the application off (the entry then has no `access_token`).
+`api_base_url` and `agent_params` come from the application, `identity` is the
+provider's userinfo for the user who granted access. There is no `.env` fallback for
+`oauth2_app`: OAuth types need the platform. Odoo example:
+
+```python
+from cinna_credentials import require_credential
+tok = credentials.access_token(cred_id, min_ttl=300)
+c = require_credential("<slot>")  # the whole entry, with identity and agent_params
+uid, db = int(c["identity"]["sub"]), c["agent_params"]["db"]
+xmlrpc.client.ServerProxy(f"{c['api_base_url']}/xmlrpc/2/object").execute_kw(
+    db, uid, tok, "res.partner", "search_read", [[]], {"fields": ["name"], "limit": 5})
+```
+
 There is no consent flow inside the agent folder and nothing to type in `.env`. If the
 user has no platform account, use `google_service_account` instead, which works fully
 locally.

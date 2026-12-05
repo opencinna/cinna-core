@@ -51,6 +51,7 @@ from app.services.catalog.exceptions import CatalogError
 from app.services.bundles.install_readiness_gate import InstallReadinessGate
 from app.services.bundles.install_service import InstallError, InstallService
 from app.services.bundles.publish_service import PublishService
+from app.services.credentials.oauth_app_service import OAuthAppError
 from app.services.credentials.credentials_service import (
     CredentialsService,
     FileCredentialError,
@@ -602,6 +603,8 @@ async def update_setup_credential(
         raise HTTPException(
             status_code=400, detail={"code": e.code, "message": e.message}
         )
+    except OAuthAppError as e:
+        raise HTTPException(status_code=e.status_code, detail=e.detail)
     except ValueError as e:
         status_code = 404 if "not found" in str(e).lower() else 400
         raise HTTPException(status_code=status_code, detail=str(e))
@@ -638,5 +641,6 @@ async def update_setup_credential(
         owner_email=None,
         is_placeholder=updated.is_placeholder,
         placeholder_source_id=updated.placeholder_source_id,
+        oauth_app_id=updated.oauth_app_id,
         status=status,
     )

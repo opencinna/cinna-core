@@ -44,6 +44,7 @@ Agents access user-provided credentials (email, APIs, databases, OAuth services)
 6. **gcalendar_oauth / gcalendar_oauth_readonly** - Google Calendar OAuth
 7. **gmeet_oauth / gmeet_oauth_readonly** - Google Meet OAuth (full: create/manage meeting spaces, read spaces, conference records and participants; read-only: conference records, participants, recordings, transcripts, smart notes)
 8. **gtasks_oauth** - Google Tasks OAuth (full read/write on task lists and tasks; no read-only variant)
+9. **oauth2_app** - OAuth 2.0 against an admin-registered OAuth Application (any standards-based provider, for example a company Odoo); tokens, identity and the application's `api_base_url` / `agent_params` reach the agent (see [OAuth Applications](oauth_applications.md))
 8. **google_service_account** - Google Service Account (private key JSON)
 9. **api_token** - Generic API Token (Bearer or Custom template)
 10. **ssh_key** - SSH key pair (generated or imported) materialized into `~/.ssh/` inside the agent container for `git clone git@…`, `ssh …`, etc. See [SSH Key Credentials](ssh_key_credentials.md).

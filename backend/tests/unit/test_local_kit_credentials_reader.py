@@ -190,9 +190,10 @@ def test_unknown_unavailable_reason_uses_generic_hint(reader) -> None:
 @pytest.mark.parametrize(
     "reason,hint",
     [
-        ("pending_authorization", "the Google account has not been connected yet"),
-        ("reauthorization_required", "Google needs the account reconnected"),
-        ("token_unavailable", "Google did not issue a token just now; try again"),
+        ("pending_authorization", "the account has not been connected yet"),
+        ("reauthorization_required", "the provider needs the account reconnected"),
+        ("token_unavailable", "the provider did not issue a token just now; try again"),
+        ("oauth_app_disabled", "an administrator disabled this OAuth application"),
     ],
 )
 def test_google_oauth_refusal_reasons_have_hints(

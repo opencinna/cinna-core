@@ -71,6 +71,9 @@ export function CopyableValue({
         <Tooltip>
           <TooltipTrigger asChild>
             <Button
+              // Inside a form (the OAuth application wizard) a default
+              // button would submit it.
+              type="button"
               variant="outline"
               size="icon"
               className="h-8 w-8 shrink-0"

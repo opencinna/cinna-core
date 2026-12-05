@@ -2259,6 +2259,8 @@ class AccountCLIService:
                 user_workspace_id=workspace_id,
             ),
             owner_id=user.id,
+            # An oauth2_app draft starts with no application (pending).
+            require_oauth_app=False,
         )
 
         await SecurityEventService.create_event(

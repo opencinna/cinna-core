@@ -8,7 +8,7 @@ one ``(env, agent, owner)`` triple. Rejected by ``CurrentUser``.
 Scope model: a credential is reachable only when it is linked to ``ctx.agent``
 (``AgentCredentialLink``; shared credentials included). An unlinked or
 nonexistent id returns the same 404, so the route never leaks existence. Only
-Google OAuth credential types are served; ``mcp_provider`` tokens never live in
+OAuth credential types (Google and ``oauth2_app``) are served; ``mcp_provider`` tokens never live in
 credentials.json and are refreshed by sync / sweep instead.
 
 The response carries the access token only — never the refresh token or the
@@ -51,7 +51,8 @@ async def agent_credential_access_token(
     """Return an OAuth access token valid for at least ``min_ttl`` seconds.
 
     Errors carry ``detail = {"code", "message"}``: 404 ``credential_not_linked``,
-    422 ``not_refreshable``, 409 ``reauthorization_required``,
+    422 ``not_refreshable``, 409 ``reauthorization_required`` /
+    ``oauth_app_disabled``,
     502 ``provider_error`` / ``refresh_in_progress`` (with ``Retry-After``),
     503 ``oauth_not_configured``.
     """

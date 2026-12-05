@@ -1417,6 +1417,16 @@ class CredentialProvisioner:
         except ValueError:
             return None
 
+        # Imported here: publish_service sits above the provisioner in the
+        # import graph. Force-private types never take blob keys from a bundle
+        # (the publish side strips them, the install side must not trust that).
+        from app.services.bundles.publish_service import PublishService
+
+        template_data = (
+            {}
+            if parsed.type in PublishService._TEMPLATE_FORCE_PRIVATE_TYPES
+            else parsed.non_private_template_data
+        )
         service_uri = (
             None
             if "service_uri" in parsed.template_private_fields
@@ -1427,7 +1437,7 @@ class CredentialProvisioner:
             name=parsed.name or "template credential",
             type=cred_type,
             notes=parsed.description or policy.template_notes_fallback,
-            encrypted_data=encrypt_field(json.dumps(parsed.non_private_template_data)),
+            encrypted_data=encrypt_field(json.dumps(template_data)),
             is_placeholder=True,
             allow_sharing=False,
             allow_template_sharing=False,

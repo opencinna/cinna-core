@@ -162,6 +162,10 @@ unchanged: the cloud never sets these variables.
   Same optional `?include=agent_api_keys`. Response: `Cache-Control: no-store`;
   `DesktopCredentialMaterializeResponse`.
 
+### OAuth Applications (`oauth2_app`)
+
+`DesktopOAuthCredentialCreate` has `oauth_app_id`; `DesktopOAuthStatus` includes `app_disabled`; `DesktopCredentialRefusalReason` includes `oauth_app_disabled`. `DesktopCredentialService._oauth_app_state` loads `(enabled, updated_at)` per credential; `_app_stamp` (`"<updated_at>|<enabled>"`) is mixed into the revision so admin edits move the ETag. `DesktopOAuthService` requires a usable application on create and authorize, and pending-credential reuse also matches `oauth_app_id`. See [OAuth Applications Tech](../../agents/agent_credentials/oauth_applications_tech.md).
+
 ### Google OAuth endpoints (`external_credentials.py`, tag `external`, all `CurrentUser` + `CurrentClientClaims`)
 
 All use `_desktop_client_id` (403 unless `kind == "desktop"`; `ensure_not_cli_exchanged_session`) and

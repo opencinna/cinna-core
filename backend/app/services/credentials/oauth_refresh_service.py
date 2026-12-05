@@ -1,7 +1,7 @@
 """
 OAuth Refresh Service - the single refresh primitive for OAuth credentials.
 
-Every Google OAuth access-token refresh (credential sync, environment start,
+Every OAuth access-token refresh (Google types and ``oauth2_app``) (credential sync, environment start,
 stream start, owner's manual refresh) goes through
 ``OAuthRefreshService.refresh_if_needed``. It serialises refreshes of one
 credential across coroutines (in-process ``asyncio.Lock``) and across workers
@@ -11,7 +11,7 @@ refreshed again.
 
 The try-lock is non-blocking on purpose: a blocking row lock taken by a sync
 ``Session`` inside an async route would block the event loop while the holder
-awaits Google. A busy lock is polled with ``asyncio.sleep`` for a bounded time,
+awaits the provider. A busy lock is polled with ``asyncio.sleep`` for a bounded time,
 after which the caller proceeds with the current token. The xact lock is
 released by the commit that stores the result.
 
@@ -45,8 +45,10 @@ from sqlmodel import Session, select
 from app.core import security
 from app.core.config import settings
 from app.models import AgentCredentialAccessTokenResponse, AgentCredentialLink, Credential
+from app.services.credentials import oauth_provider
 from app.services.credentials.oauth_credentials_service import (
     OAUTH_SCOPES,
+    REFRESH_ERROR_APP_DISABLED,
     REFRESH_ERROR_NOT_CONFIGURED,
     REFRESH_ERROR_PROVIDER,
     REFRESH_ERROR_REAUTH_REQUIRED,
@@ -59,8 +61,20 @@ logger = logging.getLogger(__name__)
 RefreshStatus = Literal["fresh", "refreshed", "busy", "cooldown", "failed", "skipped"]
 LockState = Literal["acquired", "not_needed", "busy"]
 
-# Google OAuth credential types handled by refresh_if_needed.
+# Google OAuth credential types.
 GOOGLE_OAUTH_TYPES = frozenset(OAUTH_SCOPES.keys())
+# Credential types whose provider is an admin-registered OAuth Application.
+APP_OAUTH_TYPES = frozenset({oauth_provider.APP_OAUTH_TYPE})
+# Every type handled by refresh_if_needed.
+REFRESHABLE_OAUTH_TYPES = GOOGLE_OAUTH_TYPES | APP_OAUTH_TYPES
+
+# Provider-unavailable kind → refresh error kind recorded on the outcome.
+_UNAVAILABLE_ERROR_KIND = {
+    "not_configured": REFRESH_ERROR_NOT_CONFIGURED,
+    "app_disabled": REFRESH_ERROR_APP_DISABLED,
+    "app_required": REFRESH_ERROR_REAUTH_REQUIRED,
+    "app_not_found": REFRESH_ERROR_REAUTH_REQUIRED,
+}
 
 # Advisory-lock namespace ("OAUT") — the first int of the two-int lock key.
 ADVISORY_LOCK_NAMESPACE = 0x4F415554
@@ -111,12 +125,12 @@ class RefreshOutcome:
     credential: Credential
     error_kind: str | None = None
     error: str | None = None
-    #: True when this call actually called Google (False for pre-check results).
+    #: True when this call actually called the provider (False for pre-check results).
     attempted: bool = False
 
 
 class OAuthRefreshService:
-    """Locked, idempotent refresh of Google OAuth credentials."""
+    """Locked, idempotent refresh of OAuth credentials (Google and OAuth Applications)."""
 
     @staticmethod
     def _decrypt(credential: Credential) -> dict[str, Any] | None:
@@ -139,7 +153,7 @@ class OAuthRefreshService:
 
         ``skipped``: no expiry recorded (not authorized yet / legacy row).
         ``fresh``: more than ``min_valid_seconds`` left.
-        ``failed``: Google rejected the refresh token earlier (reauth required).
+        ``failed``: the provider rejected the refresh token earlier (reauth required).
         ``cooldown``: the last attempt failed within the cooldown window.
         """
         expires_at = data.get("expires_at")
@@ -261,11 +275,15 @@ class OAuthRefreshService:
         force: bool = False,
         raise_on_error: bool = False,
     ) -> RefreshOutcome:
-        """Refresh a Google OAuth credential if it expires within ``min_valid_seconds``.
+        """Refresh an OAuth credential if it expires within ``min_valid_seconds``.
+
+        A disabled / missing OAuth Application fails (``app_disabled`` /
+        ``reauth_required``) before any freshness check, with no network call
+        and nothing written; unconfigured Google fails after the pre-checks.
 
         Args:
             session: Caller's database session (the advisory lock is taken on it).
-            credential: Credential to refresh; non-Google types are ``skipped``.
+            credential: Credential to refresh; non-OAuth types are ``skipped``.
             min_valid_seconds: Refresh when the token has this little time left.
             force: Skip the freshness / reauth / cooldown pre-checks (manual refresh).
             raise_on_error: Raise ``OAuthRefreshError`` instead of returning ``failed``.
@@ -273,12 +291,25 @@ class OAuthRefreshService:
         Returns:
             ``RefreshOutcome`` — never contains token values.
         """
-        if credential.type.value not in GOOGLE_OAUTH_TYPES:
+        if credential.type.value not in REFRESHABLE_OAUTH_TYPES:
             return RefreshOutcome(status="skipped", credential=credential)
 
         data = OAuthRefreshService._decrypt(credential)
         if data is None:
             return RefreshOutcome(status="skipped", credential=credential)
+
+        provider: oauth_provider.OAuthProvider | None = None
+        unavailable: oauth_provider.OAuthProviderUnavailable | None = None
+        try:
+            provider = oauth_provider.resolve_provider(session, credential)
+        except oauth_provider.OAuthProviderUnavailable as e:
+            unavailable = e
+        # Unusable app: refuse before the pre-checks, so a still-fresh token is
+        # not handed out. Unconfigured Google keeps today's order (after them).
+        if unavailable is not None and unavailable.kind != "not_configured":
+            return OAuthRefreshService._unavailable_outcome(
+                credential, unavailable, raise_on_error
+            )
 
         if not force:
             status = OAuthRefreshService._precheck(data, min_valid_seconds, time.time())
@@ -291,15 +322,10 @@ class OAuthRefreshService:
                     )
                 return outcome
 
-        if not settings.google_oauth_enabled:
-            if raise_on_error:
-                raise OAuthRefreshError(REFRESH_ERROR_NOT_CONFIGURED, "Google OAuth is not configured")
+        if unavailable is not None:
             logger.debug("Google OAuth not configured; cannot refresh credential %s", credential.id)
-            return RefreshOutcome(
-                status="failed",
-                credential=credential,
-                error_kind=REFRESH_ERROR_NOT_CONFIGURED,
-                error="Google OAuth is not configured",
+            return OAuthRefreshService._unavailable_outcome(
+                credential, unavailable, raise_on_error
             )
 
         def needs_refresh(c: Credential) -> bool:
@@ -325,7 +351,9 @@ class OAuthRefreshService:
                 )
                 return OAuthRefreshService._outcome_from_data(status, credential, data)
 
-            outcome = await OAuthRefreshService._refresh_locked(session, credential, data)
+            outcome = await OAuthRefreshService._refresh_locked(
+                session, credential, data, provider
+            )
 
         # Raised only after ``locked`` committed, so the recorded error survives.
         if raise_on_error and outcome.status == "failed":
@@ -336,12 +364,30 @@ class OAuthRefreshService:
         return outcome
 
     @staticmethod
+    def _unavailable_outcome(
+        credential: Credential,
+        unavailable: oauth_provider.OAuthProviderUnavailable,
+        raise_on_error: bool,
+    ) -> RefreshOutcome:
+        """``failed`` outcome for an unusable provider; nothing is written."""
+        kind = _UNAVAILABLE_ERROR_KIND[unavailable.kind]
+        if raise_on_error:
+            raise OAuthRefreshError(kind, unavailable.message)
+        return RefreshOutcome(
+            status="failed",
+            credential=credential,
+            error_kind=kind,
+            error=unavailable.message,
+        )
+
+    @staticmethod
     async def _refresh_locked(
         session: Session,
         credential: Credential,
         data: dict[str, Any],
+        provider: oauth_provider.OAuthProvider,
     ) -> RefreshOutcome:
-        """Call Google and stage the result. Caller holds the lock; ``locked`` commits.
+        """Call the provider and stage the result. Caller holds the lock; ``locked`` commits.
 
         The OAuth callback writes the credential without this lock, so the
         blob read under the lock is snapshotted and re-checked before writing:
@@ -351,10 +397,17 @@ class OAuthRefreshService:
         snapshot = credential.encrypted_data
         now = time.time()
         data["refresh_attempted_at"] = int(now)
+        refresh_token = data.get("refresh_token") or ""
         try:
-            token_data = await OAuthCredentialsService._exchange_refresh_token(
-                data.get("refresh_token") or ""
-            )
+            if provider.kind == "google":
+                # The Google seam keeps its single positional argument.
+                token_data = await OAuthCredentialsService._exchange_refresh_token(
+                    refresh_token
+                )
+            else:
+                token_data = await OAuthCredentialsService._exchange_refresh_token(
+                    refresh_token, provider=provider
+                )
         except Exception as e:
             error = (
                 e
@@ -400,7 +453,7 @@ class OAuthRefreshService:
         *,
         min_ttl: int,
     ) -> AgentCredentialAccessTokenResponse:
-        """Return the credential's Google access token, valid for ``min_ttl`` seconds
+        """Return the credential's OAuth access token, valid for ``min_ttl`` seconds
         when it can be (refreshing through ``refresh_if_needed`` when needed).
 
         The one place that maps a ``RefreshOutcome`` to an error code. Callers
@@ -411,14 +464,14 @@ class OAuthRefreshService:
             AgentEnvTokenError: ``not_refreshable`` (422),
                 ``reauthorization_required`` (409), ``refresh_in_progress`` /
                 ``provider_error`` (502, ``retry_after``),
-                ``oauth_not_configured`` (503).
+                ``oauth_not_configured`` (503), ``oauth_app_disabled`` (409).
         """
         min_ttl = max(0, min(min_ttl, settings.OAUTH_ON_DEMAND_MAX_MIN_TTL_SECONDS))
         credential_id = credential.id
-        if credential.is_placeholder or credential.type.value not in GOOGLE_OAUTH_TYPES:
+        if credential.is_placeholder or credential.type.value not in REFRESHABLE_OAUTH_TYPES:
             raise AgentEnvTokenError(
                 "not_refreshable", 422,
-                f"Credential {credential_id} is not an authorized Google OAuth credential; "
+                f"Credential {credential_id} is not an authorized OAuth credential; "
                 f"it has no access token to refresh.",
             )
 
@@ -436,6 +489,8 @@ class OAuthRefreshService:
             and expires_at > now
         )
 
+        if outcome.status == "failed" and outcome.error_kind == REFRESH_ERROR_APP_DISABLED:
+            OAuthRefreshService._raise_for_failure(outcome, data, now)
         if outcome.status == "skipped" or not access_token:
             raise AgentEnvTokenError(
                 "reauthorization_required", 409,
@@ -453,7 +508,8 @@ class OAuthRefreshService:
         if outcome.status == "cooldown" and not token_valid:
             raise AgentEnvTokenError(
                 "provider_error", 502,
-                "Google did not issue a new access token yet; try again shortly.",
+                f"{_provider_label(credential)} did not issue a new access token yet; "
+                f"try again shortly.",
                 retry_after=_cooldown_left(data, now),
             )
 
@@ -472,7 +528,7 @@ class OAuthRefreshService:
         min_ttl: int,
         known_expires_at: int | None = None,
     ) -> AgentCredentialAccessTokenResponse:
-        """Return a Google OAuth access token valid for at least ``min_ttl`` seconds.
+        """Return an OAuth access token valid for at least ``min_ttl`` seconds.
 
         Scope: only credentials linked to ``agent_id`` (the calling env's agent);
         an unlinked or nonexistent id is the same 404 (no existence leak).
@@ -523,6 +579,13 @@ class OAuthRefreshService:
 
     @staticmethod
     def _raise_for_failure(outcome: RefreshOutcome, data: dict[str, Any], now: float) -> None:
+        label = _provider_label(outcome.credential)
+        if outcome.error_kind == REFRESH_ERROR_APP_DISABLED:
+            raise AgentEnvTokenError(
+                "oauth_app_disabled", 409,
+                f"The OAuth application behind credential {outcome.credential.id} is "
+                f"disabled by an administrator; no access token can be issued.",
+            )
         if outcome.error_kind == REFRESH_ERROR_NOT_CONFIGURED:
             raise AgentEnvTokenError(
                 "oauth_not_configured", 503,
@@ -532,13 +595,13 @@ class OAuthRefreshService:
         if outcome.error_kind == REFRESH_ERROR_REAUTH_REQUIRED:
             raise AgentEnvTokenError(
                 "reauthorization_required", 409,
-                f"Google no longer accepts the authorization for credential "
+                f"{label} no longer accepts the authorization for credential "
                 f"{outcome.credential.id}. Ask the user to re-authorize it in the "
                 f"credential settings.",
             )
         raise AgentEnvTokenError(
             "provider_error", 502,
-            "Google could not refresh the access token right now; try again shortly.",
+            f"{label} could not refresh the access token right now; try again shortly.",
             retry_after=_cooldown_left(data, now),
         )
 
@@ -582,6 +645,13 @@ class AgentEnvTokenError(Exception):
         self.retry_after = retry_after
 
 
+def _provider_label(credential: Credential) -> str:
+    """Who issues the token, for messages: "Google" or "The OAuth provider"."""
+    if credential.type.value in GOOGLE_OAUTH_TYPES:
+        return "Google"
+    return "The OAuth provider"
+
+
 def _cooldown_left(data: dict[str, Any], now: float) -> int:
     attempted_at = data.get("refresh_attempted_at")
     if not isinstance(attempted_at, (int, float)):
@@ -589,17 +659,20 @@ def _cooldown_left(data: dict[str, Any], now: float) -> int:
     return max(1, int(settings.OAUTH_REFRESH_COOLDOWN_SECONDS - (now - attempted_at)))
 
 
-OAuthStatus = Literal["pending_authorization", "ready", "reauth_required"]
+OAuthStatus = Literal["pending_authorization", "ready", "reauth_required", "app_disabled"]
 
 
-def oauth_status(data: dict[str, Any] | None) -> OAuthStatus:
-    """Authorization state of a Google OAuth credential, from its decrypted blob.
+def oauth_status(data: dict[str, Any] | None, *, app_enabled: bool = True) -> OAuthStatus:
+    """Authorization state of an OAuth credential, from its decrypted blob.
 
-    Pure function of the blob (no clock), so it only changes when the blob
-    does, which bumps the credential revision: ``pending_authorization`` until
-    a token is stored, ``reauth_required`` once Google rejected the refresh
-    token, else ``ready`` (an expired token is still ``ready``: it refreshes).
+    No clock: ``app_disabled`` when its OAuth Application is disabled
+    (``app_enabled=False``, checked first; callers pass it for ``oauth2_app``),
+    ``pending_authorization`` until a token is stored, ``reauth_required``
+    once the provider rejected the refresh token, else ``ready`` (an expired
+    token is still ``ready``: it refreshes).
     """
+    if not app_enabled:
+        return "app_disabled"
     data = data or {}
     expires_at = data.get("expires_at")
     has_expiry = isinstance(expires_at, (int, float)) and not isinstance(expires_at, bool)

@@ -1,7 +1,10 @@
 """
 OAuth Credentials Service - Business logic for OAuth credential operations.
 
-This service handles the OAuth flow for Google service credentials (Gmail, Drive, Calendar, Meet).
+This service handles the OAuth flow for Google service credentials (Gmail, Drive,
+Calendar, Meet, Tasks) and for ``oauth2_app`` credentials of admin-registered
+OAuth Applications. The provider (endpoints, client, PKCE) comes from
+``oauth_provider.resolve_provider``.
 """
 import hashlib
 import secrets
@@ -22,22 +25,33 @@ from app.core.config import settings
 from app.core import security
 from app.core.app_schemes import is_mobile_return_scheme
 from app.models import Credential, User
+from app.models.credentials.oauth_app import OAuthApp
 from app.models.credentials.credential_oauth_state import (
     CredentialOAuthOrigin,
     CredentialOAuthState,
 )
 
+from app.services.credentials import oauth_provider
+from app.services.credentials.oauth_provider import GOOGLE_TOKEN_URL  # noqa: F401 (re-export)
+
 logger = logging.getLogger(__name__)
 
-GOOGLE_TOKEN_URL = "https://oauth2.googleapis.com/token"
-GOOGLE_TOKEN_TIMEOUT_SECONDS = 10.0
-# Google OAuth error codes meaning the refresh token is no longer usable.
-GOOGLE_REAUTH_ERRORS = {"invalid_grant", "unauthorized_client"}
+OAUTH_TOKEN_TIMEOUT_SECONDS = 10.0
+GOOGLE_TOKEN_TIMEOUT_SECONDS = OAUTH_TOKEN_TIMEOUT_SECONDS
+# OAuth error codes meaning the refresh token is no longer usable.
+REAUTH_ERRORS = {"invalid_grant", "unauthorized_client"}
+GOOGLE_REAUTH_ERRORS = REAUTH_ERRORS
+# Largest userinfo body accepted from an OAuth Application.
+USERINFO_MAX_BYTES = 16 * 1024
+TOKEN_RESPONSE_MAX_BYTES = 64 * 1024
 
 # Refresh error kinds (stored as ``refresh_error_kind`` in the encrypted blob).
 REFRESH_ERROR_REAUTH_REQUIRED = "reauth_required"
 REFRESH_ERROR_PROVIDER = "provider_error"
 REFRESH_ERROR_NOT_CONFIGURED = "not_configured"
+# The credential's OAuth Application is disabled: no refresh is attempted and
+# nothing is written to the blob, so re-enabling restores it at once.
+REFRESH_ERROR_APP_DISABLED = "app_disabled"
 
 # Refresh bookkeeping fields kept in the encrypted credential blob. Never
 # reach the container: AGENT_ENV_ALLOWED_FIELDS whitelists what is pushed.
@@ -45,7 +59,7 @@ REFRESH_ERROR_FIELDS = ("refresh_error", "refresh_error_kind", "refresh_error_at
 
 
 class OAuthRefreshError(Exception):
-    """A Google token refresh failed. ``message`` never contains token values."""
+    """An OAuth token refresh failed. ``message`` never contains token values."""
 
     def __init__(self, kind: str, message: str) -> None:
         super().__init__(message)
@@ -72,6 +86,9 @@ class ConsumedOAuthState:
     credential_id: uuid.UUID
     user_id: uuid.UUID
     origin: CredentialOAuthOrigin
+    # PKCE verifier (decrypted) and the app the state was issued for.
+    code_verifier: str | None = None
+    oauth_app_id: uuid.UUID | None = None
 
 
 @dataclass(frozen=True)
@@ -81,6 +98,8 @@ class OAuthCallbackResult:
     owner_email_masked: str | None
     # True when this callback filled a placeholder credential (flag cleared).
     placeholder_cleared: bool = False
+    # "Google" or the OAuth Application's name.
+    provider_name: str | None = None
 
 
 def mask_email(email: str | None) -> str | None:
@@ -203,7 +222,9 @@ class OAuthCredentialsService:
         Initiate OAuth flow for a credential.
 
         Stores a single-use state (hashed) in ``credential_oauth_state`` and
-        builds the Google authorization URL. Desktop-started states carry the
+        builds the provider's authorization URL (Google, or the credential's
+        OAuth Application). With PKCE the encrypted code verifier and the app
+        id are stored on the state row. Desktop-started states carry the
         ``DESKTOP_STATE_PREFIX``; mobile-started states are
         ``mobile.<return_scheme>.<token>``.
 
@@ -219,18 +240,14 @@ class OAuthCredentialsService:
             state expiry, epoch seconds)
 
         Raises:
-            HTTPException: If Google OAuth is not configured
+            HTTPException: 501 if Google OAuth is not configured; coded 422
+                ``oauth_app_required`` / ``oauth_app_not_found`` or 409
+                ``oauth_app_disabled`` for an OAuth Application credential
             ValueError: If credential type is not OAuth-compatible, or the
                 mobile return scheme is invalid
         """
         if origin == "mobile" and not is_mobile_return_scheme(return_scheme):
             raise ValueError("Invalid return scheme")
-
-        if not settings.google_oauth_enabled:
-            raise HTTPException(
-                status_code=501,
-                detail="Google OAuth is not configured"
-            )
 
         # Get credential to determine type and verify ownership
         credential = session.get(Credential, credential_id)
@@ -239,11 +256,10 @@ class OAuthCredentialsService:
         if credential.owner_id != user_id:
             raise ValueError("Not authorized to access this credential")
 
-        # Get scopes for this credential type
         try:
-            scopes = OAuthCredentialsService.get_oauth_scopes_for_type(
-                credential.type.value
-            )
+            provider = oauth_provider.resolve_provider(session, credential)
+        except oauth_provider.OAuthProviderUnavailable as e:
+            raise e.to_http_exception()
         except ValueError as e:
             raise ValueError(f"Invalid credential type for OAuth: {str(e)}")
 
@@ -257,6 +273,11 @@ class OAuthCredentialsService:
         now = datetime.now(timezone.utc)
         expires_at = now + timedelta(seconds=OAUTH_STATE_TTL_SECONDS)
 
+        code_verifier: str | None = None
+        code_challenge: str | None = None
+        if provider.use_pkce:
+            code_verifier, code_challenge = oauth_provider.pkce_pair()
+
         # Opportunistic purge of abandoned flows, then record this one.
         session.execute(
             delete(CredentialOAuthState).where(CredentialOAuthState.expires_at < now)
@@ -268,30 +289,23 @@ class OAuthCredentialsService:
                 user_id=user_id,
                 origin=origin,
                 expires_at=expires_at,
+                code_verifier_encrypted=(
+                    security.encrypt_field(code_verifier) if code_verifier else None
+                ),
+                oauth_app_id=provider.app_id,
             )
         )
         session.commit()
 
         logger.info(
-            "Initiating OAuth flow for credential %s (type: %s, origin: %s)",
-            credential_id, credential.type.value, origin,
+            "Initiating OAuth flow for credential %s (type: %s, provider: %s, origin: %s)",
+            credential_id, credential.type.value, provider.kind, origin,
         )
 
-        # Build authorization URL
-        # Use separate redirect URI for credential OAuth to differentiate from user OAuth
-        params = {
-            "client_id": settings.GOOGLE_CLIENT_ID,
-            "redirect_uri": settings.GOOGLE_CREDENTIALS_REDIRECT_URI,
-            "response_type": "code",
-            "scope": " ".join(scopes),
-            "state": state,
-            "access_type": "offline",  # Request refresh token
-            "prompt": "consent"  # Always show consent screen to get refresh token
-        }
-        auth_url = f"https://accounts.google.com/o/oauth2/v2/auth?{urlencode(params)}"
-
         return {
-            "authorization_url": auth_url,
+            "authorization_url": oauth_provider.authorization_url(
+                provider, state, code_challenge
+            ),
             "state": state,
             "expires_at": int(expires_at.timestamp()),
         }
@@ -301,8 +315,8 @@ class OAuthCredentialsService:
         """Delete the state's row in one statement and commit; return its context.
 
         Single-use: the row is gone (committed) before the caller talks to
-        Google, so a failed exchange cannot be replayed. None when the state is
-        unknown, already used, or expired.
+        the provider, so a failed exchange cannot be replayed. None when the
+        state is unknown, already used, or expired.
         """
         row = session.execute(
             delete(CredentialOAuthState)
@@ -312,19 +326,25 @@ class OAuthCredentialsService:
                 CredentialOAuthState.user_id,
                 CredentialOAuthState.origin,
                 CredentialOAuthState.expires_at,
+                CredentialOAuthState.code_verifier_encrypted,
+                CredentialOAuthState.oauth_app_id,
             )
             .execution_options(synchronize_session=False)
         ).first()
         session.commit()
         if row is None:
             return None
-        credential_id, user_id, origin, expires_at = row
+        credential_id, user_id, origin, expires_at, verifier_encrypted, oauth_app_id = row
         if expires_at <= datetime.now(timezone.utc):
             return None
         return ConsumedOAuthState(
             credential_id=credential_id,
             user_id=user_id,
             origin=origin if origin in ("desktop", "mobile") else "web",
+            code_verifier=(
+                security.decrypt_field(verifier_encrypted) if verifier_encrypted else None
+            ),
+            oauth_app_id=oauth_app_id,
         )
 
     @staticmethod
@@ -335,7 +355,7 @@ class OAuthCredentialsService:
         signed_in_user_id: uuid.UUID | None = None,
     ) -> OAuthCallbackResult:
         """
-        Handle OAuth callback from Google.
+        Handle the OAuth callback (Google or an OAuth Application).
 
         Consumes the state (CSRF protection, single-use), exchanges the
         authorization code for tokens, and stores them in the credential's
@@ -343,7 +363,7 @@ class OAuthCredentialsService:
 
         Args:
             session: Database session
-            code: Authorization code from Google
+            code: Authorization code from the provider
             state: State token from authorization request
             signed_in_user_id: The Cinna account the browser is signed in as,
                 or None for a sessionless browser (the usual desktop case).
@@ -354,14 +374,10 @@ class OAuthCredentialsService:
             The updated credential and the origin the flow was started from
 
         Raises:
-            HTTPException: If OAuth is not configured, state is invalid, or token exchange fails
+            HTTPException: 400 invalid state / failed exchange / failed
+                userinfo, 403 wrong account, 501 Google not configured, 409
+                coded ``oauth_app_disabled``
         """
-        if not settings.google_oauth_enabled:
-            raise HTTPException(
-                status_code=501,
-                detail="Google OAuth is not configured"
-            )
-
         consumed = OAuthCredentialsService.consume_state(session, state)
         if consumed is None:
             raise HTTPException(status_code=400, detail="Invalid or expired state parameter")
@@ -387,73 +403,25 @@ class OAuthCredentialsService:
         if credential.owner_id != consumed.user_id:
             raise HTTPException(status_code=403, detail="Not authorized to access this credential")
 
+        try:
+            provider = oauth_provider.resolve_provider(session, credential)
+        except oauth_provider.OAuthProviderUnavailable as e:
+            raise e.to_http_exception()
+        except ValueError:
+            raise HTTPException(status_code=400, detail="Invalid or expired state parameter")
+        # The state must have been issued for the app the credential uses now.
+        if consumed.oauth_app_id != provider.app_id:
+            raise HTTPException(status_code=400, detail="Invalid or expired state parameter")
+
         logger.info(f"Processing OAuth callback for credential {credential_id}")
 
         try:
-            token_data = await OAuthCredentialsService._exchange_authorization_code(code)
-
-            # Extract token information
-            access_token = token_data.get("access_token")
-            refresh_token = token_data.get("refresh_token")
-            expires_in = token_data.get("expires_in", 3600)  # Default 1 hour
-            token_type = token_data.get("token_type", "Bearer")
-            scope = token_data.get("scope", "")
-
-            if not access_token:
-                raise HTTPException(status_code=400, detail="No access token received")
-            if not refresh_token:
-                logger.warning(f"No refresh token received for credential {credential_id}")
-
-            # Calculate expiration timestamp
-            expires_at = int(datetime.now(timezone.utc).timestamp() + expires_in)
-            granted_at = int(datetime.now(timezone.utc).timestamp())
-
-            # Get user information from ID token or userinfo endpoint
-            id_token = token_data.get("id_token")
-            granted_user_email = None
-            granted_user_name = None
-
-            if id_token:
-                # Verify and decode ID token
-                claims = await security.verify_google_token(
-                    id_token,
-                    settings.GOOGLE_CLIENT_ID  # type: ignore
+            if provider.kind == "google":
+                credential_data = await OAuthCredentialsService._google_grant(code)
+            else:
+                credential_data = await OAuthCredentialsService._app_grant(
+                    provider, code, consumed.code_verifier
                 )
-                if claims:
-                    granted_user_email = claims.get("email")
-                    granted_user_name = claims.get("name")
-                    logger.info(f"Extracted user info from ID token: {granted_user_email}")
-
-            # If ID token verification failed or didn't have info, try userinfo endpoint
-            if not granted_user_email:
-                try:
-                    async with httpx.AsyncClient() as client:
-                        userinfo_response = await client.get(
-                            "https://www.googleapis.com/oauth2/v3/userinfo",
-                            headers={
-                                "Authorization": f"Bearer {access_token}",
-                                "Accept": "application/json"
-                            }
-                        )
-                    if userinfo_response.status_code == 200:
-                        userinfo = userinfo_response.json()
-                        granted_user_email = userinfo.get("email")
-                        granted_user_name = userinfo.get("name")
-                        logger.info(f"Extracted user info from userinfo endpoint: {granted_user_email}")
-                except Exception as e:
-                    logger.warning(f"Failed to get user info from userinfo endpoint: {e}")
-
-            # Prepare credential data for storage
-            credential_data = {
-                "access_token": access_token,
-                "refresh_token": refresh_token,
-                "token_type": token_type,
-                "expires_at": expires_at,
-                "scope": scope,
-                "granted_user_email": granted_user_email,
-                "granted_user_name": granted_user_name,
-                "granted_at": granted_at
-            }
 
             # Encrypt and store credential data
             encrypted_data = security.encrypt_field(json.dumps(credential_data))
@@ -484,13 +452,158 @@ class OAuthCredentialsService:
                 origin=consumed.origin,
                 owner_email_masked=mask_email(owner.email if owner else None),
                 placeholder_cleared=placeholder_cleared,
+                provider_name=provider.display_name,
             )
 
         except HTTPException:
             raise
         except Exception as e:
-            logger.error(f"OAuth callback error for credential {credential_id}: {e}")
+            logger.error(
+                f"OAuth callback error for credential {credential_id}: {type(e).__name__}"
+            )
             raise HTTPException(status_code=400, detail=f"OAuth error: {str(e)}")
+
+    @staticmethod
+    def _token_fields(token_data: dict[str, Any]) -> dict[str, Any]:
+        """Token fields of a code-exchange response (400 without an access token)."""
+        access_token = token_data.get("access_token")
+        if not access_token:
+            raise HTTPException(status_code=400, detail="No access token received")
+        expires_in = token_data.get("expires_in") or 3600  # Default 1 hour
+        now = int(datetime.now(timezone.utc).timestamp())
+        return {
+            "access_token": access_token,
+            "refresh_token": token_data.get("refresh_token"),
+            "token_type": token_data.get("token_type", "Bearer"),
+            "expires_at": int(now + expires_in),
+            "granted_at": now,
+        }
+
+    @staticmethod
+    async def _google_grant(code: str) -> dict[str, Any]:
+        """Exchange a Google code; build the blob (identity from the ID token,
+        falling back to the userinfo endpoint)."""
+        token_data = await OAuthCredentialsService._exchange_authorization_code(code)
+        fields = OAuthCredentialsService._token_fields(token_data)
+        access_token = fields["access_token"]
+        if not fields["refresh_token"]:
+            logger.warning("No refresh token received from Google")
+
+        id_token = token_data.get("id_token")
+        granted_user_email = None
+        granted_user_name = None
+
+        if id_token:
+            # Verify and decode ID token
+            claims = await security.verify_google_token(
+                id_token,
+                settings.GOOGLE_CLIENT_ID  # type: ignore
+            )
+            if claims:
+                granted_user_email = claims.get("email")
+                granted_user_name = claims.get("name")
+                logger.info(f"Extracted user info from ID token: {granted_user_email}")
+
+        # If ID token verification failed or didn't have info, try userinfo endpoint
+        if not granted_user_email:
+            try:
+                async with oauth_provider.provider_http_client() as client:
+                    userinfo_response = await client.get(
+                        oauth_provider.GOOGLE_USERINFO_URL,
+                        headers={
+                            "Authorization": f"Bearer {access_token}",
+                            "Accept": "application/json"
+                        }
+                    )
+                if userinfo_response.status_code == 200:
+                    userinfo = userinfo_response.json()
+                    granted_user_email = userinfo.get("email")
+                    granted_user_name = userinfo.get("name")
+                    logger.info(f"Extracted user info from userinfo endpoint: {granted_user_email}")
+            except Exception as e:
+                logger.warning(f"Failed to get user info from userinfo endpoint: {e}")
+
+        return {
+            "access_token": access_token,
+            "refresh_token": fields["refresh_token"],
+            "token_type": fields["token_type"],
+            "expires_at": fields["expires_at"],
+            "scope": token_data.get("scope", ""),
+            "granted_user_email": granted_user_email,
+            "granted_user_name": granted_user_name,
+            "granted_at": fields["granted_at"],
+        }
+
+    @staticmethod
+    async def _app_grant(
+        provider: oauth_provider.OAuthProvider, code: str, code_verifier: str | None
+    ) -> dict[str, Any]:
+        """Exchange an OAuth Application code; build the blob with the
+        provider's userinfo as ``identity``."""
+        token_data = await OAuthCredentialsService._exchange_authorization_code(
+            code, provider=provider, code_verifier=code_verifier
+        )
+        fields = OAuthCredentialsService._token_fields(token_data)
+        identity = await OAuthCredentialsService._fetch_userinfo(
+            provider, fields["access_token"]
+        )
+        email = identity.get("email") or identity.get("preferred_username")
+        name = identity.get("name")
+        scope = token_data.get("scope")
+        return {
+            **{k: fields[k] for k in ("access_token", "refresh_token", "token_type", "expires_at")},
+            "scope": scope if isinstance(scope, str) and scope else " ".join(provider.scopes),
+            "identity": identity,
+            "granted_user_email": email if isinstance(email, str) else None,
+            "granted_user_name": name if isinstance(name, str) else None,
+            "granted_at": fields["granted_at"],
+        }
+
+    @staticmethod
+    async def _fetch_userinfo(
+        provider: oauth_provider.OAuthProvider, access_token: str
+    ) -> dict[str, Any]:
+        """The provider's userinfo object, or ``{}`` without a userinfo endpoint.
+
+        Raises:
+            HTTPException: 400 "Failed to fetch user info from the provider"
+                on a non-200, a non-object JSON body, or a body over 16 KiB.
+        """
+        if not provider.userinfo_endpoint:
+            return {}
+        failure = HTTPException(
+            status_code=400, detail="Failed to fetch user info from the provider"
+        )
+        try:
+            async with oauth_provider.provider_http_client() as client:
+                response = await oauth_provider.request_capped(
+                    client,
+                    "GET",
+                    provider.userinfo_endpoint,
+                    max_bytes=USERINFO_MAX_BYTES,
+                    headers={
+                        "Authorization": f"Bearer {access_token}",
+                        "Accept": "application/json",
+                    },
+                )
+        except httpx.HTTPError as e:
+            logger.warning(
+                "Userinfo request to %s failed: %s", provider.display_name, type(e).__name__
+            )
+            raise failure
+        if response.status_code != 200 or len(response.content) > USERINFO_MAX_BYTES:
+            logger.warning(
+                "Userinfo request to %s returned HTTP %s (%d bytes)",
+                provider.display_name, response.status_code, len(response.content),
+            )
+            raise failure
+        try:
+            identity = response.json()
+        except ValueError:
+            raise failure
+        if not isinstance(identity, dict):
+            raise failure
+        return identity
 
     @staticmethod
     def get_oauth_metadata(
@@ -515,18 +628,35 @@ class OAuthCredentialsService:
                 "expires_at": int | None,
                 "granted_at": int | None,
                 "refresh_error": str | None,      # last automatic/manual refresh failure
-                "needs_reauthorization": bool     # Google rejected the refresh token
+                "needs_reauthorization": bool,    # the provider rejected the refresh token
+                "status": OAuthStatus,            # incl. "app_disabled"
+                "identity": dict | None,          # OAuth Application userinfo
+                "oauth_app": {"id","name","enabled"} | None
             }
         """
+        from app.services.credentials.oauth_refresh_service import oauth_status
+
+        oauth_app: dict[str, Any] | None = None
+        app_enabled = True
+        if credential.type.value == oauth_provider.APP_OAUTH_TYPE and credential.oauth_app_id:
+            app = session.get(OAuthApp, credential.oauth_app_id)
+            if app is not None:
+                app_enabled = app.enabled
+                oauth_app = {"id": app.id, "name": app.name, "enabled": app.enabled}
+
+        empty = {
+            "user_email": None,
+            "user_name": None,
+            "scopes": None,
+            "expires_at": None,
+            "granted_at": None,
+            "status": oauth_status(None, app_enabled=app_enabled),
+            "identity": None,
+            "oauth_app": oauth_app,
+        }
         if not credential.encrypted_data:
             # No OAuth data yet
-            return {
-                "user_email": None,
-                "user_name": None,
-                "scopes": None,
-                "expires_at": None,
-                "granted_at": None
-            }
+            return empty
 
         try:
             # Decrypt credential data
@@ -536,6 +666,7 @@ class OAuthCredentialsService:
             # Extract non-sensitive metadata
             scopes_str = credential_data.get("scope", "")
             scopes = scopes_str.split() if scopes_str else None
+            identity = credential_data.get("identity")
 
             return {
                 "user_email": credential_data.get("granted_user_email"),
@@ -547,117 +678,163 @@ class OAuthCredentialsService:
                 "needs_reauthorization": (
                     credential_data.get("refresh_error_kind") == REFRESH_ERROR_REAUTH_REQUIRED
                 ),
+                "status": oauth_status(credential_data, app_enabled=app_enabled),
+                "identity": identity if isinstance(identity, dict) else None,
+                "oauth_app": oauth_app,
             }
         except Exception as e:
             logger.error(f"Failed to extract OAuth metadata from credential {credential.id}: {e}")
-            return {
-                "user_email": None,
-                "user_name": None,
-                "scopes": None,
-                "expires_at": None,
-                "granted_at": None
-            }
+            return empty
 
     @staticmethod
-    async def _exchange_authorization_code(code: str) -> dict[str, Any]:
+    def _provider_or_google(
+        provider: oauth_provider.OAuthProvider | None,
+    ) -> oauth_provider.OAuthProvider:
+        """``provider``, or the Google provider when None (the Google seam)."""
+        if provider is not None:
+            return provider
+        return oauth_provider.google_provider()
+
+    @staticmethod
+    async def _exchange_authorization_code(
+        code: str,
+        provider: oauth_provider.OAuthProvider | None = None,
+        code_verifier: str | None = None,
+    ) -> dict[str, Any]:
         """
-        Exchange an authorization code for Google tokens (the callback's single
-        token-endpoint call, and its test seam).
+        Exchange an authorization code for tokens (the callback's single
+        token-endpoint call, and its test seam). ``provider=None`` is Google;
+        Google callers pass only ``code``.
 
         Returns:
-            The decoded Google token response.
+            The decoded token response.
 
         Raises:
-            HTTPException: 400 when Google does not answer 200.
+            HTTPException: 501 when Google is not configured; 400 when the
+                provider does not answer 200 with a JSON object.
         """
+        try:
+            provider = OAuthCredentialsService._provider_or_google(provider)
+        except oauth_provider.OAuthProviderUnavailable as e:
+            raise e.to_http_exception()
         logger.info(
-            "Exchanging code for tokens with redirect_uri: %s",
-            settings.GOOGLE_CREDENTIALS_REDIRECT_URI,
+            "Exchanging code for tokens with %s (redirect_uri: %s)",
+            provider.display_name, provider.redirect_uri,
         )
-        async with httpx.AsyncClient() as client:
-            token_response = await client.post(
-                GOOGLE_TOKEN_URL,
-                data={
-                    "code": code,
-                    "client_id": settings.GOOGLE_CLIENT_ID,
-                    "client_secret": settings.GOOGLE_CLIENT_SECRET,
-                    "redirect_uri": settings.GOOGLE_CREDENTIALS_REDIRECT_URI,
-                    "grant_type": "authorization_code",
-                },
+        form = {
+            "code": code,
+            "redirect_uri": provider.redirect_uri,
+            "grant_type": "authorization_code",
+        }
+        if code_verifier:
+            form["code_verifier"] = code_verifier
+        form, headers = oauth_provider.client_auth(provider, form)
+        failure = HTTPException(status_code=400, detail="Failed to exchange authorization code")
+        try:
+            async with oauth_provider.provider_http_client() as client:
+                token_response = await oauth_provider.request_capped(
+                    client,
+                    "POST",
+                    provider.token_endpoint,
+                    max_bytes=TOKEN_RESPONSE_MAX_BYTES,
+                    data=form,
+                    headers=headers,
+                )
+        except httpx.HTTPError as e:
+            logger.error(
+                "Token exchange with %s failed: %s", provider.display_name, type(e).__name__
             )
+            raise failure
         if token_response.status_code != 200:
-            logger.error(f"Token exchange failed: {token_response.text}")
-            raise HTTPException(
-                status_code=400,
-                detail="Failed to exchange authorization code"
+            logger.error(
+                "Token exchange with %s failed: HTTP %s",
+                provider.display_name, token_response.status_code,
             )
-        return token_response.json()
+            raise failure
+        try:
+            token_data = token_response.json()
+        except ValueError:
+            raise failure
+        if not isinstance(token_data, dict):
+            raise failure
+        return token_data
 
     @staticmethod
-    async def _exchange_refresh_token(refresh_token: str) -> dict[str, Any]:
+    async def _exchange_refresh_token(
+        refresh_token: str,
+        provider: oauth_provider.OAuthProvider | None = None,
+    ) -> dict[str, Any]:
         """
-        Exchange a Google refresh token for a new access token.
+        Exchange a refresh token for a new access token. ``provider=None`` is
+        Google; Google callers pass only ``refresh_token``.
 
         This is the single network call of the refresh flow (and the test seam).
         Error messages never contain token values.
 
         Returns:
-            The decoded Google token response (contains ``access_token``).
+            The decoded token response (contains ``access_token``).
 
         Raises:
             OAuthRefreshError: ``not_configured`` when Google OAuth is disabled,
-                ``reauth_required`` when Google rejects the grant or no refresh
-                token is given, ``provider_error`` for any other failure.
+                ``reauth_required`` when the provider rejects the grant or no
+                refresh token is given, ``provider_error`` for any other failure.
         """
-        if not settings.google_oauth_enabled:
-            raise OAuthRefreshError(REFRESH_ERROR_NOT_CONFIGURED, "Google OAuth is not configured")
+        try:
+            provider = OAuthCredentialsService._provider_or_google(provider)
+        except oauth_provider.OAuthProviderUnavailable as e:
+            raise OAuthRefreshError(REFRESH_ERROR_NOT_CONFIGURED, e.message)
         if not refresh_token:
             raise OAuthRefreshError(REFRESH_ERROR_REAUTH_REQUIRED, "Credential has no refresh token")
 
+        name = provider.display_name
+        form, headers = oauth_provider.client_auth(
+            provider, {"refresh_token": refresh_token, "grant_type": "refresh_token"}
+        )
         try:
-            async with httpx.AsyncClient(timeout=GOOGLE_TOKEN_TIMEOUT_SECONDS) as client:
-                token_response = await client.post(
-                    GOOGLE_TOKEN_URL,
-                    data={
-                        "client_id": settings.GOOGLE_CLIENT_ID,
-                        "client_secret": settings.GOOGLE_CLIENT_SECRET,
-                        "refresh_token": refresh_token,
-                        "grant_type": "refresh_token",
-                    },
+            async with oauth_provider.provider_http_client(
+                timeout=OAUTH_TOKEN_TIMEOUT_SECONDS
+            ) as client:
+                token_response = await oauth_provider.request_capped(
+                    client,
+                    "POST",
+                    provider.token_endpoint,
+                    max_bytes=TOKEN_RESPONSE_MAX_BYTES,
+                    data=form,
+                    headers=headers,
                 )
         except httpx.TimeoutException:
-            raise OAuthRefreshError(REFRESH_ERROR_PROVIDER, "Google token endpoint timed out")
+            raise OAuthRefreshError(REFRESH_ERROR_PROVIDER, f"{name} token endpoint timed out")
         except httpx.HTTPError as e:
             raise OAuthRefreshError(
                 REFRESH_ERROR_PROVIDER,
-                f"Could not reach Google token endpoint ({type(e).__name__})",
+                f"Could not reach {name} token endpoint ({type(e).__name__})",
             )
 
         status = token_response.status_code
         if status != 200:
-            error_code = OAuthCredentialsService._google_error_code(token_response)
-            if status in (400, 401) and error_code in GOOGLE_REAUTH_ERRORS:
+            error_code = OAuthCredentialsService._oauth_error_code(token_response)
+            if status in (400, 401) and error_code in REAUTH_ERRORS:
                 raise OAuthRefreshError(
                     REFRESH_ERROR_REAUTH_REQUIRED,
-                    f"Google rejected the refresh token ({error_code}); re-authorization required",
+                    f"{name} rejected the refresh token ({error_code}); re-authorization required",
                 )
             detail = f": {error_code}" if error_code else ""
             raise OAuthRefreshError(
                 REFRESH_ERROR_PROVIDER,
-                f"Google token endpoint returned HTTP {status}{detail}",
+                f"{name} token endpoint returned HTTP {status}{detail}",
             )
 
         try:
             token_data = token_response.json()
         except ValueError:
-            raise OAuthRefreshError(REFRESH_ERROR_PROVIDER, "Google token response is not valid JSON")
+            raise OAuthRefreshError(REFRESH_ERROR_PROVIDER, f"{name} token response is not valid JSON")
         if not isinstance(token_data, dict) or not token_data.get("access_token"):
             raise OAuthRefreshError(REFRESH_ERROR_PROVIDER, "No access token received")
         return token_data
 
     @staticmethod
-    def _google_error_code(response: httpx.Response) -> str | None:
-        """Return Google's OAuth ``error`` code from an error response, if any."""
+    def _oauth_error_code(response: httpx.Response) -> str | None:
+        """Return the provider's OAuth ``error`` code from an error response, if any."""
         try:
             body = response.json()
         except ValueError:
@@ -672,10 +849,10 @@ class OAuthCredentialsService:
         token_data: dict[str, Any],
     ) -> dict[str, Any]:
         """
-        Merge a Google token response into decrypted credential data.
+        Merge a token response into decrypted credential data.
 
         Sets the new access token and expiry, stores a rotated refresh token if
-        Google returned one, and clears the refresh-error bookkeeping fields.
+        the provider returned one, and clears the refresh-error bookkeeping fields.
         Mutates and returns ``credential_data``.
         """
         expires_in = token_data.get("expires_in") or 3600
@@ -698,20 +875,24 @@ class OAuthCredentialsService:
 
         Goes through ``OAuthRefreshService.refresh_if_needed(force=True)`` so it
         shares the per-credential lock with every automatic refresh path, and
-        clears a recorded ``reauth_required`` state if Google accepts the grant.
+        clears a recorded ``reauth_required`` state if the provider accepts the
+        grant.
 
         Raises:
-            HTTPException: 501 if Google OAuth is not configured, 400 if the
-                refresh fails.
+            HTTPException: 501 if Google OAuth is not configured, coded 409
+                ``oauth_app_disabled`` / 422 ``oauth_app_required`` |
+                ``oauth_app_not_found`` for an OAuth Application credential,
+                400 if the refresh fails.
             ValueError: If the credential has no OAuth data.
         """
         from app.services.credentials.oauth_refresh_service import OAuthRefreshService
 
-        if not settings.google_oauth_enabled:
-            raise HTTPException(
-                status_code=501,
-                detail="Google OAuth is not configured"
-            )
+        try:
+            oauth_provider.resolve_provider(session, credential)
+        except oauth_provider.OAuthProviderUnavailable as e:
+            raise e.to_http_exception()
+        except ValueError as e:
+            raise HTTPException(status_code=400, detail=str(e))
 
         if not credential.encrypted_data:
             raise ValueError("Credential has no OAuth data")
@@ -727,6 +908,11 @@ class OAuthCredentialsService:
         except OAuthRefreshError as e:
             if e.kind == REFRESH_ERROR_NOT_CONFIGURED:
                 raise HTTPException(status_code=501, detail=e.message)
+            if e.kind == REFRESH_ERROR_APP_DISABLED:
+                raise HTTPException(
+                    status_code=409,
+                    detail={"code": "oauth_app_disabled", "message": e.message},
+                )
             raise HTTPException(status_code=400, detail=f"Failed to refresh OAuth token: {e.message}")
 
         if outcome.status == "skipped":

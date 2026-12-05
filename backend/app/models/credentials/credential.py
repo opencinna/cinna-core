@@ -43,6 +43,10 @@ class CredentialType(str, Enum):
     # credentials/files/<id>/<filename> and credentials.json carries metadata
     # and file_path, never the content (see FileCredentialData).
     FILE = "file"
+    # A credential authorized against an admin-registered OAuth Application
+    # (``oauth_app``). The app is referenced by the ``oauth_app_id`` column, never
+    # by the encrypted blob, which holds only the per-user grant.
+    OAUTH2_APP = "oauth2_app"
 
 
 def normalize_service_uri(value: Any) -> Any:
@@ -297,6 +301,20 @@ class Credential(CredentialBase, table=True):
             "ix_credential_mcp_consumer_agent_id",
             "mcp_consumer_agent_id",
         ),
+        # oauth2_app credentials only. RESTRICT: an app still referenced by a
+        # credential cannot be deleted (the service answers 409 oauth_app_in_use
+        # first; the constraint is the backstop). Indexed for that count and
+        # for the refresh sweep / resync lookups.
+        ForeignKeyConstraint(
+            ["oauth_app_id"],
+            ["oauth_app.id"],
+            name="fk_credential_oauth_app_id",
+            ondelete="RESTRICT",
+        ),
+        Index(
+            "ix_credential_oauth_app_id",
+            "oauth_app_id",
+        ),
     )
 
     updated_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
@@ -322,6 +340,11 @@ class Credential(CredentialBase, table=True):
     # Placeholder fields (for clones when original credential is not shareable)
     is_placeholder: bool = Field(default=False)
     placeholder_source_id: uuid.UUID | None = Field(default=None)  # FK in __table_args__
+
+    # The OAuth Application of an oauth2_app credential (NULL for every other
+    # type and for template/bundle placeholders). The single source of truth:
+    # the API accepts it inside credential_data, the service moves it here.
+    oauth_app_id: uuid.UUID | None = Field(default=None)  # FK in __table_args__
 
     owner: User | None = Relationship(back_populates="credentials")
     agents: List["app.models.agents.agent.Agent"] = Relationship(
@@ -371,6 +394,9 @@ class CredentialPublic(CredentialBase):
     via_groups: list[UserGroupRef] = []
     # The owner allows re-use inside bundles and the credential qualifies.
     allow_bundle_reuse_effective: bool = False
+    # oauth2_app rows only: the OAuth Application the credential authorizes
+    # against. Not on CredentialBase so CredentialCreate gains no top-level field.
+    oauth_app_id: uuid.UUID | None = None
 
 
 # Properties to return via API with decrypted data

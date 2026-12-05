@@ -36,6 +36,10 @@ The README renderer copies the two keys through only when the entry has them, so
 
 The in-`credential_data` copy of `service_uri` for `api_token` is unchanged and stays whitelisted, for scripts written against it.
 
+### `oauth2_app` credentials
+
+`AGENT_ENV_ALLOWED_FIELDS["oauth2_app"]` lists the ten keys of the business doc; `SENSITIVE_FIELDS["oauth2_app"]` is `access_token`, `refresh_token` (also in the env-side `credential_guard.py`). `CredentialsService._apply_oauth_app_fields(session, credentials)` runs after the whitelist and fills `api_base_url`, `agent_params`, `oauth_app_name` from the `OAuthApp` row (one query for all entries); for a disabled application it drops `access_token` and sets the entry's top-level `unavailable_reason` to `oauth_app_disabled`. Required field for completeness: `access_token`. See [OAuth Applications Tech](oauth_applications_tech.md).
+
 ### `file` credentials
 
 `AGENT_ENV_ALLOWED_FIELDS["file"]` is `filename`, `mime_type`, `size`, `sha256`, `file_path`; `SENSITIVE_FIELDS["file"]` is `content_base64` (README render guard). `_process_file_credential_for_env` builds the `credentials.json` entry. The content is collected into `secret_files` before whitelisting. The env-side `credential_guard` has no `file` entry: it reads only `credentials.json`.

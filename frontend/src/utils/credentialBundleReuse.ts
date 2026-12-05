@@ -26,6 +26,7 @@ const BUNDLE_REUSABLE: Record<CredentialType, boolean> = {
   agent_api: true,
   mcp_provider: false,
   file: false,
+  oauth2_app: false,
 }
 
 export function isBundleReusableCredentialType(type: CredentialType): boolean {

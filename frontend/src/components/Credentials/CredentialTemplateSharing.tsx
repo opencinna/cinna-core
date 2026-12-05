@@ -58,6 +58,7 @@ const FORCE_PRIVATE_TYPES = new Set<string>([
   "gmeet_oauth",
   "gmeet_oauth_readonly",
   "gtasks_oauth",
+  "oauth2_app",
   "google_service_account",
   // An installer uploads their own secret file; the publisher's never ships.
   "file",

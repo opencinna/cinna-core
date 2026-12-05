@@ -30,6 +30,7 @@ const LOCALLY_DELIVERABLE: Record<CredentialType, boolean> = {
   agent_api: false,
   mcp_provider: false,
   file: true,
+  oauth2_app: true,
 }
 
 export function isLocallyDeliverableCredentialType(

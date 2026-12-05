@@ -219,6 +219,7 @@ SKILL_CREDENTIAL_TYPES: frozenset[str] = frozenset(
         "gmeet_oauth",
         "gmeet_oauth_readonly",
         "gtasks_oauth",
+        "oauth2_app",
         "google_service_account",
         "api_token",
         "ssh_key",

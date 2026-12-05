@@ -13,6 +13,7 @@ from app.models.credentials.credential_oauth_state import CredentialOAuthOrigin
 from app.services.bundles.install_readiness_gate import InstallReadinessGate
 from app.services.credentials.oauth_credentials_service import OAuthCredentialsService
 from app.services.credentials.credentials_service import CredentialsService
+from app.services.credentials.oauth_refresh_service import OAuthStatus
 
 
 logger = logging.getLogger(__name__)
@@ -56,6 +57,14 @@ class OAuthCallbackResponse(BaseModel):
     # ("ev•••@example.com"), so a user who completed someone else's
     # authorization link notices the account is not theirs.
     owner_email_masked: str | None = None
+    # "Google" or the OAuth Application's name.
+    provider_name: str | None = None
+
+
+class OAuthMetadataApp(BaseModel):
+    id: uuid.UUID
+    name: str
+    enabled: bool
 
 
 class OAuthMetadataResponse(BaseModel):
@@ -66,6 +75,11 @@ class OAuthMetadataResponse(BaseModel):
     granted_at: int | None
     refresh_error: str | None = None
     needs_reauthorization: bool = False
+    status: OAuthStatus = "pending_authorization"
+    # The OAuth Application's userinfo object (``oauth2_app`` only).
+    identity: dict[str, Any] | None = None
+    # The credential's OAuth Application (``oauth2_app`` only).
+    oauth_app: OAuthMetadataApp | None = None
 
 
 class OAuthRefreshResponse(BaseModel):
@@ -130,7 +144,7 @@ async def oauth_callback(
     signed_in_user: OptionalCurrentUser,
 ) -> Any:
     """
-    Handle OAuth callback from Google.
+    Handle the OAuth callback (Google or an OAuth Application).
 
     Exchanges authorization code for access/refresh tokens and stores them.
     Public: a desktop-started flow completes in a browser with no Cinna
@@ -162,6 +176,7 @@ async def oauth_callback(
             message="OAuth authorization successful",
             origin=result.origin,
             owner_email_masked=result.owner_email_masked,
+            provider_name=result.provider_name,
         )
     except HTTPException:
         raise
@@ -232,6 +247,9 @@ def get_oauth_metadata(
         granted_at=metadata.get("granted_at"),
         refresh_error=metadata.get("refresh_error"),
         needs_reauthorization=bool(metadata.get("needs_reauthorization", False)),
+        status=metadata.get("status") or "pending_authorization",
+        identity=metadata.get("identity"),
+        oauth_app=metadata.get("oauth_app"),
     )
 
 

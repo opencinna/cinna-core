@@ -141,6 +141,7 @@ from app.services.cli.account_cli_service import (
 )
 from app.services.cli.cli_service import CLIService
 from app.services.credentials.credentials_service import FileCredentialsTotalError
+from app.services.credentials.oauth_app_service import OAuthAppError
 from app.services.cli.context_package_service import ContextPackageService
 from app.services.cli.device_login_service import (
     DeviceLoginError,
@@ -2038,6 +2039,8 @@ async def account_create_credential(
         )
     except CredentialDraftRefusedError as e:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
+    except OAuthAppError as e:
+        raise HTTPException(status_code=e.status_code, detail=e.detail)
     except WorkspaceNotFoundError as e:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(e))
 

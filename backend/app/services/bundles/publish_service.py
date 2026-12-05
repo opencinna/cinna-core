@@ -1252,6 +1252,9 @@ class PublishService:
         "gmeet_oauth",
         "gmeet_oauth_readonly",
         "gtasks_oauth",
+        # oauth2_app: the placeholder carries no app; the installer picks one
+        # and authorizes (D-9).
+        "oauth2_app",
         "google_service_account",
         # file: an installer uploads their own secret file (D6).
         "file",

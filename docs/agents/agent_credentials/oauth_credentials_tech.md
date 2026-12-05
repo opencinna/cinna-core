@@ -13,6 +13,16 @@ Business logic: [OAuth Credentials](oauth_credentials.md). Parent: [Agent Creden
 - `backend/app/env-templates/app_core_base/core/cinna_api/credentials.py` - container SDK (`access_token`, `CredentialRefreshError`)
 - `backend/app/services/sessions/stream_processor.py`, `backend/app/services/environments/environment_lifecycle.py` - refresh callers
 
+## Provider Resolution (Google and OAuth Applications)
+
+`backend/app/services/credentials/oauth_provider.py` resolves a per-credential `OAuthProvider` (Google from settings, or `oauth2_app` from its `OAuthApp`); `OAuthCredentialsService` and `OAuthRefreshService` call it instead of reading Google settings directly. Details, error codes and the application registry: [OAuth Applications Tech](oauth_applications_tech.md). Delta to the sections below:
+
+- `credential_oauth_state` also has `code_verifier_encrypted` (PKCE) and `oauth_app_id`; the callback rejects a state whose `oauth_app_id` differs from the credential's current one (400 "Invalid or expired state parameter").
+- `OAuthCallbackResponse.provider_name` is "Google" or the application's name.
+- `oauth_status(data, app_enabled=True)` can return `app_disabled`; metadata adds `identity` and `oauth_app`.
+- Refresh of a disabled application: outcome `failed` / `app_disabled`, no network call, blob untouched. `issue_access_token` raises 409 `oauth_app_disabled`.
+- Provider calls go through `provider_http_client()`; bodies are read with `request_capped` (userinfo 16 KiB, token 64 KiB).
+
 ## Authorization State and Callback
 
 - Table `credential_oauth_state` (`backend/app/models/credentials/credential_oauth_state.py`, mig `90a3fecdf28b`): `state_hash` (unique sha256 hex), `credential_id`/`user_id` (FK CASCADE), `origin` (`web`|`desktop`|`mobile`, `CredentialOAuthOrigin`; VARCHAR, no PG enum), `created_at`, `expires_at`. Replaces the in-process `_oauth_states` dict.
@@ -53,23 +63,24 @@ Business logic: [OAuth Credentials](oauth_credentials.md). Parent: [Agent Creden
 
 - Request `AgentCredentialAccessTokenRequest {min_ttl: int = 300, known_expires_at: int | None}` - `min_ttl` clamped to `[0, OAUTH_ON_DEMAND_MAX_MIN_TTL_SECONDS]` (1800); `known_expires_at` is the expiry of the token the env already holds (the SDK sends its local `expires_at`).
 - Response `AgentCredentialAccessTokenResponse {access_token, token_type, expires_at, refreshed}`. Never carries the refresh token or bookkeeping.
-- Scope: only credentials linked to the calling agent (shared included) and Google OAuth types. Unlinked and nonexistent ids give the same 404.
+- Scope: only credentials linked to the calling agent (shared included) and OAuth types (Google and `oauth2_app`). Unlinked and nonexistent ids give the same 404.
 - Errors, `detail = {"code", "message"}`:
 
 | HTTP | code | When |
 |---|---|---|
 | 404 | `credential_not_linked` | not linked to the agent / missing |
-| 422 | `not_refreshable` | placeholder or non-Google-OAuth type (`mcp_provider` tokens never live in credentials.json) |
+| 422 | `not_refreshable` | placeholder or non-OAuth type (`mcp_provider` tokens never live in credentials.json) |
 | 409 | `reauthorization_required` | never authorized, or Google rejected the refresh token |
 | 502 | `provider_error` | Google failure or cooldown; `Retry-After` set |
 | 502 | `refresh_in_progress` | another worker holds the refresh lock and the stored token is expired; `Retry-After: 1` |
+| 409 | `oauth_app_disabled` | `oauth2_app` whose OAuth Application is disabled |
 | 503 | `oauth_not_configured` | Google OAuth not configured on the platform |
 
 - The credentials payload is pushed to the agent's running environments before responding when the call refreshed, or the returned `expires_at` differs from `known_expires_at`, or that field is missing (raw HTTP callers always get a push), so env-core redaction knows the value. A push failure is logged and the response is still 200. Other agents sharing the credential rely on their own sync/sweep.
 
 ## Container SDK
 
-`from core.cinna_api import credentials` -> `credentials.access_token(credential_id, *, min_ttl=300) -> str`. Reads `credentials.json` fresh; returns the synced token when `expires_at - now > min_ttl`; otherwise POSTs (stdlib `urllib`; `BACKEND_URL`, `AGENT_AUTH_TOKEN`, `ENV_ID` from the process env) to the endpoint. Platform unreachable but synced token still valid -> returns it with a warning; otherwise `CredentialRefreshError("unavailable", id)`. `min_ttl` is clamped to 1800 client-side too. `refresh_in_progress` is retried once after 1.5 s. HTTP 401/403 raises `unauthorized` (restart/rebuild the env; no local fallback). Other codes mirror the table plus `unavailable`; `str(exc)` is a relayable message. env-core writes `credentials.json` atomically. **Needs env rebuild** (`/app/core` is a per-env copy); the generated credentials README documents a `curl` fallback ("Google OAuth access tokens without Python", sends `min_ttl` only, so it always triggers a push) that works on any environment, and tells agents an `AttributeError` on `credentials.access_token` means the env needs a rebuild.
+`from core.cinna_api import credentials` -> `credentials.access_token(credential_id, *, min_ttl=300) -> str` (Google and `oauth2_app`; a disabled application raises `CredentialRefreshError("oauth_app_disabled", id)`). Reads `credentials.json` fresh; returns the synced token when `expires_at - now > min_ttl`; otherwise POSTs (stdlib `urllib`; `BACKEND_URL`, `AGENT_AUTH_TOKEN`, `ENV_ID` from the process env) to the endpoint. Platform unreachable but synced token still valid -> returns it with a warning; otherwise `CredentialRefreshError("unavailable", id)`. `min_ttl` is clamped to 1800 client-side too. `refresh_in_progress` is retried once after 1.5 s. HTTP 401/403 raises `unauthorized` (restart/rebuild the env; no local fallback). Other codes mirror the table plus `unavailable`; `str(exc)` is a relayable message. env-core writes `credentials.json` atomically. **Needs env rebuild** (`/app/core` is a per-env copy); the generated credentials README documents a `curl` fallback ("Google OAuth access tokens without Python", sends `min_ttl` only, so it always triggers a push) that works on any environment, and tells agents an `AttributeError` on `credentials.access_token` means the env needs a rebuild.
 
 ## Scheduler and Settings
 
@@ -87,7 +98,7 @@ Business logic: [OAuth Credentials](oauth_credentials.md). Parent: [Agent Creden
 
 `CredentialsService.update_credential` (`PUT /api/v1/credentials/{id}`) merges the posted `credential_data` through `apply_server_owned_fields(credential_type, stored, payload)` for types in `SERVER_OWNED_FIELD_TYPES` (`OAUTH_CREDENTIAL_TYPES` plus `mcp_provider`). Carried-forward fields come from the decrypted stored blob and win over posted values, so a save from a stale dialog or partial payload cannot drop or roll back tokens. `_server_owned_fields` picks the set:
 
-- Google OAuth types: every stored field.
+- Google OAuth types and `oauth2_app`: every stored field (for `oauth2_app` the `oauth_app_id` column is handled separately: moved from `credential_data` while no `access_token` is stored, ignored afterwards).
 - `mcp_provider`: `MCP_PROVIDER_OAUTH_FIELDS` (`token`, the `oauth_*` fields, `last_error`), only while stored `auth_mode` is `oauth_dcr`, the update keeps `auth_mode == oauth_dcr` and `endpoint_url` is unchanged (compared trimmed, trailing `/` ignored). A null, empty or omitted `auth_mode` / `endpoint_url` counts as unchanged and the stored value is written back (also when the endpoint change or mode switch invalidates the OAuth state, so the stored `auth_mode` is never lost).
 - Otherwise nothing is carried. For an `mcp_provider` that was `oauth_dcr`, posted `oauth_*` and `last_error` are dropped as well (`token` is dropped only if the new mode is still `oauth_dcr`, so a `fixed_token` survives); the user re-authorizes.
 

@@ -8,8 +8,8 @@ credentials linked to an agent with a running environment once they fall
 within ``OAUTH_REFRESH_THRESHOLD_SECONDS`` of expiry, and pushes the refreshed
 payload to the affected agents' running environments.
 
-Covered types: Google OAuth credentials (through
-``OAuthRefreshService.refresh_if_needed``) and ``mcp_provider`` ``oauth_dcr``
+Covered types: Google OAuth and ``oauth2_app`` credentials of enabled OAuth
+Applications (through ``OAuthRefreshService.refresh_if_needed``) and ``mcp_provider`` ``oauth_dcr``
 credentials (through ``CredentialsService._refresh_expiring_mcp_provider``).
 Both share the per-credential lock, so the sweep never double-refreshes with
 a concurrent sync, stream or env endpoint call.
@@ -35,6 +35,7 @@ from sqlmodel import Session, select
 from app.core.config import settings
 from app.core.db import leader_session
 from app.models import AgentCredentialLink, AgentEnvironment, Credential, CredentialType
+from app.models.credentials.oauth_app import OAuthApp
 from app.services.credentials.credentials_service import CredentialsService
 from app.services.credentials.oauth_refresh_service import (
     GOOGLE_OAUTH_TYPES,
@@ -61,6 +62,7 @@ def _candidate_credential_ids(
     """One keyset page of ids of OAuth credentials linked to an agent with a
     running environment, ordered by id, strictly after ``after``."""
     google_types = [CredentialType(t) for t in GOOGLE_OAUTH_TYPES]
+    enabled_app_ids = select(OAuthApp.id).where(OAuthApp.enabled == True)  # noqa: E712
     statement = (
         select(Credential.id)
         .join(AgentCredentialLink, AgentCredentialLink.credential_id == Credential.id)
@@ -70,6 +72,10 @@ def _candidate_credential_ids(
             Credential.is_placeholder == False,  # noqa: E712
             (
                 Credential.type.in_(google_types)
+                | (
+                    (Credential.type == CredentialType.OAUTH2_APP)
+                    & Credential.oauth_app_id.in_(enabled_app_ids)  # type: ignore[union-attr]
+                )
                 | (
                     (Credential.type == CredentialType.MCP_PROVIDER)
                     & (Credential.mcp_auth_mode == "oauth_dcr")
@@ -100,7 +106,7 @@ async def _refresh_one(session: Session, credential: Credential, threshold_secon
     )
     if outcome.status == "refreshed":
         return "refreshed"
-    # Only a failure of a Google call made now counts; a pre-check "failed"
+    # Only a failure of a provider call made now counts; a pre-check "failed"
     # (reauth_required, not configured) is a standing state, not news.
     if outcome.status == "failed" and outcome.attempted:
         return "failed"

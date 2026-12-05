@@ -193,6 +193,10 @@ bash scripts/generate-client.sh
 3. Regenerate client: `bash scripts/generate-client.sh`
 4. Use in frontend: `import { ServiceName } from "@/client"`
 
+### New credential type that holds tokens
+
+Add it to both `CredentialsService.SENSITIVE_FIELDS` and the in-container map in `backend/app/env-templates/app_core_base/core/server/security/credential_guard.py`, or the agent's output is not redacted for that type (a unit test checks the OAuth types). Whitelist steps: [Credentials Whitelist](../../agents/agent_credentials/credentials_whitelist.md#adding-new-credential-types).
+
 ### Environment lifecycle manager
 
 Always get it from `EnvironmentService.get_lifecycle_manager()` (a process-wide singleton); never construct `EnvironmentLifecycleManager()` in app code. The singleton is the one place the configured adapter and its per-environment instances live, so a second instance silently runs with a different adapter and loses instance state. Tests must patch `EnvironmentService.get_lifecycle_manager` (target `app.services.environments.environment_service.EnvironmentService.get_lifecycle_manager`) or use the `patch_environment_adapter` fixture, not a module-level `EnvironmentLifecycleManager` name. Test side: `backend/tests/README.md`.

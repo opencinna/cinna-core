@@ -666,6 +666,7 @@ def test_openapi_names_desktop_credential_response_models(client: TestClient) ->
         "pending_authorization",
         "reauthorization_required",
         "token_unavailable",
+        "oauth_app_disabled",
         "unsupported_type",
         "key_revoked",
         "key_expired",

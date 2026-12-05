@@ -103,6 +103,7 @@ Auto-generated from OpenAPI spec. Tag: `external`
 
 **Request body** (`DesktopOAuthCredentialCreate`):
   - `type`: CredentialType (required)
+  - `oauth_app_id`: string | null
   - `name`: string | null
   - `service_uri`: string | null
 
