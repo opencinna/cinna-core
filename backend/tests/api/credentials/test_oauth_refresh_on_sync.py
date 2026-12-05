@@ -446,3 +446,35 @@ def test_mcp_provider_oauth_dcr_near_expiry_is_refreshed_on_sync(
         assert token_request.await_count == 1
         update_credential(client, headers, str(credential_id), notes="touch")
         assert token_request.await_count == 1  # now fresh
+
+
+def test_legacy_blob_without_token_lifetime_keeps_the_1800_second_threshold(
+    client: TestClient,
+    superuser_token_headers: dict[str, str],
+    patch_environment_adapter,
+    exchange: AsyncMock,
+) -> None:
+    """Google blobs carry no token_lifetime → plain 1800 s threshold:
+    1000 s left is refreshed on link, 2400 s left is not."""
+    headers = superuser_token_headers
+    agent, _adapter = _agent_with_shared_adapter(client, headers, patch_environment_adapter)
+
+    def _cred(expires_in: int) -> dict:
+        return create_random_credential(
+            client,
+            headers,
+            credential_type="gmail_oauth",
+            credential_data={
+                "access_token": OLD_ACCESS,
+                "refresh_token": REFRESH_TOKEN,
+                "token_type": "Bearer",
+                "expires_at": int(time.time()) + expires_in,
+                "scope": "https://www.googleapis.com/auth/gmail.modify",
+            },
+        )
+
+    link_credential_to_agent(client, headers, agent["id"], _cred(2400)["id"])
+    assert exchange.await_count == 0
+
+    link_credential_to_agent(client, headers, agent["id"], _cred(1000)["id"])
+    assert exchange.await_count == 1

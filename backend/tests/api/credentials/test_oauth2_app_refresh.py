@@ -31,6 +31,7 @@ from tests.utils.credential import link_credential_to_agent, real_credentials_js
 from tests.utils.oauth_app import (
     CLIENT_ID,
     CLIENT_SECRET,
+    GRANT_ACCESS,
     GRANT_REFRESH,
     TOKEN_URL,
     authorize_and_callback,
@@ -120,17 +121,18 @@ def test_near_expiry_refresh_uses_stored_endpoint_and_saves_rotated_refresh_toke
     client: TestClient, ctx: Ctx
 ) -> None:
     """
-    1. A 60 s grant is linked → the sync refreshes it first: POST to the stored
+    1. An already-expired grant is linked → the sync refreshes it first: POST to the stored
        token_endpoint verbatim (its query kept), grant_type=refresh_token, the
        granted refresh token, client auth (basic); the pushed token is new
     2. The access-token endpoint refreshes again (still near expiry) with the
        ROTATED refresh token → 200, refreshed true
     """
     with fake_provider() as fake:
-        rotating = RotatingRefresh(expires_in=60)
+        # Grant and first refresh are already expired, so every call is due.
+        rotating = RotatingRefresh(expires_in=-30)
         fake.refresh_answer = rotating
         _app, cred = _granted(
-            client, ctx, fake, expires_in=60, token_endpoint=f"{TOKEN_URL}?db=odoo_test"
+            client, ctx, fake, expires_in=-30, token_endpoint=f"{TOKEN_URL}?db=odoo_test"
         )
         link_credential_to_agent(client, ctx.headers, ctx.agent["id"], cred["id"])
 
@@ -141,6 +143,7 @@ def test_near_expiry_refresh_uses_stored_endpoint_and_saves_rotated_refresh_toke
         pushed = ctx.pushed(cred["id"])
         assert pushed["credential_data"]["access_token"] == "odoo-access-r1"
 
+        rotating.expires_in = 3600
         r = _access_token(client, ctx, cred["id"])
         assert r.status_code == 200, r.text
         body = r.json()
@@ -163,7 +166,7 @@ def test_client_secret_post_refresh_sends_credentials_in_the_body(
     with fake_provider() as fake:
         fake.refresh_answer = RotatingRefresh()
         _app, cred = _granted(
-            client, ctx, fake, expires_in=60, token_endpoint_auth_method="client_secret_post"
+            client, ctx, fake, expires_in=-30, token_endpoint_auth_method="client_secret_post"
         )
         link_credential_to_agent(client, ctx.headers, ctx.agent["id"], cred["id"])
     (call,) = fake.token_calls("refresh_token")
@@ -187,7 +190,7 @@ def test_invalid_grant_needs_reauth_stops_automatic_calls_and_manual_refresh_byp
     """
     with fake_provider() as fake:
         fake.refresh_answer = (400, {"error": "invalid_grant"})
-        _app, cred = _granted(client, ctx, fake, expires_in=60)
+        _app, cred = _granted(client, ctx, fake, expires_in=-30)
         link_credential_to_agent(client, ctx.headers, ctx.agent["id"], cred["id"])
         assert len(fake.token_calls("refresh_token")) == 1
 
@@ -280,9 +283,9 @@ def test_sweep_refreshes_oauth2_app_credential_of_a_running_env(
     client: TestClient, ctx: Ctx, db: Session
 ) -> None:
     with fake_provider() as fake:
-        rotating = RotatingRefresh(expires_in=60)
+        rotating = RotatingRefresh(expires_in=-30)
         fake.refresh_answer = rotating
-        _app, cred = _granted(client, ctx, fake, expires_in=60)
+        _app, cred = _granted(client, ctx, fake, expires_in=-30)
         link_credential_to_agent(client, ctx.headers, ctx.agent["id"], cred["id"])
         assert ctx.pushed(cred["id"])["credential_data"]["access_token"] == "odoo-access-r1"
 
@@ -422,3 +425,94 @@ def test_concurrent_new_grant_discards_the_stale_refresh_response(
         stored = _stored(db, cred["id"])
         assert stored["refresh_token"] == "odoo-refresh-new-grant"
         assert stored["access_token"] == "odoo-access-new-grant"
+
+
+# ── Refresh threshold follows the token lifetime (min(1800, lifetime // 2)) ──
+
+
+def test_short_lived_rotating_token_is_refreshed_once_by_agent_push_and_sweep(
+    client: TestClient, ctx: Ctx, db: Session
+) -> None:
+    """
+    A provider that rotates on every refresh and issues 900 s tokens
+    (threshold 450 s, not 1800 s):
+    1. The expired grant is refreshed once (link sync)
+    2. The agent access-token call, a sweep pass and a second agent call find
+       the fresh 900 s token outside the threshold → no further provider request
+    """
+    with fake_provider() as fake:
+        rotating = RotatingRefresh(expires_in=900)
+        fake.refresh_answer = rotating
+        _app, cred = _granted(client, ctx, fake, expires_in=-30)
+
+        # The link's sync is the one refresh (the grant is already expired).
+        link_credential_to_agent(client, ctx.headers, ctx.agent["id"], cred["id"])
+        assert ctx.pushed(cred["id"])["credential_data"]["access_token"] == "odoo-access-r1"
+        assert len(fake.token_calls("refresh_token")) == 1
+
+        first = _access_token(client, ctx, cred["id"])
+        assert first.status_code == 200, first.text
+        assert first.json()["refreshed"] is False
+        assert first.json()["access_token"] == "odoo-access-r1"
+        assert len(fake.token_calls("refresh_token")) == 1
+
+        run_oauth_refresh_sweep(db)
+        assert len(fake.token_calls("refresh_token")) == 1
+
+        again = _access_token(client, ctx, cred["id"])
+        assert again.status_code == 200, again.text
+        assert again.json()["refreshed"] is False
+        assert len(fake.token_calls("refresh_token")) == 1
+    assert rotating.issued == 1
+
+
+def test_owner_force_refresh_then_push_makes_exactly_one_provider_call(
+    client: TestClient, ctx: Ctx
+) -> None:
+    """A fresh 900 s grant is linked without a refresh; the owner's forced
+    refresh calls the provider once and its follow-up push does not refresh again."""
+    with fake_provider() as fake:
+        fake.refresh_answer = RotatingRefresh(expires_in=900)
+        _app, cred = _granted(client, ctx, fake, expires_in=900)
+        link_credential_to_agent(client, ctx.headers, ctx.agent["id"], cred["id"])
+        assert fake.token_calls("refresh_token") == []
+
+        r = client.post(f"{API}/credentials/{cred['id']}/oauth/refresh", headers=ctx.headers)
+        assert r.status_code == 200, r.text
+        assert len(fake.token_calls("refresh_token")) == 1
+        assert ctx.pushed(cred["id"])["credential_data"]["access_token"] == "odoo-access-r1"
+
+
+def test_min_ttl_above_the_lifetime_threshold_is_capped(client: TestClient, ctx: Ctx) -> None:
+    """A 900 s token with 900 s left is not refreshed for min_ttl=800: the cap
+    is min(1800, max(lifetime // 2, lifetime - 300)) = 600."""
+    with fake_provider() as fake:
+        fake.refresh_answer = RotatingRefresh(expires_in=900)
+        _app, cred = _granted(client, ctx, fake, expires_in=900)
+        link_credential_to_agent(client, ctx.headers, ctx.agent["id"], cred["id"])
+
+        r = _access_token(client, ctx, cred["id"], min_ttl=800)
+        assert r.status_code == 200, r.text
+        assert r.json()["refreshed"] is False
+        assert r.json()["access_token"] == GRANT_ACCESS
+        assert fake.token_calls("refresh_token") == []
+
+
+def test_invalid_client_stored_error_reaches_the_agent_with_message_and_retry_after(
+    client: TestClient, ctx: Ctx
+) -> None:
+    """The stored invalid_client admin message is returned verbatim with Retry-After."""
+    with fake_provider() as fake:
+        fake.refresh_answer = (401, {"error": "invalid_client"})
+        app, cred = _granted(client, ctx, fake, expires_in=-30)
+        link_credential_to_agent(client, ctx.headers, ctx.agent["id"], cred["id"])
+
+        r = _access_token(client, ctx, cred["id"])
+    assert r.status_code == 502, r.text
+    assert r.headers.get("retry-after")
+    assert r.json()["detail"]["code"] == "provider_error"
+    assert r.json()["detail"]["message"] == (
+        f"{app['name']} rejected the OAuth application's client credentials "
+        "(invalid_client). An administrator must check the OAuth application's "
+        "client credentials."
+    )

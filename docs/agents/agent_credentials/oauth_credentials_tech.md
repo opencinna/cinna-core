@@ -21,7 +21,7 @@ Business logic: [OAuth Credentials](oauth_credentials.md). Parent: [Agent Creden
 - `OAuthCallbackResponse.provider_name` is "Google" or the application's name.
 - `oauth_status(data, app_enabled=True)` can return `app_disabled`; metadata adds `identity` and `oauth_app`.
 - Refresh of a disabled application: outcome `failed` / `app_disabled`, no network call, blob untouched. `issue_access_token` raises 409 `oauth_app_disabled`.
-- Refresh stores the token response's `scope` when present. `invalid_client` (400/401, non-Google providers only) raises `OAuthRefreshError(REFRESH_ERROR_PROVIDER)` (cooldown, not reauth). After a token response that raced a save, `OAuthRefreshService` re-decrypts the credential: unchanged `refresh_token` -> response merged onto the current data; changed -> discarded.
+- Refresh stores the token response's `scope` when present. `invalid_client` (400/401, non-Google providers only) raises `OAuthRefreshError(REFRESH_ERROR_PROVIDER, code=INVALID_CLIENT_ERROR_CODE)` (cooldown, not reauth); the code is stored as `refresh_error_code` (other provider `error_code`s are truncated to 64 chars), and `_invalid_client_message(data)` keys on that marker alone. `issue_access_token` maps it to 502 `provider_error` + `Retry-After` with the stored admin message verbatim; other provider errors keep "...try again shortly." `token_lifetime` (from `expires_in`, `TOKEN_LIFETIME_FIELD`) is written at callback and refresh; `effective_refresh_threshold(data, threshold)` in `oauth_credentials_service.py` is applied in `OAuthRefreshService._precheck` (so also under the lock and to `min_ttl`). After a token response that raced a save, `OAuthRefreshService` re-decrypts the credential: unchanged `refresh_token` -> response merged onto the current data; changed -> discarded.
 - Provider calls go through `provider_http_client()`; bodies are read with `request_capped` (userinfo 16 KiB, token 64 KiB).
 
 ## Authorization State and Callback
@@ -89,7 +89,7 @@ Business logic: [OAuth Credentials](oauth_credentials.md). Parent: [Agent Creden
 
 | Setting | Default | Notes |
 |---|---|---|
-| `OAUTH_REFRESH_THRESHOLD_SECONDS` | 1800 | valid 600..2400; must stay below token lifetime |
+| `OAUTH_REFRESH_THRESHOLD_SECONDS` | 1800 | valid 600..2400; upper bound, the effective threshold is lowered per token via `token_lifetime` |
 | `OAUTH_REFRESH_COOLDOWN_SECONDS` | 60 | retry delay after `provider_error` |
 | `OAUTH_ON_DEMAND_MAX_MIN_TTL_SECONDS` | 1800 | clamp for endpoint `min_ttl` |
 | `OAUTH_REFRESH_SWEEP_ENABLED` | true | |

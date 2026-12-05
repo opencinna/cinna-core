@@ -43,6 +43,31 @@ REAUTH_ERRORS = {"invalid_grant", "unauthorized_client"}
 GOOGLE_REAUTH_ERRORS = REAUTH_ERRORS
 # The client (not the grant) was rejected; never a reauthorization case.
 INVALID_CLIENT_ERROR = "invalid_client"
+# Explicit marker stored in ``refresh_error_code`` by the invalid_client branch only
+# (never derived from provider text).
+INVALID_CLIENT_ERROR_CODE = "invalid_client"
+# A token younger than this is never refreshed automatically.
+REFRESH_MIN_TOKEN_AGE_SECONDS = 300
+TOKEN_LIFETIME_FIELD = "token_lifetime"
+
+
+def effective_refresh_threshold(data: dict[str, Any], threshold_seconds: int) -> int:
+    """The one refresh-decision rule:
+    ``min(threshold, max(lifetime // 2, lifetime - REFRESH_MIN_TOKEN_AGE_SECONDS))``.
+
+    A token younger than ``REFRESH_MIN_TOKEN_AGE_SECONDS`` is never refreshed
+    automatically, so a provider whose tokens live at or under the threshold
+    (Odoo: 900 s -> 600 s) is not refreshed again right after it issued one. Unknown lifetime (legacy data)
+    falls back to the plain threshold; Google's 3600 s gives 1800 as before.
+    """
+    lifetime = data.get(TOKEN_LIFETIME_FIELD)
+    if isinstance(lifetime, bool) or not isinstance(lifetime, (int, float)) or lifetime <= 0:
+        return threshold_seconds
+    lifetime = int(lifetime)
+    return min(
+        threshold_seconds,
+        max(lifetime // 2, lifetime - REFRESH_MIN_TOKEN_AGE_SECONDS),
+    )
 # Largest userinfo body accepted from an OAuth Application.
 USERINFO_MAX_BYTES = 16 * 1024
 TOKEN_RESPONSE_MAX_BYTES = 64 * 1024
@@ -57,16 +82,22 @@ REFRESH_ERROR_APP_DISABLED = "app_disabled"
 
 # Refresh bookkeeping fields kept in the encrypted credential blob. Never
 # reach the container: AGENT_ENV_ALLOWED_FIELDS whitelists what is pushed.
-REFRESH_ERROR_FIELDS = ("refresh_error", "refresh_error_kind", "refresh_error_at")
+REFRESH_ERROR_FIELDS = (
+    "refresh_error",
+    "refresh_error_kind",
+    "refresh_error_at",
+    "refresh_error_code",
+)
 
 
 class OAuthRefreshError(Exception):
     """An OAuth token refresh failed. ``message`` never contains token values."""
 
-    def __init__(self, kind: str, message: str) -> None:
+    def __init__(self, kind: str, message: str, code: str | None = None) -> None:
         super().__init__(message)
         self.kind = kind
         self.message = message
+        self.code = code
 
 # Lifetime of a pending authorization state (``credential_oauth_state`` row).
 OAUTH_STATE_TTL_SECONDS = 600
@@ -466,6 +497,14 @@ class OAuthCredentialsService:
             raise HTTPException(status_code=400, detail=f"OAuth error: {str(e)}")
 
     @staticmethod
+    def _reported_lifetime(token_data: dict[str, Any]) -> float | None:
+        """The provider's ``expires_in`` when it is a positive number, else None."""
+        value = token_data.get("expires_in")
+        if isinstance(value, bool) or not isinstance(value, (int, float)) or value <= 0:
+            return None
+        return value
+
+    @staticmethod
     def _token_fields(token_data: dict[str, Any]) -> dict[str, Any]:
         """Token fields of a code-exchange response (400 without an access token)."""
         access_token = token_data.get("access_token")
@@ -473,7 +512,11 @@ class OAuthCredentialsService:
             raise HTTPException(status_code=400, detail="No access token received")
         expires_in = token_data.get("expires_in") or 3600  # Default 1 hour
         now = int(datetime.now(timezone.utc).timestamp())
+        fields: dict[str, Any] = {}
+        if OAuthCredentialsService._reported_lifetime(token_data) is not None:
+            fields[TOKEN_LIFETIME_FIELD] = int(expires_in)
         return {
+            **fields,
             "access_token": access_token,
             "refresh_token": token_data.get("refresh_token"),
             "token_type": token_data.get("token_type", "Bearer"),
@@ -530,6 +573,7 @@ class OAuthCredentialsService:
             "refresh_token": fields["refresh_token"],
             "token_type": fields["token_type"],
             "expires_at": fields["expires_at"],
+            **({TOKEN_LIFETIME_FIELD: fields[TOKEN_LIFETIME_FIELD]} if TOKEN_LIFETIME_FIELD in fields else {}),
             "scope": token_data.get("scope", ""),
             "granted_user_email": granted_user_email,
             "granted_user_name": granted_user_name,
@@ -553,7 +597,11 @@ class OAuthCredentialsService:
         name = identity.get("name")
         scope = token_data.get("scope")
         return {
-            **{k: fields[k] for k in ("access_token", "refresh_token", "token_type", "expires_at")},
+            **{
+                k: fields[k]
+                for k in ("access_token", "refresh_token", "token_type", "expires_at", TOKEN_LIFETIME_FIELD)
+                if k in fields
+            },
             "scope": scope if isinstance(scope, str) and scope else " ".join(provider.scopes),
             "identity": identity,
             "granted_user_email": email if isinstance(email, str) else None,
@@ -838,8 +886,9 @@ class OAuthCredentialsService:
                     f"{name} rejected the OAuth application's client credentials "
                     "(invalid_client). An administrator must check the OAuth "
                     "application's client credentials.",
+                    code=INVALID_CLIENT_ERROR_CODE,
                 )
-            detail = f": {error_code}" if error_code else ""
+            detail = f": {error_code[:64]}" if error_code else ""
             raise OAuthRefreshError(
                 REFRESH_ERROR_PROVIDER,
                 f"{name} token endpoint returned HTTP {status}{detail}",
@@ -879,6 +928,10 @@ class OAuthCredentialsService:
         expires_in = token_data.get("expires_in") or 3600
         credential_data["access_token"] = token_data["access_token"]
         credential_data["expires_at"] = int(datetime.now(timezone.utc).timestamp() + expires_in)
+        if OAuthCredentialsService._reported_lifetime(token_data) is not None:
+            credential_data[TOKEN_LIFETIME_FIELD] = int(expires_in)
+        else:
+            credential_data.pop(TOKEN_LIFETIME_FIELD, None)
         new_refresh_token = token_data.get("refresh_token")
         if new_refresh_token:
             credential_data["refresh_token"] = new_refresh_token

@@ -29,6 +29,7 @@ from tests.utils.oauth_app import (
     create_oauth_app,
     fake_provider,
     google_unconfigured,
+    odoo_token_response,
     odoo_userinfo,
     post_oauth_callback,
     query_of,
@@ -390,3 +391,30 @@ def test_list_exposes_app_id_name_and_granted_user_name(
     granted = _item(list_desktop_credentials(client, dh), cid)
     assert granted["granted_user_name"] == odoo_userinfo()["name"]
     assert granted["oauth_app_name"] == app["name"]
+
+
+def test_invalid_client_stored_error_reaches_the_desktop_with_message_and_retry_after(
+    client: TestClient, superuser_token_headers
+) -> None:
+    """A rejected client secret surfaces as 502 provider_error with the admin
+    message verbatim and a Retry-After header."""
+    app = create_oauth_app(client, superuser_token_headers)
+    _, uh = create_random_user_with_headers(client)
+    dh, _ = desktop_session(client, uh)
+
+    with fake_provider() as fake:
+        fake.code_answer = (200, odoo_token_response(expires_in=-30))
+        cid = _ready(client, dh, app["id"])
+        fake.refresh_answer = (401, {"error": "invalid_client"})
+        first = client.post(f"{DESKTOP_CREDENTIALS_URL}/{cid}/access-token", headers=dh, json={})
+        second = client.post(f"{DESKTOP_CREDENTIALS_URL}/{cid}/access-token", headers=dh, json={})
+
+    for r in (first, second):
+        assert r.status_code == 502, r.text
+        assert r.headers.get("retry-after")
+        assert r.json()["detail"]["code"] == "provider_error"
+        assert r.json()["detail"]["message"] == (
+            f"{app['name']} rejected the OAuth application's client credentials "
+            "(invalid_client). An administrator must check the OAuth application's "
+            "client credentials."
+        )

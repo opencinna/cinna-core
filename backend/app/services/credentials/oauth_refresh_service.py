@@ -47,6 +47,7 @@ from app.core.config import settings
 from app.models import AgentCredentialAccessTokenResponse, AgentCredentialLink, Credential
 from app.services.credentials import oauth_provider
 from app.services.credentials.oauth_credentials_service import (
+    INVALID_CLIENT_ERROR_CODE,
     OAUTH_SCOPES,
     REFRESH_ERROR_APP_DISABLED,
     REFRESH_ERROR_NOT_CONFIGURED,
@@ -54,6 +55,7 @@ from app.services.credentials.oauth_credentials_service import (
     REFRESH_ERROR_REAUTH_REQUIRED,
     OAuthCredentialsService,
     OAuthRefreshError,
+    effective_refresh_threshold,
 )
 
 logger = logging.getLogger(__name__)
@@ -159,6 +161,7 @@ class OAuthRefreshService:
         expires_at = data.get("expires_at")
         if not isinstance(expires_at, (int, float)):
             return "skipped"
+        min_valid_seconds = effective_refresh_threshold(data, min_valid_seconds)
         if expires_at - now > min_valid_seconds:
             return "fresh"
         kind = data.get("refresh_error_kind")
@@ -420,6 +423,9 @@ class OAuthRefreshService:
                 return RefreshOutcome(status="fresh", credential=credential, attempted=True)
             data["refresh_error"] = error.message
             data["refresh_error_kind"] = error.kind
+            data.pop("refresh_error_code", None)
+            if error.code:
+                data["refresh_error_code"] = error.code
             data["refresh_error_at"] = int(now)
             OAuthRefreshService._store(session, credential, data)
             if error.kind == REFRESH_ERROR_PROVIDER:
@@ -517,7 +523,8 @@ class OAuthRefreshService:
         if outcome.status == "cooldown" and not token_valid:
             raise AgentEnvTokenError(
                 "provider_error", 502,
-                f"{_provider_label(credential)} did not issue a new access token yet; "
+                _invalid_client_message(data)
+                or f"{_provider_label(credential)} did not issue a new access token yet; "
                 f"try again shortly.",
                 retry_after=_cooldown_left(data, now),
             )
@@ -608,6 +615,12 @@ class OAuthRefreshService:
                 f"{outcome.credential.id}. Ask the user to re-authorize it in the "
                 f"credential settings.",
             )
+        admin_message = _invalid_client_message(data)
+        if admin_message:
+            # Admin-actionable: say so instead of "try again shortly".
+            raise AgentEnvTokenError(
+                "provider_error", 502, admin_message, retry_after=_cooldown_left(data, now)
+            )
         raise AgentEnvTokenError(
             "provider_error", 502,
             f"{label} could not refresh the access token right now; try again shortly.",
@@ -652,6 +665,18 @@ class AgentEnvTokenError(Exception):
         self.status = status
         self.message = message
         self.retry_after = retry_after
+
+
+def _invalid_client_message(data: dict[str, Any]) -> str | None:
+    """The stored admin-facing refresh error when the app's client credentials were rejected."""
+    stored = data.get("refresh_error")
+    if (
+        data.get("refresh_error_kind") == REFRESH_ERROR_PROVIDER
+        and isinstance(stored, str)
+        and data.get("refresh_error_code") == INVALID_CLIENT_ERROR_CODE
+    ):
+        return stored
+    return None
 
 
 def _provider_label(credential: Credential) -> str:

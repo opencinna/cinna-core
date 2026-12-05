@@ -155,7 +155,7 @@ New service responsible for the `current_user` credentials.json block and the "U
 
 ## Configuration
 
-- `OAUTH_REFRESH_THRESHOLD_SECONDS` (default 1800) - OAuth refresh threshold; other `OAUTH_REFRESH_*` settings in [OAuth Credentials Tech](oauth_credentials_tech.md)
+- `OAUTH_REFRESH_THRESHOLD_SECONDS` (default 1800) - OAuth refresh threshold (upper bound of the effective per-token threshold); other `OAUTH_REFRESH_*` settings in [OAuth Credentials Tech](oauth_credentials_tech.md)
 - Encryption uses Fernet symmetric encryption with PBKDF2-HMAC-SHA256 key derivation
 - Encryption key derived from `SECRET_KEY` environment variable (`backend/app/core/security.py`)
 - `GOOGLE_CLIENT_ID` / `GOOGLE_CLIENT_SECRET` - Shared with user OAuth login, used for credential OAuth flows
