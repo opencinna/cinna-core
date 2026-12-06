@@ -4,18 +4,41 @@ import { MarkdownRenderer } from "./MarkdownRenderer"
 import { WebappActionBlock } from "./WebappActionBlock"
 import { AttachmentBlock } from "./AttachmentBlock"
 import type { StreamEvent } from "@/hooks/useSessionStreaming"
+import { isCapabilityProposeTool } from "@/utils/capabilities"
 
 interface StreamEventRendererProps {
   events: StreamEvent[]
   conversationModeUi?: string
   /** `false` while the text is still streaming: component references stay plain text. */
   refCards?: boolean
+  /** The persisted message these events belong to; unknown while live. */
+  messageId?: string
+  /** The message is still streaming. */
+  isLive?: boolean
 }
 
-export function StreamEventRenderer({ events, conversationModeUi = "detailed", refCards = true }: StreamEventRendererProps) {
+/**
+ * For each `capabilities_propose` event, its position among the message's
+ * proposals of the same `ref` (plan §3.4: the k-th proposal of that ref).
+ */
+function proposalOccurrences(events: StreamEvent[]): Map<number, number> {
+  const seen = new Map<string, number>()
+  const byIndex = new Map<number, number>()
+  events.forEach((event, idx) => {
+    if (event.type !== "tool" || !isCapabilityProposeTool(event.tool_name)) return
+    const ref = String(event.metadata?.tool_input?.ref ?? "")
+    const k = seen.get(ref) ?? 0
+    seen.set(ref, k + 1)
+    byIndex.set(idx, k)
+  })
+  return byIndex
+}
+
+export function StreamEventRenderer({ events, conversationModeUi = "detailed", refCards = true, messageId, isLive = false }: StreamEventRendererProps) {
   if (!events || events.length === 0) {
     return null
   }
+  const occurrences = proposalOccurrences(events)
 
   return (
     <div className="space-y-3">
@@ -29,6 +52,9 @@ export function StreamEventRenderer({ events, conversationModeUi = "detailed", r
               toolName={event.tool_name || "Unknown Tool"}
               toolInput={event.metadata?.tool_input}
               conversationModeUi={conversationModeUi}
+              messageId={messageId}
+              occurrence={occurrences.get(idx)}
+              isLive={isLive}
             />
           )
         } else if (event.type === "assistant" && event.content.trim()) {

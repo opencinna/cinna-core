@@ -24,6 +24,7 @@ import {
 } from "@/client"
 import { MessageInput } from "@/components/Chat/MessageInput"
 import { MessageList } from "@/components/Chat/MessageList"
+import { CapabilityProposalsProvider } from "@/components/Chat/CapabilityProposalsProvider"
 import { ComponentRefChatContext } from "@/components/Chat/componentRefContext"
 import { FinishSetupStrip } from "@/components/Chat/FinishSetupStrip"
 import { SubTasksPanel } from "@/components/Chat/SubTasksPanel"
@@ -909,22 +910,24 @@ function ChatInterface() {
     >
     <div className="flex flex-col h-full min-h-0">
       <div className="flex flex-col flex-1 min-h-0 relative">
-        <MessageList
-          messages={messages}
-          isLoading={messagesLoading}
-          streamingEvents={streamingEvents}
-          isStreaming={isStreaming}
-          onSendAnswer={handleSendAnswer}
-          onSendMessage={handleSendSimpleMessage}
-          conversationModeUi={
-            session.mode === "building"
-              ? "detailed"
-              : agent?.conversation_mode_ui || "detailed"
-          }
-          agentId={session?.agent_id ?? undefined}
-          integrationTyp={session?.integration_type}
-          sessionId={sessionId}
-        />
+        <CapabilityProposalsProvider sessionId={sessionId}>
+          <MessageList
+            messages={messages}
+            isLoading={messagesLoading}
+            streamingEvents={streamingEvents}
+            isStreaming={isStreaming}
+            onSendAnswer={handleSendAnswer}
+            onSendMessage={handleSendSimpleMessage}
+            conversationModeUi={
+              session.mode === "building"
+                ? "detailed"
+                : agent?.conversation_mode_ui || "detailed"
+            }
+            agentId={session?.agent_id ?? undefined}
+            integrationTyp={session?.integration_type}
+            sessionId={sessionId}
+          />
+        </CapabilityProposalsProvider>
         <EnvironmentPanel
           isOpen={envPanelOpen}
           environmentId={effectiveEnvId ?? undefined}

@@ -21,7 +21,8 @@
     "test:brand-theme:ui": "node --test tests/brandTheme.test.mjs",
     "test:brand-theme:admin:ui": "node --test tests/brandThemeAdmin.test.mjs",
     "test:auth-session": "node --test tests/authSession.test.mjs",
-    "test:marketplace-check:ui": "node --test tests/marketplaceConnectionCheck.test.mjs"
+    "test:marketplace-check:ui": "node --test tests/marketplaceConnectionCheck.test.mjs",
+    "test:capability-card:ui": "node --test tests/capabilityCard.test.mjs"
   },
   "dependencies": {
     "@dagrejs/dagre": "^3.0.0",

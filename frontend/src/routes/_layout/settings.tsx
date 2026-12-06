@@ -12,6 +12,7 @@ import DeleteAccount from "@/components/UserSettings/DeleteAccount"
 import { DesktopSessionsCard } from "@/components/UserSettings/DesktopSessionsCard"
 import { IdentityServerCard } from "@/components/UserSettings/IdentityServerCard"
 import { LocalDevelopmentCard } from "@/components/UserSettings/LocalDevelopmentCard"
+import { TrustedSourcesCard } from "@/components/UserSettings/TrustedSourcesCard"
 import { NotificationSettings } from "@/components/UserSettings/NotificationSettings"
 import OAuthAccounts from "@/components/UserSettings/OAuthAccounts"
 import PasswordCard from "@/components/UserSettings/PasswordCard"
@@ -80,6 +81,7 @@ function UserSettings() {
           <SecurityTab />
           <DesktopSessionsCard />
           <LocalDevelopmentCard />
+          <TrustedSourcesCard />
         </div>
       ),
     },

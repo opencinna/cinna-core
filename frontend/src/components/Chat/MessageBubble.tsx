@@ -15,6 +15,8 @@ import { Info, AlertCircle, ExternalLink, CheckCircle2, HelpCircle, AlertTriangl
 import { useToolApproval } from "@/hooks/useToolApproval"
 import { RecoverSessionModal } from "./RecoverSessionModal"
 import { ChannelThreadContextMessage } from "./ChannelThreadContextMessage"
+import { CapabilityNoticeLine } from "./CapabilityNoticeLine"
+import { capabilityNotice } from "@/utils/capabilities"
 
 interface MessageBubbleProps {
   message: MessagePublic
@@ -88,6 +90,13 @@ export function MessageBubble({ message, onSendAnswer, onSendMessage, conversati
   const isTaskFeedback = isUser && message.message_metadata?.task_feedback === true
   const feedbackState = message.message_metadata?.task_state as string | undefined
   const feedbackTaskId = message.message_metadata?.task_id as string | undefined
+
+  // A capability proposal's continuation: the platform told the agent the
+  // outcome; the user did not write it, so it is a status line, not a bubble.
+  const proposalNotice = isUser ? capabilityNotice(message.message_metadata) : null
+  if (proposalNotice) {
+    return <CapabilityNoticeLine notice={proposalNotice} content={message.content || ""} />
+  }
 
   if (isTaskFeedback) {
     const stateConfig = {
@@ -505,7 +514,7 @@ export function MessageBubble({ message, onSendAnswer, onSendMessage, conversati
                   className="prose dark:prose-invert max-w-none prose-p:leading-normal prose-p:my-2 prose-ul:my-2 prose-li:my-0"
                 />
               ) : (
-                <StreamEventRenderer events={streamingEvents} conversationModeUi={conversationModeUi} />
+                <StreamEventRenderer events={streamingEvents} conversationModeUi={conversationModeUi} messageId={message.id} isLive={streamingInProgress} />
               )}
 
               {/* File badges.

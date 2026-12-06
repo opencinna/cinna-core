@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
-import { type ReactNode, useId, useState } from "react"
+import { type ReactNode, useId } from "react"
 
 import {
   type AddonCredentialIssuePublic,
@@ -15,13 +15,10 @@ import { SkillCredentialSlotRow } from "@/components/Catalog/SkillCredentialSlot
 import { OAuthAppSelect } from "@/components/Credentials/CredentialFields/OAuthAppSelect"
 import { Button } from "@/components/ui/button"
 import useCustomToast from "@/hooks/useCustomToast"
+import { useOAuthPopup } from "@/hooks/useOAuthPopup"
 import { getErrorMessage } from "@/utils"
 import { invalidateAddons } from "@/utils/addons"
 import { ISSUE_REASON_COPY } from "@/utils/skillCredentials"
-
-const POPUP_WIDTH = 600
-const POPUP_HEIGHT = 700
-const POPUP_POLL_MS = 500
 
 /** Shared so the dialog can hold itself open while any row authorizes. */
 export const AUTHORIZE_MUTATION_KEY = ["finish-setup-authorize"] as const
@@ -29,13 +26,15 @@ export const AUTHORIZE_MUTATION_KEY = ["finish-setup-authorize"] as const
 interface FinishSetupSlotRowProps {
   agentId: string
   issue: AddonCredentialIssuePublic
+  /** Called once the sign-in popup has closed, after the row's own refetch. */
+  onAuthorized?: () => void
 }
 
 /**
  * One unusable slot of an installed marketplace plugin, with the one way to
  * fix it from the chat (S11). Only an `oauth2_app` slot whose placeholder
  * credential exists (`credential_id`, set for `not_configured`) and that some
- * OAuth application serves gets a control: Authorize, with the matched app
+ * OAuth application serves gets a control: Sign in, with the matched app
  * already chosen, and a picker beside it when more than one app serves the
  * slot. Every other slot says why it is unusable; the dialog's footer link
  * covers those.
@@ -43,11 +42,11 @@ interface FinishSetupSlotRowProps {
 export function FinishSetupSlotRow({
   agentId,
   issue,
+  onAuthorized,
 }: FinishSetupSlotRowProps) {
   const queryClient = useQueryClient()
   const { showErrorToast } = useCustomToast()
   const appLabelId = useId()
-  const [waiting, setWaiting] = useState(false)
 
   const credentialId = issue.credential_id || null
   const isApp = issue.type === "oauth2_app"
@@ -76,6 +75,15 @@ export function FinishSetupSlotRow({
     }
   }
 
+  // The slot leaves the list once the refetch sees the grant.
+  const popup = useOAuthPopup({
+    onClosed: () => {
+      refresh()
+      onAuthorized?.()
+    },
+  })
+  const waiting = popup.waiting
+
   const authorize = useMutation({
     mutationKey: AUTHORIZE_MUTATION_KEY,
     mutationFn: async () => {
@@ -94,28 +102,11 @@ export function FinishSetupSlotRow({
       return CredentialsService.oauthAuthorize({ credentialId })
     },
     onSuccess: (data) => {
-      const left = window.screenX + (window.outerWidth - POPUP_WIDTH) / 2
-      const top = window.screenY + (window.outerHeight - POPUP_HEIGHT) / 2
-      const popup = window.open(
-        data.authorization_url,
-        "oauth-authorization",
-        `width=${POPUP_WIDTH},height=${POPUP_HEIGHT},left=${left},top=${top}`,
-      )
-      if (!popup) {
+      if (!popup.open(data.authorization_url)) {
         showErrorToast(
           "Failed to open authorization window. Please allow popups.",
         )
-        return
       }
-      setWaiting(true)
-      // The slot leaves the list once the refetch sees the grant.
-      const checkPopup = setInterval(() => {
-        if (popup.closed) {
-          clearInterval(checkPopup)
-          setWaiting(false)
-          refresh()
-        }
-      }, POPUP_POLL_MS)
     },
     onError: (error) => {
       showErrorToast(getErrorMessage(error, "Couldn't start the sign-in"))
@@ -161,7 +152,7 @@ export function FinishSetupSlotRow({
           <PendingSlot label={pending} />
         ) : (
           <Button size="sm" onClick={() => authorize.mutate()}>
-            Authorize
+            Sign in
           </Button>
         )}
       </div>

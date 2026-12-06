@@ -15,6 +15,13 @@ import {
   CardTitle,
 } from "@/components/ui/card"
 import { Label } from "@/components/ui/label"
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select"
 import { Skeleton } from "@/components/ui/skeleton"
 import { Switch } from "@/components/ui/switch"
 
@@ -50,6 +57,17 @@ const ROWS: readonly { field: AddonsFlag; label: string; help: string }[] = [
   },
 ]
 
+type AgentProposals = NonNullable<ServerConfigUpdate["addons_agent_proposals"]>
+
+const AGENT_PROPOSAL_OPTIONS: readonly {
+  value: AgentProposals
+  label: string
+}[] = [
+  { value: "auto_allowed", label: "Propose; users may auto-install" },
+  { value: "propose", label: "Propose only" },
+  { value: "off", label: "Off" },
+]
+
 /**
  * S12 — which kinds of addons Cinna Desktop may let users add beyond what is
  * published here. Auto-save switch rows, the `SignInMethodsCard` skeleton.
@@ -76,6 +94,7 @@ export function AddonsPolicyCard() {
           {ROWS.map((row) => (
             <Skeleton key={row.field} className="h-11 w-full" />
           ))}
+          <Skeleton className="h-11 w-full" />
         </div>
       )
     }
@@ -109,6 +128,43 @@ export function AddonsPolicyCard() {
             </div>
           )
         })}
+        <div className="space-y-2">
+          <div className="min-w-0">
+            <Label
+              id="addons-policy-agent-proposals"
+              className="text-sm font-medium"
+            >
+              Agent proposals
+            </Label>
+            <p className="text-xs text-muted-foreground">
+              Let building agents propose addons in chat, and whether users may
+              auto-install from your marketplaces.
+            </p>
+          </div>
+          <Select
+            value={config.addons_agent_proposals || "auto_allowed"}
+            onValueChange={(value) =>
+              updateMutation.mutate({
+                addons_agent_proposals: value as AgentProposals,
+              })
+            }
+            disabled={pendingField === "addons_agent_proposals"}
+          >
+            <SelectTrigger
+              className="w-full"
+              aria-labelledby="addons-policy-agent-proposals"
+            >
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              {AGENT_PROPOSAL_OPTIONS.map((option) => (
+                <SelectItem key={option.value} value={option.value}>
+                  {option.label}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+        </div>
       </div>
     )
   }

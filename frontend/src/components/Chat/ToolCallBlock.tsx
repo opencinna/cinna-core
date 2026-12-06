@@ -3,6 +3,7 @@ import { AgentHandoverToolBlock } from "./AgentHandoverToolBlock"
 import { ApplyPatchToolBlock } from "./ApplyPatchToolBlock"
 import { AskUserQuestionToolBlock } from "./AskUserQuestionToolBlock"
 import { BashToolBlock } from "./BashToolBlock"
+import { CapabilityProposalBlock } from "./CapabilityProposalBlock"
 import { CompactBashBlock } from "./CompactBashBlock"
 import { EditToolBlock } from "./EditToolBlock"
 import { GlobToolBlock } from "./GlobToolBlock"
@@ -15,11 +16,18 @@ import { UpdateSessionStateToolBlock } from "./UpdateSessionStateToolBlock"
 import { WebFetchToolBlock } from "./WebFetchToolBlock"
 import { WebSearchToolBlock } from "./WebSearchToolBlock"
 import { WriteToolBlock } from "./WriteToolBlock"
+import { isCapabilityProposeTool } from "@/utils/capabilities"
 
 interface ToolCallBlockProps {
   toolName: string
   toolInput?: Record<string, any>
   conversationModeUi?: string
+  /** The agent message holding this event (capability cards match on it). */
+  messageId?: string
+  /** Position among this message's proposals of the same `ref`. */
+  occurrence?: number
+  /** The message is still streaming. */
+  isLive?: boolean
 }
 
 const CREATE_TASK_TOOLS = new Set([
@@ -38,9 +46,25 @@ export function ToolCallBlock({
   toolName,
   toolInput,
   conversationModeUi = "detailed",
+  messageId,
+  occurrence = 0,
+  isLive = false,
 }: ToolCallBlockProps) {
   const isCompact = conversationModeUi === "compact"
   const toolNameLower = toolName.toLowerCase()
+
+  // A building agent's addon proposal: the card, in both modes (it is a
+  // decision, not trace).
+  if (isCapabilityProposeTool(toolName)) {
+    return (
+      <CapabilityProposalBlock
+        messageId={messageId}
+        occurrence={occurrence}
+        toolInput={toolInput}
+        isLive={isLive}
+      />
+    )
+  }
 
   // Helper: get a tool input value by snake_case key, falling back to camelCase.
   // Claude Code uses snake_case (file_path), OpenCode uses camelCase (filePath).

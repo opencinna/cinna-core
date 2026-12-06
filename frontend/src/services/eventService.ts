@@ -108,6 +108,10 @@ export const EventTypes = {
   // keys list and the provision dialog's live result step.
   AI_KEY_PROVISIONING_UPDATED: "ai_key_provisioning_updated",
 
+  // Capability discovery — a building agent's addon proposal changed state or
+  // install progress. Meta carries `{proposal}` (CapabilityProposalPublic).
+  CAPABILITY_PROPOSAL_UPDATED: "capability_proposal_updated",
+
   // Generic notification
   NOTIFICATION: "notification",
 } as const
