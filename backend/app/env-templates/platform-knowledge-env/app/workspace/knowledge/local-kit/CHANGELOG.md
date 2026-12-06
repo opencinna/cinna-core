@@ -16,6 +16,15 @@ folder role moved, or a manifest field changed meaning; a tool whose major is
 older than the folder's must refuse to operate it and ask to be updated.
 **Minor** bumps are additive and safe to ignore. See "Compatibility" below.
 
+## 1.37.1 — Declare a plugin's slot when the agent's own code reads it
+
+Wording only. No manifest, schema, helper or folder role changes.
+
+- Guide 04 §1: when the agent's own scripts or dashboard components read a
+  credential slot that arrived with a plugin or an installed skill, the agent
+  declares it in `cinna-agent.json` `credentials[]` too, with the same `type`
+  and `service_uri`. The `cinna-dashboards` skill and guides 08 and 14 say so.
+
 ## 1.37.0 — Capability discovery: knowledge and agents
 
 Additive. Every 1.x folder stays valid; no manifest key or folder role changes.

@@ -50,7 +50,7 @@ dashboards/
 }
 ```
 
-`requires_credentials` names entries of `cinna-agent.json` `credentials[]`, so a teammate without one sees "Needs the crm credential" instead of a failed run.
+`requires_credentials` names entries of `cinna-agent.json` `credentials[]`, so a teammate without one sees "Needs the crm credential" instead of a failed run. When your own components or scripts read a credential slot that arrived with a plugin or an installed skill, declare it in `credentials[]` too, with the same `type` and `service_uri` (the plugin or skill calls it `slot`): that is the same credential, with no second sign-in, and your code still needs it after the plugin is removed and when the agent is shared or moved to the cloud.
 
 ## Choosing a view
 

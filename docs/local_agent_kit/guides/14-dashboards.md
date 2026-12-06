@@ -99,7 +99,9 @@ app-data/
   linked credential answers to the bundle's credential spec name, else (an agent
   that isn't a bundle install) to the credential's own name. A name is ready when
   any credential linked under it is usable; a name no linked credential resolves
-  to counts as missing.
+  to counts as missing. A slot that arrived with a plugin or skill and that this
+  agent's own components read is declared in `credentials[]` too, with the same
+  `type` and `service_uri` (guide 04, §1).
 - **`context`** and **`prompts`**: what the owner's chat needs to read the view, and
   the questions this owner would ask.
 

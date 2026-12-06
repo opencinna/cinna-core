@@ -68,6 +68,38 @@ APIs take a plain bearer token, and that slot declares one field and one variabl
 and `api_token_template` only when the API wants another header (see the
 `api_token` row below).
 
+### A slot that arrived with a plugin or skill
+
+When the agent's **own** scripts or dashboard components read a credential slot that
+arrived with a plugin or an installed skill, declare that slot in the agent's own
+`cinna-agent.json` `credentials[]` too, with the same `type` and the same
+`service_uri` (the plugin or skill calls it `slot`):
+
+```json
+{
+  "name": "company-account",
+  "type": "oauth2_app",
+  "service_uri": "https://do.example.com",
+  "description": "The user's company account, read by this agent's own scripts."
+}
+```
+
+The plugin's declaration covers only the plugin. The agent's code still needs the
+credential after the plugin is removed, and when the agent is shared or moved to the
+cloud. It names the same credential: do not create another one or ask for a second
+sign-in.
+
+What the cloud does with the entry:
+
+- **Installing the agent as a bundle:** the install screen suggests the user's
+  credential with the same `type` and `service_uri`.
+- **`cinna agent import`** (guide 11) matches an existing credential by `name` and
+  `type`, not by `service_uri`. Give the entry the existing credential's name when you
+  know it. Otherwise the import attaches an empty draft: have the user attach the
+  connected credential and delete the draft instead of signing in again.
+- **Removing the plugin** keeps a connected credential linked to the agent. One that
+  was never filled in is unlinked even though the manifest declares it.
+
 ## 2. Pick the platform type
 
 Use one of the platform's credential types, so the slot maps 1:1 when the agent goes

@@ -448,6 +448,8 @@ placeholder starts with the matching OAuth application when exactly one matches.
 The install never waits for credentials. Scripts read the slots like any other
 credential (guide 04).
 
+An agent whose own code reads a plugin's slot declares it as well: guide 04, §1.
+
 ### Components inside a skill
 
 A skill can ship prebuilt dashboard components (contract 1.19.0) in its own
