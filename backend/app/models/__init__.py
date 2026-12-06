@@ -915,6 +915,24 @@ from .mcp.mcp_directory_entry import (
     McpDirectoryImportSkipped,
     McpDirectoryImportResult,
 )
+from .addons.capabilities import (
+    AgentCapabilityProposeRequest,
+    AgentCapabilityProposeResult,
+    AgentCapabilitySearchRequest,
+    AgentCapabilitySearchResult,
+    AgentCapabilityToolError,
+    CapabilityInstallRequest,
+    CapabilityItem,
+    CapabilityPolicy,
+    CapabilityProposal,
+    CapabilityProposalPublic,
+    CapabilityProposalsPublic,
+    CapabilityRow,
+    CapabilitySearchPublic,
+    CapabilitySourceTrust,
+    CapabilitySourceTrustPublic,
+    CapabilitySourceTrustsPublic,
+)
 from .addons.directory import (
     AddonsDirectoryPublic,
     AddonsPolicy,

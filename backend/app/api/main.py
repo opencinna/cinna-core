@@ -12,6 +12,8 @@ from app.api.routes import (
     admin_routing,
     admin_user_groups,
     brand_theme,
+    capabilities,
+    capabilities_agent_tools,
     agent_api,
     agent_api_public,
     agent_api_request_tools,
@@ -164,6 +166,7 @@ api_router.include_router(agent_dashboards.router)
 api_router.include_router(agent_dashboard_tools.router)
 # The producer's capability-request tools (``/agent/api-requests/*``, agent-env token).
 api_router.include_router(agent_api_request_tools.router)
+api_router.include_router(capabilities_agent_tools.router)  # /agent/capabilities (env tools)
 api_router.include_router(user_workspaces.router)
 api_router.include_router(notification_settings.router)
 api_router.include_router(activities.router)
@@ -200,6 +203,7 @@ api_router.include_router(user_channels.router)
 api_router.include_router(files.router)
 api_router.include_router(llm_plugins.router)
 api_router.include_router(addons.router)  # /addons/directory (Cinna Desktop Add picker)
+api_router.include_router(capabilities.router)  # /capabilities (search, proposals, trust)
 api_router.include_router(mcp_directory.router)  # /mcp-directory/* (superuser)
 api_router.include_router(input_tasks.router)
 # Before task_agent_api: its /agent/tasks/{task_id}/... patterns would capture /protocol/*.

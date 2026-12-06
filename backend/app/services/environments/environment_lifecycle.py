@@ -3476,25 +3476,27 @@ MODEL_CONVERSATION={model_conversation}
             # `codemode: false` keeps each tool a direct `<server>_<tool>` tool;
             # OpenCode 2 otherwise hides config servers behind its Code Mode
             # `execute` tool.
-            mcp_bridge_servers = {
-                "knowledge": {
+            mcp_bridge_servers: dict[str, dict] = {}
+            # Knowledge is a building-mode toolset, as in Claude Code (the
+            # mode -> toolset matrix in agent_environment_core.md).
+            if mode == "building":
+                mcp_bridge_servers["knowledge"] = {
                     "type": "local",
                     "command": [
                         "python3",
                         "/app/core/server/tools/mcp_bridge/knowledge_server.py",
                     ],
                     "codemode": False,
-                },
-                # Cinna Task Protocol tools (tasks_*), same server name as
-                # the Claude Code in-process server.
-                "cinna": {
-                    "type": "local",
-                    "command": [
-                        "python3",
-                        "/app/core/server/tools/mcp_bridge/cinna_server.py",
-                    ],
-                    "codemode": False,
-                },
+                }
+            # Cinna Task Protocol tools (tasks_*) and the other `cinna`
+            # toolsets, same server name as the Claude Code in-process server.
+            mcp_bridge_servers["cinna"] = {
+                "type": "local",
+                "command": [
+                    "python3",
+                    "/app/core/server/tools/mcp_bridge/cinna_server.py",
+                ],
+                "codemode": False,
             }
 
             # Register the selected model with OpenCode so it's recognized.

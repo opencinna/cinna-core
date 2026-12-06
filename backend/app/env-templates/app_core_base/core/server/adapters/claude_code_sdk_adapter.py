@@ -74,17 +74,19 @@ def cinna_toolsets_for_mode(
 
     ``session_context`` must be the HMAC-verified one (None when unverified):
     a conversation whose context names a ``dashboard_id`` (a chat opened from
-    a dashboard) also gets the dashboard tile tools. Building mode adds the
-    capability-request tools when the workspace serves a REST API
-    (``has_agent_api``: the caller checks ``agent_api/`` exists). Pure, so
-    tests can lift it.
+    a dashboard) also gets the dashboard tile tools. Building mode serves the
+    artifact and capability-discovery tools, plus the capability-request tools
+    when the workspace serves a REST API (``has_agent_api``: the caller checks
+    ``agent_api/`` exists). Pure, so tests can lift it.
     """
     if mode == "conversation":
         if session_context and session_context.get("dashboard_id"):
             return ("tasks", "artifacts", "dashboards")
         return ("tasks", "artifacts")
     if mode == "building":
-        return ("artifacts", "api_requests") if has_agent_api else ("artifacts",)
+        if has_agent_api:
+            return ("artifacts", "capabilities", "api_requests")
+        return ("artifacts", "capabilities")
     return ()
 
 

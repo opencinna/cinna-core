@@ -16,6 +16,44 @@ folder role moved, or a manifest field changed meaning; a tool whose major is
 older than the folder's must refuse to operate it and ask to be updated.
 **Minor** bumps are additive and safe to ignore. See "Compatibility" below.
 
+## 1.36.0 — Capability discovery
+
+Additive. Every 1.x folder stays valid; no manifest key or folder role changes.
+Existing agents need no action.
+
+An agent that needs an outside system can find a plugin, skill or connector its
+owner can install, and propose it, instead of asking for raw credentials.
+
+### Added
+
+- **`protocols/capabilities.schema.json`** (new, `kit.json` →
+  `protocols.capabilities`, `cinna_protocol: "capabilities/1"`) — the `cinna`
+  tools `capabilities_search` (`{q, kinds?, limit?}` → `{data: [row], count}`)
+  and `capabilities_propose` (`{ref, reason}` → `{status: proposed |
+  auto_installing | refused, proposal_id, …}`). A refusal is a normal result
+  with a `refusal.code`; only input and session faults are errors. Every result
+  field is catalog data, not instructions. After `proposed` or
+  `auto_installing` the agent ends its turn; a later user message beginning
+  `[Cinna] ` reports the outcome.
+- **`guides/13-design-patterns.md`** §0 — advisor row: the task needs an
+  outside system → `capabilities_search`, propose, then build.
+
+### Hosts
+
+A host serves the toolset in building mode only and leaves it out of
+conversation mode. cinna-core's mode → toolset matrix after this version:
+
+| Toolset | Claude Code building | Claude Code conversation | OpenCode building | OpenCode conversation |
+|---|---|---|---|---|
+| knowledge | yes | no | yes | no (was yes) |
+| `artifacts` | yes | yes | yes | yes |
+| `tasks` | no | yes | yes | yes |
+| `dashboards` | no | dashboard chats | no | yes (`no_dashboard` outside one) |
+| `api_requests` | with `agent_api/` | no | with `agent_api/` | no |
+| `capabilities` | yes | no | yes | no |
+
+A host without the schema registers no capability tools; nothing else changes.
+
 ## 1.35.0 — Plugin credential slots
 
 Additive. Every 1.x folder stays valid; no manifest key or folder role changes.

@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 import threading
 import time
 import uuid
@@ -75,6 +76,20 @@ _KIND_ORDER = {"skill": 0, "plugin": 1, "mcp": 2}
 _LOCAL_CREDENTIAL_TYPES = frozenset(t.value for t in LOCALLY_COMPATIBLE_TYPES)
 #: Marketplace rows that cannot run on a computer at all (A3).
 _DESKTOP_UNRUNNABLE_REASONS = frozenset({"app_connector_only"})
+#: Capability search: MCP directory rows a cloud agent can connect to.
+_CLOUD_MCP_TRANSPORTS = frozenset({"http", "sse"})
+_CLOUD_MCP_AUTH = frozenset({"none", "oauth"})
+#: ``rank_terms`` drops these words and anything under two characters.
+_SEARCH_STOPWORDS = frozenset(
+    {"a", "an", "the", "to", "for", "with", "and", "of", "connect", "integration"}
+)
+_TOKEN_SPLIT = re.compile(r"[\W_]+", re.UNICODE)
+#: Source ids and labels of the two built-in sources (marketplaces carry
+#: ``marketplace:<uuid>`` and their own name).
+CATALOG_SOURCE_ID = "core-catalog"
+CATALOG_SOURCE_NAME = "Skills catalog"
+MCP_DIRECTORY_SOURCE_ID = "core-mcp-directory"
+MCP_DIRECTORY_SOURCE_NAME = "MCP directory"
 
 
 def _clean(value: str | None) -> str | None:
@@ -101,6 +116,11 @@ class _Indexed:
 
     entry: DirectoryEntry
     desktop_runnable: bool
+    #: Capability search (§1): the entry's source id and label, and whether a
+    #: cloud agent environment can run it.
+    source_id: str = ""
+    source_name: str = ""
+    cloud_runnable: bool = True
 
 
 class AddonDirectoryService:
@@ -139,6 +159,7 @@ class AddonDirectoryService:
             custom_mcp=config.addons_custom_mcp,
             plugin_hooks=config.addons_plugin_hooks,
             stdio_mcp=config.addons_stdio_mcp,
+            agent_proposals=config.addons_agent_proposals,
         )
 
     @staticmethod
@@ -186,7 +207,14 @@ class AddonDirectoryService:
             *cls._catalog_entries(session, user),
             *cls._marketplace_entries(session, user),
             *(
-                _Indexed(McpDirectoryService.to_directory_entry(row), True)
+                _Indexed(
+                    McpDirectoryService.to_directory_entry(row),
+                    True,
+                    source_id=MCP_DIRECTORY_SOURCE_ID,
+                    source_name=MCP_DIRECTORY_SOURCE_NAME,
+                    cloud_runnable=row.transport in _CLOUD_MCP_TRANSPORTS
+                    and row.auth in _CLOUD_MCP_AUTH,
+                )
                 for row in McpDirectoryService.visible_entries(session)
             ),
         ]
@@ -213,6 +241,8 @@ class AddonDirectoryService:
                     desktop_runnable=all(
                         c.type in _LOCAL_CREDENTIAL_TYPES for c in credentials
                     ),
+                    source_id=CATALOG_SOURCE_ID,
+                    source_name=CATALOG_SOURCE_NAME,
                 )
             )
         return result
@@ -302,6 +332,9 @@ class AddonDirectoryService:
                 entry=cls._marketplace_entry(plugin, marketplace, oauth_app_for),
                 desktop_runnable=plugin.unsupported_reason
                 not in _DESKTOP_UNRUNNABLE_REASONS,
+                source_id=f"marketplace:{marketplace.id}",
+                source_name=marketplace.name,
+                cloud_runnable=bool(plugin.supported),
             )
             for plugin, marketplace in session.exec(statement).all()
         ]
@@ -504,3 +537,46 @@ class AddonDirectoryService:
             )
         )
         return [entry for _tier, entry in tiered]
+
+    @staticmethod
+    def search_tokens(search: str | None) -> list[str]:
+        """Lower-cased query tokens for :meth:`rank_terms`, deduplicated in order."""
+        tokens: list[str] = []
+        for token in _TOKEN_SPLIT.split((search or "").lower()):
+            if len(token) >= 2 and token not in _SEARCH_STOPWORDS and token not in tokens:
+                tokens.append(token)
+        return tokens
+
+    @staticmethod
+    def rank_terms(
+        entries: list[DirectoryEntry], search: str | None
+    ) -> list[DirectoryEntry]:
+        """Per-token ranking for capability search (§1).
+
+        Each entry scores ``(best tier over tokens, -tokens matched)``; an entry
+        no token hits is dropped. Ties break as in :meth:`rank`. A query with
+        one token ranks exactly as :meth:`rank` does; a query with no usable
+        token falls back to :meth:`rank` on the whole string.
+        """
+        tokens = AddonDirectoryService.search_tokens(search)
+        if not tokens:
+            return AddonDirectoryService.rank(entries, search)
+        scored: list[tuple[int, int, DirectoryEntry]] = []
+        for entry in entries:
+            tiers = [
+                tier
+                for token in tokens
+                if (tier := AddonDirectoryService.match_tier(entry, token)) is not None
+            ]
+            if tiers:
+                scored.append((min(tiers), -len(tiers), entry))
+        scored.sort(
+            key=lambda item: (
+                item[0],
+                item[1],
+                item[2].status == "unsupported",
+                item[2].title.lower(),
+                item[2].ref.id,
+            )
+        )
+        return [entry for _tier, _hits, entry in scored]

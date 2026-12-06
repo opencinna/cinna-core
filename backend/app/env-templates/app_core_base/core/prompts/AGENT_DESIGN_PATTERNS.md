@@ -32,6 +32,7 @@ question and no external system needs none of this.
 |---|---|
 | a new agent: is a person present when it works? would two copies collide? | its role: assistant, autonomous, or both = two agents (§12) |
 | "review my agent", or improving an existing agent | the review: role, its checks, recommendations; change nothing until the user picks (§13) |
+| the task needs an outside system (ERP, CRM, API) | check what's available first: `capabilities_search`, propose, then build |
 | a credential whose reach exceeds what the agent needs | a producer agent-api in front of it, even if private (§3) |
 | the model would add, subtract, compare or derive dates/numbers | move the figure into the script/producer payload (§4) |
 | ≥ 2 distinct kinds of question, or wording that must change without redeploy | skills + routing table (§1) |

@@ -94,6 +94,11 @@ PRE_ALLOWED_TOOLS = frozenset([
     "cinna_api_requests_list",
     "cinna_api_requests_get",
     "cinna_api_requests_update_status",
+    # Capability-discovery tools (server "cinna", building mode) — both forms
+    "mcp__cinna__capabilities_search",
+    "mcp__cinna__capabilities_propose",
+    "cinna_capabilities_search",
+    "cinna_capabilities_propose",
     # Cinna Task Protocol tools — OpenCode form ({server}_{tool})
     "cinna_tasks_targets",
     "cinna_tasks_list",

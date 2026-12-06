@@ -817,7 +817,10 @@ export type AddonsPolicy = {
     custom_mcp?: boolean;
     plugin_hooks?: boolean;
     stdio_mcp?: boolean;
+    agent_proposals?: 'off' | 'propose' | 'auto_allowed';
 };
+
+export type agent_proposals = 'off' | 'propose' | 'auto_allowed';
 
 /**
  * Enriched environment row for the admin console.
@@ -1600,6 +1603,51 @@ export type AgentBundleUpdate = {
     publisher_ai_credential_building_id?: (string | null);
 };
 
+export type AgentCapabilityProposeRequest = {
+    session_id: string;
+    ref: string;
+    reason: string;
+};
+
+/**
+ * ``status``: ``proposed`` | ``auto_installing`` | ``refused``.
+ *
+ * Serialised with ``exclude_none``: ``title``/``version`` ride on the first
+ * two, ``refusal`` on the last.
+ */
+export type AgentCapabilityProposeResult = {
+    status: 'proposed' | 'auto_installing' | 'refused';
+    proposal_id: string;
+    title?: (string | null);
+    version?: (string | null);
+    refusal?: (CapabilityRefusal | null);
+};
+
+export type status = 'proposed' | 'auto_installing' | 'refused';
+
+export type AgentCapabilitySearchRequest = {
+    session_id: string;
+    q: string;
+    kinds?: (Array<('plugin' | 'skill' | 'mcp')> | null);
+    limit?: number;
+};
+
+export type AgentCapabilitySearchResult = {
+    data: Array<CapabilityRow>;
+    count: number;
+};
+
+export type AgentCapabilityToolError = {
+    error: AgentCapabilityToolErrorBody;
+};
+
+export type AgentCapabilityToolErrorBody = {
+    code: 'invalid_input' | 'invalid_session';
+    message: string;
+};
+
+export type code = 'invalid_input' | 'invalid_session';
+
 /**
  * Body of ``POST /agents/checkout``.
  */
@@ -1748,7 +1796,7 @@ export type AgentDelegationReport = {
     source_session_id: string;
 };
 
-export type status = 'in_progress' | 'blocked' | 'done' | 'failed';
+export type status2 = 'in_progress' | 'blocked' | 'done' | 'failed';
 
 export type audience = 'requester' | 'user';
 
@@ -2460,7 +2508,7 @@ export type AgentTileToolErrorDetail = {
     retry_after_s?: (number | null);
 };
 
-export type code = 'not_found' | 'invalid_input' | 'rate_limited' | 'no_dashboard';
+export type code2 = 'not_found' | 'invalid_input' | 'rate_limited' | 'no_dashboard';
 
 export type AgentUpdate = {
     name?: (string | null);
@@ -4011,6 +4059,163 @@ export type BundleVersionInfo = {
     last_update_status?: (string | null);
 };
 
+export type CapabilityAdd = {
+    type: 'skill' | 'command' | 'agent' | 'mcp_server' | 'hooks';
+    name: string;
+};
+
+export type type = 'skill' | 'command' | 'agent' | 'mcp_server' | 'hooks';
+
+export type CapabilityCredential = {
+    slot: string;
+    type: string;
+    description?: (string | null);
+    oauth_app?: (OAuthAppRef | null);
+};
+
+export type CapabilityInstallRequest = {
+    remember_source?: ('agent' | 'user' | null);
+};
+
+/**
+ * A search row without the per-agent fields: the proposal's snapshot.
+ */
+export type CapabilityItem = {
+    ref: string;
+    kind: 'plugin' | 'skill' | 'mcp';
+    name: string;
+    title: string;
+    summary?: (string | null);
+    publisher: DirectoryPublisher;
+    source: CapabilitySource;
+    version?: (string | null);
+    digest?: (string | null);
+    adds?: Array<CapabilityAdd>;
+    requires?: CapabilityRequires;
+    runs_code?: boolean;
+};
+
+export type kind2 = 'plugin' | 'skill' | 'mcp';
+
+export type CapabilityPolicy = {
+    agent_proposals?: 'off' | 'propose' | 'auto_allowed';
+};
+
+export type CapabilityProgressStep = {
+    step: string;
+    status: 'pending' | 'running' | 'done' | 'failed';
+    detail?: (string | null);
+};
+
+export type status3 = 'pending' | 'running' | 'done' | 'failed';
+
+export type CapabilityProposalError = {
+    code: string;
+    message: string;
+};
+
+export type CapabilityProposalPublic = {
+    id: string;
+    session_id: string;
+    message_id?: (string | null);
+    agent_id: string;
+    ref: string;
+    kind: string;
+    state: 'refused' | 'proposed' | 'installing' | 'needs_signin' | 'ready' | 'dismissed' | 'failed' | 'undone';
+    auto: boolean;
+    item?: (CapabilityItem | null);
+    reason: string;
+    refusal?: (CapabilityRefusal | null);
+    progress?: Array<CapabilityProgressStep>;
+    signin?: Array<CapabilitySignin>;
+    outcome?: ({
+    [key: string]: unknown;
+} | null);
+    error?: (CapabilityProposalError | null);
+    can_undo?: boolean;
+    can_remember_source?: boolean;
+    created_at: string;
+    updated_at: string;
+};
+
+export type state = 'refused' | 'proposed' | 'installing' | 'needs_signin' | 'ready' | 'dismissed' | 'failed' | 'undone';
+
+export type CapabilityProposalsPublic = {
+    data: Array<CapabilityProposalPublic>;
+    count: number;
+};
+
+export type CapabilityRefusal = {
+    code: 'not_found' | 'not_allowed' | 'not_runnable' | 'already_installed' | 'conversation_mode' | 'limit' | 'disabled';
+    message: string;
+};
+
+export type code3 = 'not_found' | 'not_allowed' | 'not_runnable' | 'already_installed' | 'conversation_mode' | 'limit' | 'disabled';
+
+export type CapabilityRequires = {
+    credentials?: Array<CapabilityCredential>;
+};
+
+export type CapabilityRow = {
+    ref: string;
+    kind: 'plugin' | 'skill' | 'mcp';
+    name: string;
+    title: string;
+    summary?: (string | null);
+    publisher: DirectoryPublisher;
+    source: CapabilitySource;
+    version?: (string | null);
+    digest?: (string | null);
+    adds?: Array<CapabilityAdd>;
+    requires?: CapabilityRequires;
+    runs_code?: boolean;
+    installed_state?: ('not_installed' | 'installed' | 'installed_needs_setup' | null);
+    actions?: Array<('install' | 'connect' | 'finish_setup')>;
+};
+
+export type CapabilitySearchPublic = {
+    data: Array<CapabilityRow>;
+    count: number;
+    policy: CapabilityPolicy;
+};
+
+export type CapabilitySignin = {
+    slot: string;
+    type: string;
+    credential_id?: (string | null);
+    oauth_app?: (OAuthAppRef | null);
+    connected?: boolean;
+};
+
+export type CapabilitySource = {
+    type: 'marketplace' | 'catalog' | 'mcp_directory';
+    id: string;
+    name: string;
+    trust: 'admin' | 'catalog' | 'public';
+};
+
+export type type2 = 'marketplace' | 'catalog' | 'mcp_directory';
+
+export type trust = 'admin' | 'catalog' | 'public';
+
+export type CapabilitySourceTrustPublic = {
+    id: string;
+    scope: 'agent' | 'user';
+    agent_id?: (string | null);
+    agent_name?: (string | null);
+    source_id: string;
+    source_name: string;
+    created_at: string;
+};
+
+export type scope = 'agent' | 'user';
+
+export type CapabilitySourceTrustsPublic = {
+    data: Array<CapabilitySourceTrustPublic>;
+    count: number;
+    policy: CapabilityPolicy;
+};
+
 /**
  * Where Cinna Desktop gets a desktop agent.
  */
@@ -4135,7 +4340,7 @@ export type CatalogItem = {
     skill?: (CatalogSkillContent | null);
 };
 
-export type kind2 = 'agent' | 'skill';
+export type kind3 = 'agent' | 'skill';
 
 /**
  * ``GET /catalog/items/{uuid}``: the item and its versions, newest first.
@@ -4562,7 +4767,7 @@ export type ComponentRefResolved = {
     catalog_name?: (string | null);
 };
 
-export type status2 = 'ok' | 'ambiguous' | 'not_installed' | 'gone' | 'invalid' | 'env_asleep' | 'adapter_unsupported';
+export type status4 = 'ok' | 'ambiguous' | 'not_installed' | 'gone' | 'invalid' | 'env_asleep' | 'adapter_unsupported';
 
 export type ComponentRefsResolved = {
     results: Array<ComponentRefResolved>;
@@ -5095,7 +5300,7 @@ export type DashboardComponentErrorDetail = {
     field?: (string | null);
 };
 
-export type code2 = 'rate_limited' | 'needs_credentials' | 'call_failed' | 'invalid_input' | 'not_found' | 'env_unavailable' | 'adapter_unsupported';
+export type code4 = 'rate_limited' | 'needs_credentials' | 'call_failed' | 'invalid_input' | 'not_found' | 'env_unavailable' | 'adapter_unsupported';
 
 export type DashboardComponentFinding = {
     path: string;
@@ -5257,7 +5462,7 @@ export type DelegationArtifact = {
     ref?: (string | null);
 };
 
-export type kind3 = 'file' | 'link';
+export type kind4 = 'file' | 'link';
 
 /**
  * Which parts of the delegation contract this server supports.
@@ -5564,9 +5769,7 @@ export type DirectoryEntry = {
     install?: (DirectoryArchiveInstall | DirectoryMcpInstall | null);
 };
 
-export type kind4 = 'skill' | 'plugin' | 'mcp';
-
-export type status3 = 'ready' | 'pending' | 'unsupported';
+export type status5 = 'ready' | 'pending' | 'unsupported';
 
 export type DirectoryMcpInstall = {
     mcp: McpConnectDescriptor;
@@ -6954,7 +7157,7 @@ export type LLMPluginMarketplaceCreate = {
     access_mode: 'allow_all' | 'allowlist';
 };
 
-export type type = 'claude' | 'codex' | 'skills';
+export type type3 = 'claude' | 'codex' | 'skills';
 
 export type access_mode = 'allow_all' | 'allowlist';
 
@@ -7409,7 +7612,7 @@ export type MarketplaceCheckProblem = {
     fix?: (MarketplaceCheckFix | null);
 };
 
-export type code3 = 'https_with_ssh_key' | 'branch_not_found' | 'auth_failed' | 'public_repo_over_ssh' | 'repo_not_found' | 'no_marketplace_manifest' | 'timeout' | 'ssh_key_not_found' | 'egress_blocked' | 'unreachable';
+export type code5 = 'https_with_ssh_key' | 'branch_not_found' | 'auth_failed' | 'public_repo_over_ssh' | 'repo_not_found' | 'no_marketplace_manifest' | 'timeout' | 'ssh_key_not_found' | 'egress_blocked' | 'unreachable';
 
 /**
  * Body of ``POST /llm-plugins/marketplaces/check``.
@@ -8083,7 +8286,7 @@ export type OAuthMetadataResponse = {
     oauth_app?: (OAuthMetadataApp | null);
 };
 
-export type status4 = 'pending_authorization' | 'ready' | 'reauth_required' | 'app_disabled';
+export type status6 = 'pending_authorization' | 'ready' | 'reauth_required' | 'app_disabled';
 
 export type OAuthRefreshResponse = {
     message: string;
@@ -9129,6 +9332,7 @@ export type ServerConfig = {
     addons_custom_mcp?: boolean;
     addons_plugin_hooks?: boolean;
     addons_stdio_mcp?: boolean;
+    addons_agent_proposals?: string;
     voice_transcription_enabled?: boolean;
     voice_transcription_provider_id?: (string | null);
     voice_transcription_monthly_minutes_per_user?: (number | null);
@@ -9156,6 +9360,7 @@ export type ServerConfigUpdate = {
     addons_custom_mcp?: (boolean | null);
     addons_plugin_hooks?: (boolean | null);
     addons_stdio_mcp?: (boolean | null);
+    addons_agent_proposals?: ('off' | 'propose' | 'auto_allowed' | null);
     voice_transcription_enabled?: (boolean | null);
     voice_transcription_provider_id?: (string | null);
     voice_transcription_monthly_minutes_per_user?: (number | null);
@@ -9342,7 +9547,7 @@ export type SetupStatusResponse = {
     setup_url?: (string | null);
 };
 
-export type status5 = 'ready' | 'needs_setup' | 'publisher_broken';
+export type status7 = 'ready' | 'needs_setup' | 'publisher_broken';
 
 /**
  * Response model for AI credentials shared with the current user.
@@ -9907,7 +10112,7 @@ export type SyncPushResult = {
     server_record?: (SyncRecordPublic | null);
 };
 
-export type status6 = 'applied' | 'conflict' | 'unchanged' | 'rejected';
+export type status8 = 'applied' | 'conflict' | 'unchanged' | 'rejected';
 
 export type SyncRecordPublic = {
     collection: string;
@@ -11784,6 +11989,20 @@ export type AgentArtifactsAgentPublishArtifactData = {
 
 export type AgentArtifactsAgentPublishArtifactResponse = (AgentArtifactPublished);
 
+export type AgentCapabilitiesAgentCapabilitiesSearchData = {
+    requestBody: AgentCapabilitySearchRequest;
+    xAgentEnvId?: (string | null);
+};
+
+export type AgentCapabilitiesAgentCapabilitiesSearchResponse = ((AgentCapabilitySearchResult | AgentCapabilityToolError));
+
+export type AgentCapabilitiesAgentCapabilitiesProposeData = {
+    requestBody: AgentCapabilityProposeRequest;
+    xAgentEnvId?: (string | null);
+};
+
+export type AgentCapabilitiesAgentCapabilitiesProposeResponse = ((AgentCapabilityProposeResult | AgentCapabilityToolError));
+
 export type AgentCredentialsAgentCredentialAccessTokenData = {
     credentialId: string;
     requestBody: AgentCredentialAccessTokenRequest;
@@ -13011,6 +13230,81 @@ export type BundlesRevokeGrantData = {
 export type BundlesRevokeGrantResponse = ({
     [key: string]: unknown;
 });
+
+export type CapabilitiesSearchCapabilitiesData = {
+    agentId?: (string | null);
+    kinds?: (string | null);
+    limit?: number;
+    q: string;
+    runsOn?: 'cloud' | 'desktop';
+};
+
+export type CapabilitiesSearchCapabilitiesResponse = (CapabilitySearchPublic);
+
+export type CapabilitiesResolveCapabilityData = {
+    agentId?: (string | null);
+    ref: string;
+    runsOn?: 'cloud' | 'desktop';
+};
+
+export type CapabilitiesResolveCapabilityResponse = (CapabilityRow);
+
+export type CapabilitiesListCapabilityProposalsData = {
+    sessionId: string;
+};
+
+export type CapabilitiesListCapabilityProposalsResponse = (CapabilityProposalsPublic);
+
+export type CapabilitiesGetCapabilityProposalData = {
+    proposalId: string;
+};
+
+export type CapabilitiesGetCapabilityProposalResponse = (CapabilityProposalPublic);
+
+export type CapabilitiesInstallCapabilityProposalData = {
+    proposalId: string;
+    requestBody?: (CapabilityInstallRequest | null);
+};
+
+export type CapabilitiesInstallCapabilityProposalResponse = (CapabilityProposalPublic);
+
+export type CapabilitiesDismissCapabilityProposalData = {
+    proposalId: string;
+};
+
+export type CapabilitiesDismissCapabilityProposalResponse = (CapabilityProposalPublic);
+
+export type CapabilitiesRetryCapabilityProposalData = {
+    proposalId: string;
+};
+
+export type CapabilitiesRetryCapabilityProposalResponse = (CapabilityProposalPublic);
+
+export type CapabilitiesSkipSigninCapabilityProposalData = {
+    proposalId: string;
+};
+
+export type CapabilitiesSkipSigninCapabilityProposalResponse = (CapabilityProposalPublic);
+
+export type CapabilitiesRefreshCapabilityProposalData = {
+    proposalId: string;
+};
+
+export type CapabilitiesRefreshCapabilityProposalResponse = (CapabilityProposalPublic);
+
+export type CapabilitiesUndoCapabilityProposalData = {
+    proposalId: string;
+};
+
+export type CapabilitiesUndoCapabilityProposalResponse = (CapabilityProposalPublic);
+
+export type CapabilitiesListTrustedSourcesResponse = (CapabilitySourceTrustsPublic);
+
+export type CapabilitiesDeleteTrustedSourceData = {
+    trustId: string;
+};
+
+export type CapabilitiesDeleteTrustedSourceResponse = (void);
 
 export type CatalogListCatalogItemsData = {
     kind?: ('agent' | 'skill' | null);

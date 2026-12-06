@@ -123,6 +123,10 @@ class AddonsPolicy(SQLModel):
     custom_mcp: bool = True
     plugin_hooks: bool = True
     stdio_mcp: bool = True
+    #: What an agent may do with ``capabilities_propose``: nothing (``off``),
+    #: propose for the user to install (``propose``), or also install from
+    #: sources the user trusts (``auto_allowed``).
+    agent_proposals: Literal["off", "propose", "auto_allowed"] = "auto_allowed"
 
 
 class AddonsDirectoryPublic(SQLModel):

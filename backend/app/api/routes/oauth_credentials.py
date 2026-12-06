@@ -170,6 +170,7 @@ async def oauth_callback(
 
         if result.placeholder_cleared:
             await _emit_setup_completed_for_installs(session, credential)
+        await _recheck_capability_proposals(session, credential)
 
         return OAuthCallbackResponse(
             credential_id=credential.id,
@@ -182,6 +183,26 @@ async def oauth_callback(
         raise
     except Exception as e:
         raise HTTPException(status_code=400, detail=f"OAuth callback failed: {str(e)}")
+
+
+async def _recheck_capability_proposals(
+    session: SessionDep, credential: Credential
+) -> None:
+    """Move the owner's capability proposals waiting on this sign-in forward.
+
+    Best-effort: a stored grant never turns into a failed callback.
+    """
+    try:
+        from app.services.addons.capability_proposal_service import (
+            CapabilityProposalService,
+        )
+
+        await CapabilityProposalService.on_credential_connected(session, credential)
+    except Exception:
+        session.rollback()
+        logger.exception(
+            "Capability proposal re-check failed for credential %s", credential.id
+        )
 
 
 async def _emit_setup_completed_for_installs(

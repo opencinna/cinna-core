@@ -466,6 +466,22 @@ async def lifespan(app: FastAPI):
         event_type=EventType.STREAM_INTERRUPTED,
         handler=SessionService.handle_stream_interrupted
     )
+    # Capability proposals: installs queued behind a session's stream start
+    # once that stream ends (any of the three end events).
+    from app.services.addons.capability_proposal_service import (
+        CapabilityProposalService,
+    )
+
+    for _event_type in (
+        EventType.STREAM_COMPLETED,
+        EventType.STREAM_ERROR,
+        EventType.STREAM_INTERRUPTED,
+    ):
+        event_service.register_handler(
+            event_type=_event_type,
+            handler=CapabilityProposalService.handle_stream_ended,
+        )
+
     # Session service handler for processing pending messages when environment activates
     event_service.register_handler(
         event_type=EventType.ENVIRONMENT_ACTIVATED,

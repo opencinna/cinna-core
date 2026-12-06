@@ -1,6 +1,6 @@
 {
   "kit_version": "{{KIT_VERSION}}",
-  "contract_version": "1.35.0",
+  "contract_version": "1.36.0",
   "platform_url": "{{PLATFORM_URL}}",
   "kit_base_url": "{{KIT_BASE_URL}}",
   "start_url": "{{START_URL}}",
@@ -23,7 +23,8 @@
     "dashboards": "protocols/dashboards.schema.json",
     "dashboards_bridge": "protocols/dashboards-bridge.js",
     "dashboards_tools": "protocols/dashboards-tools.schema.json",
-    "api_requests_tools": "protocols/api-requests-tools.schema.json"
+    "api_requests_tools": "protocols/api-requests-tools.schema.json",
+    "capabilities": "protocols/capabilities.schema.json"
   },
   "platform_skills": {
     "cinna-tasks": "skills/cinna-tasks",

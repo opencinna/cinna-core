@@ -4912,6 +4912,12 @@ export const AddonsPolicySchema = {
             type: 'boolean',
             title: 'Stdio Mcp',
             default: true
+        },
+        agent_proposals: {
+            type: 'string',
+            enum: ['off', 'propose', 'auto_allowed'],
+            title: 'Agent Proposals',
+            default: 'auto_allowed'
         }
     },
     type: 'object',
@@ -8648,6 +8654,173 @@ export const AgentBundlesPublicSchema = {
     type: 'object',
     required: ['data', 'count'],
     title: 'AgentBundlesPublic'
+} as const;
+
+export const AgentCapabilityProposeRequestSchema = {
+    properties: {
+        session_id: {
+            type: 'string',
+            format: 'uuid',
+            title: 'Session Id'
+        },
+        ref: {
+            type: 'string',
+            maxLength: 160,
+            minLength: 1,
+            title: 'Ref'
+        },
+        reason: {
+            type: 'string',
+            maxLength: 300,
+            minLength: 1,
+            title: 'Reason'
+        }
+    },
+    type: 'object',
+    required: ['session_id', 'ref', 'reason'],
+    title: 'AgentCapabilityProposeRequest'
+} as const;
+
+export const AgentCapabilityProposeResultSchema = {
+    properties: {
+        status: {
+            type: 'string',
+            enum: ['proposed', 'auto_installing', 'refused'],
+            title: 'Status'
+        },
+        proposal_id: {
+            type: 'string',
+            format: 'uuid',
+            title: 'Proposal Id'
+        },
+        title: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Title'
+        },
+        version: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Version'
+        },
+        refusal: {
+            anyOf: [
+                {
+                    '$ref': '#/components/schemas/CapabilityRefusal'
+                },
+                {
+                    type: 'null'
+                }
+            ]
+        }
+    },
+    type: 'object',
+    required: ['status', 'proposal_id'],
+    title: 'AgentCapabilityProposeResult',
+    description: `\`\`status\`\`: \`\`proposed\`\` | \`\`auto_installing\`\` | \`\`refused\`\`.
+
+Serialised with \`\`exclude_none\`\`: \`\`title\`\`/\`\`version\`\` ride on the first
+two, \`\`refusal\`\` on the last.`
+} as const;
+
+export const AgentCapabilitySearchRequestSchema = {
+    properties: {
+        session_id: {
+            type: 'string',
+            format: 'uuid',
+            title: 'Session Id'
+        },
+        q: {
+            type: 'string',
+            maxLength: 200,
+            minLength: 1,
+            title: 'Q'
+        },
+        kinds: {
+            anyOf: [
+                {
+                    items: {
+                        type: 'string',
+                        enum: ['plugin', 'skill', 'mcp']
+                    },
+                    type: 'array'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Kinds'
+        },
+        limit: {
+            type: 'integer',
+            maximum: 50,
+            minimum: 1,
+            title: 'Limit',
+            default: 10
+        }
+    },
+    type: 'object',
+    required: ['session_id', 'q'],
+    title: 'AgentCapabilitySearchRequest'
+} as const;
+
+export const AgentCapabilitySearchResultSchema = {
+    properties: {
+        data: {
+            items: {
+                '$ref': '#/components/schemas/CapabilityRow'
+            },
+            type: 'array',
+            title: 'Data'
+        },
+        count: {
+            type: 'integer',
+            title: 'Count'
+        }
+    },
+    type: 'object',
+    required: ['data', 'count'],
+    title: 'AgentCapabilitySearchResult'
+} as const;
+
+export const AgentCapabilityToolErrorSchema = {
+    properties: {
+        error: {
+            '$ref': '#/components/schemas/AgentCapabilityToolErrorBody'
+        }
+    },
+    type: 'object',
+    required: ['error'],
+    title: 'AgentCapabilityToolError'
+} as const;
+
+export const AgentCapabilityToolErrorBodySchema = {
+    properties: {
+        code: {
+            type: 'string',
+            enum: ['invalid_input', 'invalid_session'],
+            title: 'Code'
+        },
+        message: {
+            type: 'string',
+            title: 'Message'
+        }
+    },
+    type: 'object',
+    required: ['code', 'message'],
+    title: 'AgentCapabilityToolErrorBody'
 } as const;
 
 export const AgentCheckoutRequestSchema = {
@@ -18006,6 +18179,664 @@ export const CLITokensPublicSchema = {
     type: 'object',
     required: ['data', 'count'],
     title: 'CLITokensPublic'
+} as const;
+
+export const CapabilityAddSchema = {
+    properties: {
+        type: {
+            type: 'string',
+            enum: ['skill', 'command', 'agent', 'mcp_server', 'hooks'],
+            title: 'Type'
+        },
+        name: {
+            type: 'string',
+            title: 'Name'
+        }
+    },
+    type: 'object',
+    required: ['type', 'name'],
+    title: 'CapabilityAdd'
+} as const;
+
+export const CapabilityCredentialSchema = {
+    properties: {
+        slot: {
+            type: 'string',
+            title: 'Slot'
+        },
+        type: {
+            type: 'string',
+            title: 'Type'
+        },
+        description: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Description'
+        },
+        oauth_app: {
+            anyOf: [
+                {
+                    '$ref': '#/components/schemas/OAuthAppRef'
+                },
+                {
+                    type: 'null'
+                }
+            ]
+        }
+    },
+    type: 'object',
+    required: ['slot', 'type'],
+    title: 'CapabilityCredential'
+} as const;
+
+export const CapabilityInstallRequestSchema = {
+    properties: {
+        remember_source: {
+            anyOf: [
+                {
+                    type: 'string',
+                    enum: ['agent', 'user']
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Remember Source'
+        }
+    },
+    type: 'object',
+    title: 'CapabilityInstallRequest'
+} as const;
+
+export const CapabilityItemSchema = {
+    properties: {
+        ref: {
+            type: 'string',
+            title: 'Ref'
+        },
+        kind: {
+            type: 'string',
+            enum: ['plugin', 'skill', 'mcp'],
+            title: 'Kind'
+        },
+        name: {
+            type: 'string',
+            title: 'Name'
+        },
+        title: {
+            type: 'string',
+            title: 'Title'
+        },
+        summary: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Summary'
+        },
+        publisher: {
+            '$ref': '#/components/schemas/DirectoryPublisher'
+        },
+        source: {
+            '$ref': '#/components/schemas/CapabilitySource'
+        },
+        version: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Version'
+        },
+        digest: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Digest'
+        },
+        adds: {
+            items: {
+                '$ref': '#/components/schemas/CapabilityAdd'
+            },
+            type: 'array',
+            title: 'Adds'
+        },
+        requires: {
+            '$ref': '#/components/schemas/CapabilityRequires'
+        },
+        runs_code: {
+            type: 'boolean',
+            title: 'Runs Code',
+            default: false
+        }
+    },
+    type: 'object',
+    required: ['ref', 'kind', 'name', 'title', 'publisher', 'source'],
+    title: 'CapabilityItem',
+    description: "A search row without the per-agent fields: the proposal's snapshot."
+} as const;
+
+export const CapabilityPolicySchema = {
+    properties: {
+        agent_proposals: {
+            type: 'string',
+            enum: ['off', 'propose', 'auto_allowed'],
+            title: 'Agent Proposals',
+            default: 'auto_allowed'
+        }
+    },
+    type: 'object',
+    title: 'CapabilityPolicy'
+} as const;
+
+export const CapabilityProgressStepSchema = {
+    properties: {
+        step: {
+            type: 'string',
+            title: 'Step'
+        },
+        status: {
+            type: 'string',
+            enum: ['pending', 'running', 'done', 'failed'],
+            title: 'Status'
+        },
+        detail: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Detail'
+        }
+    },
+    type: 'object',
+    required: ['step', 'status'],
+    title: 'CapabilityProgressStep'
+} as const;
+
+export const CapabilityProposalErrorSchema = {
+    properties: {
+        code: {
+            type: 'string',
+            title: 'Code'
+        },
+        message: {
+            type: 'string',
+            title: 'Message'
+        }
+    },
+    type: 'object',
+    required: ['code', 'message'],
+    title: 'CapabilityProposalError'
+} as const;
+
+export const CapabilityProposalPublicSchema = {
+    properties: {
+        id: {
+            type: 'string',
+            format: 'uuid',
+            title: 'Id'
+        },
+        session_id: {
+            type: 'string',
+            format: 'uuid',
+            title: 'Session Id'
+        },
+        message_id: {
+            anyOf: [
+                {
+                    type: 'string',
+                    format: 'uuid'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Message Id'
+        },
+        agent_id: {
+            type: 'string',
+            format: 'uuid',
+            title: 'Agent Id'
+        },
+        ref: {
+            type: 'string',
+            title: 'Ref'
+        },
+        kind: {
+            type: 'string',
+            title: 'Kind'
+        },
+        state: {
+            type: 'string',
+            enum: ['refused', 'proposed', 'installing', 'needs_signin', 'ready', 'dismissed', 'failed', 'undone'],
+            title: 'State'
+        },
+        auto: {
+            type: 'boolean',
+            title: 'Auto'
+        },
+        item: {
+            anyOf: [
+                {
+                    '$ref': '#/components/schemas/CapabilityItem'
+                },
+                {
+                    type: 'null'
+                }
+            ]
+        },
+        reason: {
+            type: 'string',
+            title: 'Reason'
+        },
+        refusal: {
+            anyOf: [
+                {
+                    '$ref': '#/components/schemas/CapabilityRefusal'
+                },
+                {
+                    type: 'null'
+                }
+            ]
+        },
+        progress: {
+            items: {
+                '$ref': '#/components/schemas/CapabilityProgressStep'
+            },
+            type: 'array',
+            title: 'Progress'
+        },
+        signin: {
+            items: {
+                '$ref': '#/components/schemas/CapabilitySignin'
+            },
+            type: 'array',
+            title: 'Signin'
+        },
+        outcome: {
+            anyOf: [
+                {
+                    additionalProperties: true,
+                    type: 'object'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Outcome'
+        },
+        error: {
+            anyOf: [
+                {
+                    '$ref': '#/components/schemas/CapabilityProposalError'
+                },
+                {
+                    type: 'null'
+                }
+            ]
+        },
+        can_undo: {
+            type: 'boolean',
+            title: 'Can Undo',
+            default: false
+        },
+        can_remember_source: {
+            type: 'boolean',
+            title: 'Can Remember Source',
+            default: false
+        },
+        created_at: {
+            type: 'string',
+            format: 'date-time',
+            title: 'Created At'
+        },
+        updated_at: {
+            type: 'string',
+            format: 'date-time',
+            title: 'Updated At'
+        }
+    },
+    type: 'object',
+    required: ['id', 'session_id', 'agent_id', 'ref', 'kind', 'state', 'auto', 'reason', 'created_at', 'updated_at'],
+    title: 'CapabilityProposalPublic'
+} as const;
+
+export const CapabilityProposalsPublicSchema = {
+    properties: {
+        data: {
+            items: {
+                '$ref': '#/components/schemas/CapabilityProposalPublic'
+            },
+            type: 'array',
+            title: 'Data'
+        },
+        count: {
+            type: 'integer',
+            title: 'Count'
+        }
+    },
+    type: 'object',
+    required: ['data', 'count'],
+    title: 'CapabilityProposalsPublic'
+} as const;
+
+export const CapabilityRefusalSchema = {
+    properties: {
+        code: {
+            type: 'string',
+            enum: ['not_found', 'not_allowed', 'not_runnable', 'already_installed', 'conversation_mode', 'limit', 'disabled'],
+            title: 'Code'
+        },
+        message: {
+            type: 'string',
+            title: 'Message'
+        }
+    },
+    type: 'object',
+    required: ['code', 'message'],
+    title: 'CapabilityRefusal'
+} as const;
+
+export const CapabilityRequiresSchema = {
+    properties: {
+        credentials: {
+            items: {
+                '$ref': '#/components/schemas/CapabilityCredential'
+            },
+            type: 'array',
+            title: 'Credentials'
+        }
+    },
+    type: 'object',
+    title: 'CapabilityRequires'
+} as const;
+
+export const CapabilityRowSchema = {
+    properties: {
+        ref: {
+            type: 'string',
+            title: 'Ref'
+        },
+        kind: {
+            type: 'string',
+            enum: ['plugin', 'skill', 'mcp'],
+            title: 'Kind'
+        },
+        name: {
+            type: 'string',
+            title: 'Name'
+        },
+        title: {
+            type: 'string',
+            title: 'Title'
+        },
+        summary: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Summary'
+        },
+        publisher: {
+            '$ref': '#/components/schemas/DirectoryPublisher'
+        },
+        source: {
+            '$ref': '#/components/schemas/CapabilitySource'
+        },
+        version: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Version'
+        },
+        digest: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Digest'
+        },
+        adds: {
+            items: {
+                '$ref': '#/components/schemas/CapabilityAdd'
+            },
+            type: 'array',
+            title: 'Adds'
+        },
+        requires: {
+            '$ref': '#/components/schemas/CapabilityRequires'
+        },
+        runs_code: {
+            type: 'boolean',
+            title: 'Runs Code',
+            default: false
+        },
+        installed_state: {
+            anyOf: [
+                {
+                    type: 'string',
+                    enum: ['not_installed', 'installed', 'installed_needs_setup']
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Installed State'
+        },
+        actions: {
+            items: {
+                type: 'string',
+                enum: ['install', 'connect', 'finish_setup']
+            },
+            type: 'array',
+            title: 'Actions'
+        }
+    },
+    type: 'object',
+    required: ['ref', 'kind', 'name', 'title', 'publisher', 'source'],
+    title: 'CapabilityRow'
+} as const;
+
+export const CapabilitySearchPublicSchema = {
+    properties: {
+        data: {
+            items: {
+                '$ref': '#/components/schemas/CapabilityRow'
+            },
+            type: 'array',
+            title: 'Data'
+        },
+        count: {
+            type: 'integer',
+            title: 'Count'
+        },
+        policy: {
+            '$ref': '#/components/schemas/CapabilityPolicy'
+        }
+    },
+    type: 'object',
+    required: ['data', 'count', 'policy'],
+    title: 'CapabilitySearchPublic'
+} as const;
+
+export const CapabilitySigninSchema = {
+    properties: {
+        slot: {
+            type: 'string',
+            title: 'Slot'
+        },
+        type: {
+            type: 'string',
+            title: 'Type'
+        },
+        credential_id: {
+            anyOf: [
+                {
+                    type: 'string',
+                    format: 'uuid'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Credential Id'
+        },
+        oauth_app: {
+            anyOf: [
+                {
+                    '$ref': '#/components/schemas/OAuthAppRef'
+                },
+                {
+                    type: 'null'
+                }
+            ]
+        },
+        connected: {
+            type: 'boolean',
+            title: 'Connected',
+            default: false
+        }
+    },
+    type: 'object',
+    required: ['slot', 'type'],
+    title: 'CapabilitySignin'
+} as const;
+
+export const CapabilitySourceSchema = {
+    properties: {
+        type: {
+            type: 'string',
+            enum: ['marketplace', 'catalog', 'mcp_directory'],
+            title: 'Type'
+        },
+        id: {
+            type: 'string',
+            title: 'Id'
+        },
+        name: {
+            type: 'string',
+            title: 'Name'
+        },
+        trust: {
+            type: 'string',
+            enum: ['admin', 'catalog', 'public'],
+            title: 'Trust'
+        }
+    },
+    type: 'object',
+    required: ['type', 'id', 'name', 'trust'],
+    title: 'CapabilitySource'
+} as const;
+
+export const CapabilitySourceTrustPublicSchema = {
+    properties: {
+        id: {
+            type: 'string',
+            format: 'uuid',
+            title: 'Id'
+        },
+        scope: {
+            type: 'string',
+            enum: ['agent', 'user'],
+            title: 'Scope'
+        },
+        agent_id: {
+            anyOf: [
+                {
+                    type: 'string',
+                    format: 'uuid'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Agent Id'
+        },
+        agent_name: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Agent Name'
+        },
+        source_id: {
+            type: 'string',
+            title: 'Source Id'
+        },
+        source_name: {
+            type: 'string',
+            title: 'Source Name'
+        },
+        created_at: {
+            type: 'string',
+            format: 'date-time',
+            title: 'Created At'
+        }
+    },
+    type: 'object',
+    required: ['id', 'scope', 'source_id', 'source_name', 'created_at'],
+    title: 'CapabilitySourceTrustPublic'
+} as const;
+
+export const CapabilitySourceTrustsPublicSchema = {
+    properties: {
+        data: {
+            items: {
+                '$ref': '#/components/schemas/CapabilitySourceTrustPublic'
+            },
+            type: 'array',
+            title: 'Data'
+        },
+        count: {
+            type: 'integer',
+            title: 'Count'
+        },
+        policy: {
+            '$ref': '#/components/schemas/CapabilityPolicy'
+        }
+    },
+    type: 'object',
+    required: ['data', 'count', 'policy'],
+    title: 'CapabilitySourceTrustsPublic'
 } as const;
 
 export const CatalogDesktopSchema = {
@@ -38495,6 +39326,12 @@ export const ServerConfigSchema = {
             title: 'Addons Stdio Mcp',
             default: true
         },
+        addons_agent_proposals: {
+            type: 'string',
+            maxLength: 16,
+            title: 'Addons Agent Proposals',
+            default: 'auto_allowed'
+        },
         voice_transcription_enabled: {
             type: 'boolean',
             title: 'Voice Transcription Enabled',
@@ -38717,6 +39554,18 @@ export const ServerConfigUpdateSchema = {
                 }
             ],
             title: 'Addons Stdio Mcp'
+        },
+        addons_agent_proposals: {
+            anyOf: [
+                {
+                    type: 'string',
+                    enum: ['off', 'propose', 'auto_allowed']
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Addons Agent Proposals'
         },
         voice_transcription_enabled: {
             anyOf: [

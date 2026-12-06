@@ -20,6 +20,11 @@ The capability-request tools (``api-requests-tools.schema.json``) are served
 in building mode only, and only when the workspace has ``agent_api/`` (the
 agent serves a REST API); the backend scopes them to the agent's own requests.
 
+The capability-discovery tools (``capabilities.schema.json``) are served in
+building mode only. OpenCode runs one bridge process per mode, so leaving them
+out of the conversation-mode process is exact. Like the dashboard tools, a
+call resolves the calling OpenCode session's backend session id.
+
 Session context (backend_session_id, dashboard_id) is read at call time from
 the file the OpenCode adapter writes before each message
 (``CINNA_SESSION_CONTEXT_PATH``); the mode from ``CINNA_OPENCODE_MODE``. That
@@ -60,6 +65,10 @@ from cinna_api_requests_protocol import (  # noqa: E402
     serves_agent_api,
 )
 from cinna_artifacts_protocol import CinnaArtifactsClient, load_artifact_specs  # noqa: E402
+from cinna_capabilities_protocol import (  # noqa: E402
+    CinnaCapabilitiesClient,
+    load_capability_specs,
+)
 from cinna_dashboards_protocol import CinnaDashboardsClient, load_dashboard_specs  # noqa: E402
 from cinna_tasks_protocol import SERVER_NAME, CinnaTasksClient, load_tool_specs  # noqa: E402
 
@@ -173,6 +182,20 @@ def _api_request_specs_if_installed() -> dict[str, dict[str, Any]]:
         return {}
 
 
+def _capabilities_offered() -> bool:
+    """Building mode only (the mode -> toolset matrix)."""
+    return os.getenv("CINNA_OPENCODE_MODE") == "building"
+
+
+def _capability_specs_if_installed() -> dict[str, dict[str, Any]]:
+    """The capability-discovery tools' specs; none when an older core lacks the schema."""
+    try:
+        return load_capability_specs()
+    except FileNotFoundError as exc:
+        logger.warning("capabilities.schema.json not installed; no capabilities tools: %s", exc)
+        return {}
+
+
 def build_server(
     specs: dict[str, dict[str, Any]] | None = None,
     client: CinnaTasksClient | None = None,
@@ -182,6 +205,8 @@ def build_server(
     dashboards_client: CinnaDashboardsClient | None = None,
     api_request_specs: dict[str, dict[str, Any]] | None = None,
     api_requests_client: CinnaApiRequestsClient | None = None,
+    capability_specs: dict[str, dict[str, Any]] | None = None,
+    capabilities_client: CinnaCapabilitiesClient | None = None,
 ) -> Server:
     task_specs = specs if specs is not None else load_tool_specs()
     artifact_specs = artifact_specs if artifact_specs is not None else _artifact_specs_if_installed()
@@ -194,6 +219,11 @@ def build_server(
     api_requests_client = api_requests_client or CinnaApiRequestsClient(
         tool_names=frozenset(api_request_specs)
     )
+    if capability_specs is None:
+        capability_specs = _capability_specs_if_installed() if _capabilities_offered() else {}
+    capabilities_client = capabilities_client or CinnaCapabilitiesClient(
+        tool_names=frozenset(capability_specs)
+    )
     specs = {**task_specs, **artifact_specs}
     server = Server(SERVER_NAME)
 
@@ -203,6 +233,8 @@ def build_server(
             offered.update(dashboard_specs)
         if api_request_specs:
             offered.update(api_request_specs)
+        if capability_specs:
+            offered.update(capability_specs)
         return offered
 
     @server.list_tools()
@@ -247,6 +279,16 @@ def build_server(
                 content=[types.TextContent(type="text", text=api_result.text)],
                 structuredContent=api_result.structured,
                 isError=api_result.is_error,
+            )
+        if name in capability_specs:
+            capability_result = await asyncio.to_thread(
+                capabilities_client.call_result, name, arguments,
+                _backend_session_id_for(opencode_session_id),
+            )
+            return types.CallToolResult(
+                content=[types.TextContent(type="text", text=capability_result.text)],
+                structuredContent=capability_result.structured,
+                isError=capability_result.is_error,
             )
         target = artifacts_client if name in artifact_specs else task_client
         text, is_error = await asyncio.to_thread(

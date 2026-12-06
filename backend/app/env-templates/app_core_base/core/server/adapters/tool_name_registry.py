@@ -148,6 +148,16 @@ CINNA_API_REQUEST_TOOL_NAMES_OPENCODE: tuple[str, ...] = tuple(
     f"{CINNA_TASKS_SERVER}_{name}" for name in CINNA_API_REQUEST_TOOLS
 )
 
+# The capability-discovery tools on the same "cinna" server
+# (core/protocols/capabilities.schema.json). Served in building mode only.
+CINNA_CAPABILITY_TOOLS: tuple[str, ...] = ("capabilities_search", "capabilities_propose")
+CINNA_CAPABILITY_TOOL_NAMES_CLAUDE: tuple[str, ...] = tuple(
+    f"mcp__{CINNA_TASKS_SERVER}__{name}" for name in CINNA_CAPABILITY_TOOLS
+)
+CINNA_CAPABILITY_TOOL_NAMES_OPENCODE: tuple[str, ...] = tuple(
+    f"{CINNA_TASKS_SERVER}_{name}" for name in CINNA_CAPABILITY_TOOLS
+)
+
 # ---------------------------------------------------------------------------
 # Canonical pre-approved tools (lowercase)
 #
@@ -186,6 +196,9 @@ PRE_APPROVED_TOOLS: frozenset[str] = frozenset([
     # Capability-request tools (server "cinna") — both forms
     *CINNA_API_REQUEST_TOOL_NAMES_CLAUDE,
     *CINNA_API_REQUEST_TOOL_NAMES_OPENCODE,
+    # Capability-discovery tools (server "cinna") — both forms
+    *CINNA_CAPABILITY_TOOL_NAMES_CLAUDE,
+    *CINNA_CAPABILITY_TOOL_NAMES_OPENCODE,
     # DEPRECATED: the former "agent_task" server, replaced by "cinna" above.
     # Kept only so environments built before the change are still
     # pre-approved; drop in the release after the Cinna Task Protocol.

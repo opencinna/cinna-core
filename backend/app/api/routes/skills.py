@@ -51,7 +51,7 @@ from app.models import (
     SkillRevisionFilesPublic,
 )
 from app.models.skills.skill_package import SkillPackage
-from app.services.credentials.credentials_service import CredentialsService
+from app.services.addons.addon_install_service import AddonInstallService
 from app.services.plugins.llm_plugin_service import LLMPluginService
 from app.services.skills.exceptions import SkillCatalogError, http_error_for
 from app.services.skills.skill_catalog_service import (
@@ -763,18 +763,11 @@ async def install_agent_skill(
     credential_provisioning = SkillCredentialRequirements.provisions_to_public(
         session, agent=agent, items=result.provisioning.items
     )
-    # Plugin sync does not carry credentials: push the shares, links and
-    # placeholders the install created first.
-    if result.provisioning.changed:
-        await CredentialsService.sync_credentials_to_agent_environments(
-            session, agent.id
-        )
-
-    response = await LLMPluginService.sync_plugins_to_agent_environments(
-        session=session,
-        agent_id=agent.id,
+    response = await AddonInstallService.finish_install(
+        session,
+        agent=agent,
         user_id=current_user.id,
-        plugin_link=result.link,
+        result=result,
         message_prefix="Skill added.",
     )
     response.credential_provisioning = credential_provisioning

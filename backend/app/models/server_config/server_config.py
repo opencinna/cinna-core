@@ -1,9 +1,10 @@
 import re
 import uuid
 from datetime import UTC, datetime
+from typing import Literal
 
 from pydantic import field_validator
-from sqlalchemy import BigInteger, Text
+from sqlalchemy import BigInteger, CheckConstraint, Text
 from sqlmodel import Field, SQLModel
 
 # ── Registration modes ─────────────────────────────────────────────────
@@ -137,6 +138,13 @@ class ServerConfig(SQLModel, table=True):
     admin-configurable disclaimer settings shown to users at login and the
     instance-level switches for public surfaces.
     """
+
+    __table_args__ = (
+        CheckConstraint(
+            "addons_agent_proposals IN ('off', 'propose', 'auto_allowed')",
+            name="ck_server_config_addons_agent_proposals",
+        ),
+    )
     __tablename__ = "server_config"
 
     id: uuid.UUID = Field(default_factory=uuid.uuid4, primary_key=True)
@@ -231,6 +239,15 @@ class ServerConfig(SQLModel, table=True):
     addons_stdio_mcp: bool = Field(
         default=True, nullable=False, sa_column_kwargs={"server_default": "true"}
     )
+    # ``off`` | ``propose`` | ``auto_allowed`` (CHECK in the migration): what
+    # an agent may do with ``capabilities_propose``. Served as
+    # ``AddonsPolicy.agent_proposals``.
+    addons_agent_proposals: str = Field(
+        default="auto_allowed",
+        max_length=16,
+        nullable=False,
+        sa_column_kwargs={"server_default": "auto_allowed"},
+    )
 
     # ── Voice transcription relay ──────────────────────────────────────
     #
@@ -291,6 +308,7 @@ class ServerConfigUpdate(SQLModel):
     addons_custom_mcp: bool | None = None
     addons_plugin_hooks: bool | None = None
     addons_stdio_mcp: bool | None = None
+    addons_agent_proposals: Literal["off", "propose", "auto_allowed"] | None = None
     # Voice transcription relay. The provider id and the cap are nullable on
     # the row, so an explicit ``null`` here means "clear" — the service reads
     # ``model_fields_set`` to tell that apart from "not being changed".

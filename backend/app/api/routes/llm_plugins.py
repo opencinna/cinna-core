@@ -46,6 +46,7 @@ from app.models.plugins.llm_plugin import (
     PluginInstallPreview,
     PluginSyncResponse,
 )
+from app.services.addons.addon_install_service import AddonInstallService
 from app.services.credentials.credentials_service import CredentialsService
 from app.services.plugins.llm_plugin_service import (
     LLMPluginService,
@@ -866,19 +867,8 @@ async def install_agent_plugin(
     credential_provisioning = LLMPluginService.plugin_provisions_to_public(
         session, agent=agent, plugin=plugin, items=result.provisioning.items
     )
-    # Plugin sync does not carry credentials: push the links and placeholders
-    # the install created first.
-    if result.provisioning.changed:
-        await CredentialsService.sync_credentials_to_agent_environments(
-            session, agent_id
-        )
-
-    # Sync to running/suspended environments
-    sync_response = await LLMPluginService.sync_plugins_to_agent_environments(
-        session=session,
-        agent_id=agent_id,
-        user_id=current_user.id,
-        plugin_link=result.link,
+    sync_response = await AddonInstallService.finish_install(
+        session, agent=agent, user_id=current_user.id, result=result
     )
     sync_response.credential_provisioning = credential_provisioning
     return sync_response
@@ -919,28 +909,12 @@ async def uninstall_agent_plugin(
     """
     LLMPluginService.verify_agent_access(session, agent_id, current_user)
 
-    result = LLMPluginService.uninstall_plugin_link(
-        session=session,
-        agent_id=agent_id,
-        link_id=link_id,
+    response = await AddonInstallService.uninstall(
+        session, agent_id=agent_id, user_id=current_user.id, link_id=link_id
     )
-    if not result.deleted:
+    if response is None:
         raise HTTPException(status_code=404, detail="Plugin link not found")
-
-    # Released placeholders (catalog skill or marketplace plugin slots) leave
-    # the agent: plugin sync does not carry credentials, so push them first.
-    if result.credentials_changed:
-        await CredentialsService.sync_credentials_to_agent_environments(
-            session, agent_id
-        )
-
-    # Sync to running/suspended environments
-    return await LLMPluginService.sync_plugins_to_agent_environments(
-        session=session,
-        agent_id=agent_id,
-        user_id=current_user.id,
-        message_prefix="Plugin uninstalled.",
-    )
+    return response
 
 
 @router.put("/agents/{agent_id}/plugins/{link_id}", response_model=PluginSyncResponse)

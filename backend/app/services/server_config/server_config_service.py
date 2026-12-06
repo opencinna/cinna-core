@@ -37,6 +37,7 @@ ADDONS_POLICY_FIELDS = (
     "addons_custom_mcp",
     "addons_plugin_hooks",
     "addons_stdio_mcp",
+    "addons_agent_proposals",
 )
 
 

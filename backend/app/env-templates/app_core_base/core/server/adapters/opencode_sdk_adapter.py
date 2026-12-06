@@ -74,6 +74,7 @@ from .opencode_event_transformer import (
 from .tool_name_registry import (
     CINNA_API_REQUEST_TOOL_NAMES_CLAUDE,
     CINNA_ARTIFACT_TOOL_NAMES_CLAUDE,
+    CINNA_CAPABILITY_TOOL_NAMES_CLAUDE,
     CINNA_DASHBOARD_TOOL_NAMES_CLAUDE,
     CINNA_TASK_TOOL_NAMES_CLAUDE,
     OPENCODE_BUILTIN_TOOLS,
@@ -89,6 +90,7 @@ from ..prompt_generator import PromptGenerator
 from ..active_session_manager import active_session_manager
 from ..agent_env_service import AgentEnvService
 from ..tools.cinna_api_requests_protocol import api_requests_schema_path, serves_agent_api
+from ..tools.cinna_capabilities_protocol import capabilities_schema_path
 from ..tools.cinna_dashboards_protocol import dashboards_schema_path, verified_dashboard_id
 
 logger = logging.getLogger(__name__)
@@ -1361,8 +1363,10 @@ class OpenCodeAdapter(BaseSDKAdapter):
     def _advertised_tools(self, mode: str) -> list[str]:
         """Unified tool names for tools_init (built-ins + MCP bridges + plugins)."""
         tools = list(OPENCODE_BUILTIN_TOOLS)
+        # The knowledge bridge is configured for building mode only.
+        if mode == "building":
+            tools.append("mcp__knowledge__query_integration_knowledge")
         tools += [
-            "mcp__knowledge__query_integration_knowledge",
             *CINNA_TASK_TOOL_NAMES_CLAUDE,
             *CINNA_ARTIFACT_TOOL_NAMES_CLAUDE,
         ]
@@ -1373,6 +1377,8 @@ class OpenCodeAdapter(BaseSDKAdapter):
             tools.extend(CINNA_DASHBOARD_TOOL_NAMES_CLAUDE)
         if mode == "building" and serves_agent_api() and api_requests_schema_path().is_file():
             tools.extend(CINNA_API_REQUEST_TOOL_NAMES_CLAUDE)
+        if mode == "building" and capabilities_schema_path().is_file():
+            tools.extend(CINNA_CAPABILITY_TOOL_NAMES_CLAUDE)
         tools.extend(f"mcp__{key}" for key in self._active_plugin_mcp_keys())
         return tools
 

@@ -130,6 +130,10 @@ class EventType:
     # Emitted when the install transitions from non-ready to ready (e.g.
     # the user just filled the last placeholder credential on the setup page).
     INSTALL_SETUP_COMPLETED = "install_setup_completed"
+
+    # Capability discovery: a ``capability_proposal`` row was created or
+    # changed state / progress. ``meta.proposal`` = ``CapabilityProposalPublic``.
+    CAPABILITY_PROPOSAL_UPDATED = "capability_proposal_updated"
     # Emitted when a publisher-provided credential becomes unavailable
     # (deleted / unshared / allow_sharing flipped off).
     PUBLISHER_CREDENTIAL_BROKEN = "publisher_credential_broken"

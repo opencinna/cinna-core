@@ -46,6 +46,7 @@ PROTOCOL_FILES: tuple[str, ...] = (
     "protocols/dashboards.schema.json",
     "skills/cinna-dashboards",
     "protocols/api-requests-tools.schema.json",
+    "protocols/capabilities.schema.json",
 )
 
 #: Kit directory holding the platform skills (``skills/<name>``).
