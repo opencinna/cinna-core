@@ -25,6 +25,8 @@
 
 MCP directory errors are `detail = {code, message}`: 404 `entry_not_found`, 409 `name_taken`, 422 `invalid_entry` / `index_version_unsupported`, 502 `index_fetch_failed` / `index_too_large` / `index_invalid`.
 
+Capability search (`/capabilities/*`) is a second consumer of the same per-user index: `AddonDirectoryService.rank_terms` (per-token ranking; `rank` is unchanged) and `source_id` on the indexed entry were added for it. See [capability discovery](../capability_discovery/capability_discovery_tech.md). `AddonsPolicy.agent_proposals` is filled in `policy_for` from `ServerConfig.addons_agent_proposals`, and the field is in `ADDONS_POLICY_FIELDS`, so changing it bumps the directory version.
+
 ## Service layer
 
 `AddonDirectoryService` (`addon_directory_service.py`):

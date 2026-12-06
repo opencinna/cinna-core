@@ -39,6 +39,21 @@ Pluggable adapter system supporting multiple AI providers. Each adapter converts
 - **Building Mode** - Development state. Uses Claude Sonnet for creating scripts, configuring integrations, updating documentation. Full Claude Code preset with all workspace docs
 - **Conversation Mode** - Execution state. Uses Claude Haiku for running pre-built workflows. Lightweight prompt with workflow context only
 
+### Mode / toolset matrix
+
+Which custom toolsets each engine serves per mode (CC = Claude Code, OC = OpenCode):
+
+| Toolset | CC building | CC conversation | OC building | OC conversation |
+|---|---|---|---|---|
+| knowledge | yes | no | yes | no |
+| cinna `artifacts` | yes | yes | yes | yes |
+| cinna `tasks` | no | yes | yes | yes |
+| cinna `dashboards` | no | dashboard chats | no | yes (listed; answers `no_dashboard` outside a dashboard chat) |
+| cinna `api_requests` | if `agent_api/` exists | no | if `agent_api/` exists | no |
+| cinna `capabilities` | yes | no | yes | no |
+
+OpenCode building serving `tasks` is a recorded discrepancy, left unchanged. OpenCode conversation previously also got the knowledge bridge; `_build_config` in `environment_lifecycle.py` now adds it for building only, and existing environments pick that up on rebuild. The `capabilities` toolset (`capabilities_search`, `capabilities_propose`, pre-approved) is omitted in conversation mode on both engines; see [capability discovery](../../application/capability_discovery/capability_discovery.md).
+
 ### Custom Tools
 
 Extension tools that give agents additional capabilities beyond built-in SDK tools:

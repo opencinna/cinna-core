@@ -42,6 +42,10 @@ const mutation = useMutation({
 })
 ```
 
+## Mutation response and socket event writing the same cache row
+
+When a mutation's response and a socket event can both write one cached row (a proposal, a task), compare `updated_at` and keep the newer one before replacing: the event for a later state may land before the slower mutation response, and a blind `setQueryData` from the response would roll the row back. Parse the stamps with `parseTimestamp` (see Timestamps).
+
 ## Routing
 - File-based routing in `src/routes/`
 - Protected routes: `src/routes/_layout/` directory

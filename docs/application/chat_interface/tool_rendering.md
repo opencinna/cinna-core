@@ -29,6 +29,7 @@ Tool call rendering provides specialized visual feedback for each type of tool t
 | `mcp__knowledge__query_integration_knowledge` | KnowledgeQueryToolBlock | Query + article IDs | Same |
 | `mcp__cinna__tasks_create` / `cinna_tasks_create` (and the retired `mcp__agent_task__create_task`) | AgentHandoverToolBlock | Target (`assignee`, or the old `assigned_to`) + task title/description, or inbox task | Same |
 | `mcp__cinna__tasks_report` / `cinna_tasks_report` (and the retired `mcp__agent_task__update_status`) | UpdateSessionStateToolBlock | Status (`blocked` shown as needs input) + the question, summary or old reason | Same |
+| `mcp__cinna__capabilities_propose` / `cinna_capabilities_propose` | CapabilityProposalBlock (capability card) | The persisted proposal matched to the tool call (never the tool input); "Not recorded" row when none matches | Same |
 | `webapp_action` | WebappActionBlock | Action name + data payload | Simplified |
 | (unknown) | Default renderer | Generic "Using tool: name" + JSON params | Same |
 
@@ -66,4 +67,5 @@ Tool blocks are display-only with two exceptions:
 
 - **[Chat Windows](chat_windows.md)** — Tool blocks are rendered inside the chat message flow via StreamEventRenderer
 - **[Tools Approval](../../agents/agent_environment_core/tools_approval_management.md)** — Tools needing approval are flagged in message metadata; approval UI is separate from tool block rendering
+- **[Capability discovery](../capability_discovery/capability_discovery.md)** — `capabilities_propose` renders a card, and user messages carrying `system_notice` metadata (the `[Cinna]` continuation) render as status lines, not bubbles
 - **[Agent Commands](../../agents/agent_commands/agent_commands.md)** — Command responses bypass tool rendering entirely, rendered as markdown
