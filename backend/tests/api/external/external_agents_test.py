@@ -546,3 +546,60 @@ def test_workspace_id_filter_limits_personal_agents(
     assert agent_no_ws["id"] not in filtered_agent_ids, (
         "no-workspace agent should be excluded by workspace_id filter"
     )
+
+
+# ---------------------------------------------------------------------------
+# Scenario: allowed_modes per target
+# ---------------------------------------------------------------------------
+
+
+def _set_role(client: TestClient, superuser_headers: dict, user_id: str, role: str) -> None:
+    r = client.patch(
+        f"{settings.API_V1_STR}/users/{user_id}/role",
+        headers=superuser_headers,
+        json={"role": role},
+    )
+    assert r.status_code == 200, f"Failed to set role {role}: {r.text}"
+
+
+def test_allowed_modes_for_developer_and_agent_user_owners(
+    client: TestClient,
+    superuser_token_headers: dict,
+) -> None:
+    """
+    `allowed_modes` on `agent` rows reflects the owner's role:
+      1. Developer owner -> ["conversation", "building"]
+      2. Same owner demoted to agent-user -> ["conversation"]
+      3. Identity rows always offer only ["conversation"]
+    """
+    caller, caller_headers = create_random_user_with_headers(client)
+    owner, owner_headers = create_random_user_with_headers(client)
+    _promote_to_developer(client, superuser_token_headers, owner["id"])
+    _ensure_user_can_create_agents(client, owner_headers)
+    agent = create_agent_via_api(client, owner_headers, name="Modes Agent")
+    create_identity_binding(
+        client,
+        owner_headers,
+        agent_id=agent["id"],
+        trigger_prompt="Handle identity requests",
+        assigned_user_ids=[caller["id"]],
+    )
+
+    # ── Phase 1: developer owner ─────────────────────────────────────────
+    targets = _list_external_agents(client, owner_headers)
+    [row] = [t for t in _targets_by_type(targets, "agent") if t["target_id"] == agent["id"]]
+    assert row["allowed_modes"] == ["conversation", "building"]
+
+    # ── Phase 2: demoted to agent-user ───────────────────────────────────
+    _set_role(client, superuser_token_headers, owner["id"], "agent-user")
+    targets = _list_external_agents(client, owner_headers)
+    [row] = [t for t in _targets_by_type(targets, "agent") if t["target_id"] == agent["id"]]
+    assert row["allowed_modes"] == ["conversation"]
+
+    # ── Phase 3: identity rows ───────────────────────────────────────────
+    r = client.get(f"{_EXT_BASE}/agents", headers=caller_headers)
+    assert r.status_code == 200
+    identity_rows = _targets_by_type(r.json()["targets"], "identity")
+    # The contact may need enabling by the caller; when present it is conversation-only.
+    for t in identity_rows:
+        assert t["allowed_modes"] == ["conversation"]

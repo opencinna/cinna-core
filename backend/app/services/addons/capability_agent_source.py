@@ -49,7 +49,7 @@ AGENT_REF_PREFIXES: tuple[str, ...] = (
 )
 
 OWN_AGENTS_SOURCE = CapabilitySource(
-    type="own_agents", id="core-own-agents", name="Your agents", trust="catalog"
+    type="own_agents", id="core-own-agents", name="Your agents", trust="own"
 )
 AGENT_CONNECTORS_SOURCE = CapabilitySource(
     type="agent_connector",

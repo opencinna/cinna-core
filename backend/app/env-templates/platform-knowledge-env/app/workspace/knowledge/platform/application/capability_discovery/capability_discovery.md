@@ -30,7 +30,7 @@ Phase 2 widens what can be found and proposed beyond plugins, skills and MCP con
 |---|---|---|---|
 | `plugin`, `skill`, `mcp` | `core-marketplace:`, `core-catalog:`, `core-mcp-directory:` | marketplaces, skills catalog, MCP directory | `install` (plugin, skill), `connect` (mcp) |
 | `knowledge` | `knowledge:<article id>` | the knowledge source of the article (`admin`) | `use_in_chat`, plus client-only `open` |
-| `agent`, sub-kind `own_agent` | `agent:<id>` | "Your agents" (`catalog`) | `delegate` |
+| `agent`, sub-kind `own_agent` | `agent:<id>` | "Your agents" (`own`, never auto-installed or remembered) | `delegate` |
 | `agent`, `discoverable_agent` | `agent-connector:<connector id>` | "Shared agents" (`catalog`); `publisher.name` is the sharer | `connect` |
 | `agent`, `catalog_agent` | `catalog-agent:<bundle id>` | agent catalog (`catalog`) | `install_agent` |
 

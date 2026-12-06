@@ -24,7 +24,7 @@
         "type": { "type": "string", "enum": ["marketplace", "catalog", "mcp_directory", "knowledge_source", "agent_catalog", "agent_connector", "own_agents"] },
         "id": { "type": "string", "description": "`marketplace:<uuid>`, `core-catalog`, `core-mcp-directory`, `knowledge-source:<uuid>`, `core-agent-catalog`, `core-agent-connectors` or `core-own-agents`." },
         "name": { "type": "string" },
-        "trust": { "type": "string", "enum": ["admin", "catalog", "public"] }
+        "trust": { "type": "string", "enum": ["admin", "catalog", "public", "own"] }
       }
     },
     "row": {

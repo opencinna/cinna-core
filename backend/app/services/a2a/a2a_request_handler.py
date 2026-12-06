@@ -215,7 +215,8 @@ class A2ARequestHandler:
         ``ExternalA2AContextHandler`` overrides this to thread
         ``session_owner_id`` through (the External surface owns sessions
         under non-owner users for ``external`` / ``identity_mcp`` target
-        types) and does not honour ``mode``.
+        types). It also honours ``mode`` (building is refused up front for
+        ``identity`` targets and role-checked for ``agent`` targets).
         """
         if self._requested_mode in SESSION_MODES:
             return {"mode": self._requested_mode}

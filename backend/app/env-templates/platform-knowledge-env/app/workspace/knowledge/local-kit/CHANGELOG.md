@@ -32,6 +32,7 @@ Hosts that pass explicit `kinds` see no change.
 - `capabilities_propose` takes an optional `brief` (up to 1000 characters):
   the request your owner's agent receives when you propose it for delegation.
 - Trusted sources gain the scope `local_agent`.
+- Own-agent rows carry `source.trust: "own"` (never auto-installed or remembered).
 
 ## 1.36.1 — Capability discovery, schema wording
 

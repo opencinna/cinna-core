@@ -28,6 +28,7 @@ from app.models.external.external_agents import (
 from app.models.users.user import User
 from app.services.a2a.a2a_service import A2AService
 from app.services.identity.identity_service import IdentityService
+from app.services.users.role_service import RoleService
 
 logger = logging.getLogger(__name__)
 
@@ -214,6 +215,7 @@ class ExternalAgentCatalogService:
                             db, agent
                         )
                     ),
+                    allowed_modes=RoleService.allowed_session_modes(user, agent),
                 )
             )
             if descriptor_contexts is not None:

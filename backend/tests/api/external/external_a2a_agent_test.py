@@ -682,3 +682,107 @@ def test_external_session_user_id_uses_caller_not_agent_owner(
     assert task_id_2 == task_id, (
         f"Resume must reuse the same session (task_id={task_id}), got {task_id_2}"
     )
+
+
+# ---------------------------------------------------------------------------
+# Building mode (role-gated)
+# ---------------------------------------------------------------------------
+
+
+def _request_with_mode(method: str, mode: str, text: str = "build something") -> dict:
+    return {
+        "jsonrpc": "2.0",
+        "id": "req-mode",
+        "method": method,
+        "params": {
+            "message": {
+                "role": "user",
+                "parts": [{"text": text}],
+                "messageId": uuid.uuid4().hex,
+            },
+            "configuration": {"mode": mode},
+        },
+    }
+
+
+def _create_agent_user_owner(
+    client: TestClient, superuser_token_headers: dict
+) -> tuple[dict, dict, dict]:
+    """Create a user who owns an agent but holds the non-developer ``agent-user`` role."""
+    user, headers = create_random_user_with_headers(client)
+    for role in ("agent-developer", "agent-user"):
+        r = client.patch(
+            f"{settings.API_V1_STR}/users/{user['id']}/role",
+            headers=superuser_token_headers,
+            json={"role": role},
+        )
+        assert r.status_code == 200, r.text
+        if role == "agent-developer":
+            create_random_ai_credential(
+                client, headers, credential_type="anthropic",
+                api_key="sk-ant-api03-test-key", name="test-agent-cred", set_default=True,
+            )
+            agent = create_agent_via_api(client, headers, name="Agent-user owned")
+            drain_tasks()
+    return user, headers, get_agent(client, headers, agent["id"])
+
+
+def test_external_a2a_agent_building_refused_for_non_developer_owner(
+    client: TestClient,
+    superuser_token_headers: dict,
+) -> None:
+    """
+    A non-developer owner requesting `building` on their own agent gets -32004
+    for message/send and message/stream (v1.0 and v0.3 names), and no session
+    is created. Conversation mode on the same agent is not refused.
+    """
+    _, headers, agent = _create_agent_user_owner(client, superuser_token_headers)
+    expected = "User is not allowed to use 'building' mode"
+
+    for method, protocol in (
+        ("SendMessage", None),
+        ("SendStreamingMessage", None),
+        ("message/send", "v0.3"),
+        ("message/stream", "v0.3"),
+    ):
+        resp = _post_external_a2a(
+            client, headers, agent["id"],
+            _request_with_mode(method, "building"), protocol=protocol,
+        )
+        assert resp.status_code == 200, resp.text
+        err = resp.json()["error"]
+        assert err["code"] == -32004, resp.text
+        assert err["message"] == expected
+
+    assert [s for s in list_sessions(client, headers) if s["agent_id"] == agent["id"]] == []
+
+
+def test_external_a2a_agent_building_creates_building_session_for_developer(
+    client: TestClient,
+    superuser_token_headers: dict,
+) -> None:
+    """
+    An allowed owner (superuser counts as developer) streaming with
+    `configuration.mode == "building"` gets a NEW session in building mode;
+    a default request gets a conversation-mode session.
+    """
+    agent = _create_su_agent(client, superuser_token_headers, "Building Mode Agent")
+
+    stub = StubAgentEnvConnector(response_text="Building reply.")
+    with patch("app.services.sessions.message_service.agent_env_connector", stub):
+        resp = _post_external_a2a(
+            client, superuser_token_headers, agent["id"],
+            _request_with_mode("SendStreamingMessage", "building"),
+        )
+        drain_tasks()
+    assert resp.status_code == 200, resp.text
+    events = parse_sse_events(resp.text)
+    task_id = next(
+        (e["result"].get("id") or e["result"].get("taskId"))
+        for e in events if e.get("result", {}).get("id") or e.get("result", {}).get("taskId")
+    )
+
+    r = client.get(f"{settings.API_V1_STR}/sessions/{task_id}", headers=superuser_token_headers)
+    assert r.status_code == 200, r.text
+    assert r.json()["mode"] == "building"
+    assert r.json()["integration_type"] == "external"

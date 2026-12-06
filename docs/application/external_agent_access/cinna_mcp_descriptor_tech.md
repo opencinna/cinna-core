@@ -166,7 +166,9 @@ class ExternalTargetPublic(BaseModel):
     mcp: dict[str, Any] | None = None
 ```
 
-This is the only schema change touching the discovery response. No database migration is required — `ExternalTargetPublic` is a response-only Pydantic model (no DB table, `table=True` not set).
+`ExternalTargetPublic` also carries `allowed_modes: list[Literal["conversation","building"]]` (default `["conversation"]`), set for agent rows from `RoleService.allowed_session_modes(user, agent)` in `ExternalAgentCatalogService`; identity rows keep the default.
+
+This is the only schema change touching the discovery response for the descriptor. No database migration is required — `ExternalTargetPublic` is a response-only Pydantic model (no DB table, `table=True` not set).
 
 ---
 

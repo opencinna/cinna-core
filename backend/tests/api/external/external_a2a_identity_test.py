@@ -846,3 +846,39 @@ def test_identity_mcp_session_identity_fields_stamped_correctly(
     assert task_id_2 == task_id, (
         f"Resume must reuse the same session, got {task_id_2} vs {task_id}"
     )
+
+
+def test_identity_streaming_refuses_building_mode_even_for_superuser(
+    client: TestClient,
+    superuser_token_headers: dict,
+) -> None:
+    """
+    `configuration.mode == "building"` on an identity target is refused with
+    -32004 before routing, even for a superuser (who counts as a developer
+    on agent targets). No session is created.
+    """
+    r = client.get(f"{settings.API_V1_STR}/users/me", headers=superuser_token_headers)
+    su_id = r.json()["id"]
+    _setup_identity(client, superuser_token_headers, caller_id=su_id)
+
+    for method in ("message/send", "message/stream"):
+        request = {
+            "jsonrpc": "2.0",
+            "id": "req-b",
+            "method": method,
+            "params": {
+                "message": {
+                    "role": "user",
+                    "parts": [{"kind": "text", "text": "build please"}],
+                    "messageId": uuid.uuid4().hex,
+                },
+                "configuration": {"mode": "building"},
+            },
+        }
+        resp = _post_identity(
+            client, superuser_token_headers, su_id, request, protocol="v0.3"
+        )
+        assert resp.status_code == 200, resp.text
+        err = resp.json()["error"]
+        assert err["code"] == -32004
+        assert err["message"] == "User is not allowed to use 'building' mode"

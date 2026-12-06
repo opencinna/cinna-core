@@ -152,7 +152,7 @@ def test_agent_rows_per_sub_kind_with_their_exclusions_and_rank(
     first = own[0]
     assert first["ref"] == f"agent:{exact}" and first["name"] == first["title"] == t
     assert first["source"] == {
-        "type": "own_agents", "id": "core-own-agents", "name": "Your agents", "trust": "catalog",
+        "type": "own_agents", "id": "core-own-agents", "name": "Your agents", "trust": "own",
     }
     assert first["installed_state"] is None and first["actions"] == ["delegate"]
     assert first["web_url"].endswith(f"/agent/{exact}")

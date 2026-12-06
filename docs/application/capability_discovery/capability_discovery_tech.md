@@ -28,7 +28,7 @@ Wire models (`models/addons/capabilities.py`): `CapabilityRow`/`CapabilityItem` 
 
 States: `refused, proposed, installing, needs_signin, ready, dismissed, failed, undone`. `CapabilityProposalPublic` adds server-computed `can_undo` and `can_remember_source`; clients gate the Undo and "Always install" actions on those only.
 
-`ref` values: `core-catalog:<package id>`, `core-marketplace:<plugin id>`, `core-mcp-directory:<entry id>`, `knowledge:<article uuid>`, `agent:<uuid>`, `agent-connector:<connector uuid>`, `catalog-agent:<bundle id>`. `source.id`: `marketplace:<uuid>`, `core-catalog`, `core-mcp-directory`, `knowledge-source:<uuid>`, `core-own-agents`, `core-agent-connectors`, `core-agent-catalog`; `source.trust`: `admin`, `catalog`, `public`. `AUTO_INSTALL_TRUSTS = frozenset({"admin"})` in `capability_proposal_service.py`.
+`ref` values: `core-catalog:<package id>`, `core-marketplace:<plugin id>`, `core-mcp-directory:<entry id>`, `knowledge:<article uuid>`, `agent:<uuid>`, `agent-connector:<connector uuid>`, `catalog-agent:<bundle id>`. `source.id`: `marketplace:<uuid>`, `core-catalog`, `core-mcp-directory`, `knowledge-source:<uuid>`, `core-own-agents`, `core-agent-connectors`, `core-agent-catalog`; `source.trust`: `admin`, `catalog`, `public`, `own` (own-agent rows; no auto-install or remember). `AUTO_INSTALL_TRUSTS = frozenset({"admin"})` in `capability_proposal_service.py`.
 
 ## API
 

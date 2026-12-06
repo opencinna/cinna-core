@@ -4240,12 +4240,12 @@ export type CapabilitySource = {
     type: 'marketplace' | 'catalog' | 'mcp_directory' | 'knowledge_source' | 'agent_catalog' | 'agent_connector' | 'own_agents';
     id: string;
     name: string;
-    trust: 'admin' | 'catalog' | 'public';
+    trust: 'admin' | 'catalog' | 'public' | 'own';
 };
 
 export type type2 = 'marketplace' | 'catalog' | 'mcp_directory' | 'knowledge_source' | 'agent_catalog' | 'agent_connector' | 'own_agents';
 
-export type trust = 'admin' | 'catalog' | 'public';
+export type trust = 'admin' | 'catalog' | 'public' | 'own';
 
 export type CapabilitySourceTrustCreate = {
     scope: 'agent' | 'user' | 'local_agent';
@@ -6098,6 +6098,7 @@ export type ExternalTargetPublic = {
     [key: string]: unknown;
 } | null);
     bundle_version?: (BundleVersionInfo | null);
+    allowed_modes?: Array<('conversation' | 'building')>;
 };
 
 export type target_type = 'agent' | 'identity';

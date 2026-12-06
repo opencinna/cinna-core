@@ -18,6 +18,7 @@ import {
   Puzzle,
   ShieldCheck,
   SquareSlash,
+  User,
   Webhook,
 } from "lucide-react"
 
@@ -214,6 +215,7 @@ export const TRUST_GLYPH: Record<
     icon: Library,
     label: "Published to this instance's skills catalog",
   },
+  own: { icon: User, label: "Your own agent" },
   public: {
     icon: Globe,
     label: "From a public directory, not reviewed on this instance",

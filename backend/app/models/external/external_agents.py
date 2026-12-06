@@ -71,6 +71,12 @@ class ExternalTargetPublic(BaseModel):
     # installs (target_type="agent" with a bundle, is_publisher_install=False);
     # None for publisher working copies and identity contacts.
     bundle_version: BundleVersionInfo | None = None
+    # Session modes the calling user may request on this target
+    # (``configuration.mode`` of message/send|stream). ``["conversation"]`` or
+    # ``["conversation", "building"]`` for ``target_type="agent"``; always
+    # ``["conversation"]`` for ``identity`` contacts (building is never offered
+    # on another person's agents).
+    allowed_modes: list[Literal["conversation", "building"]] = ["conversation"]
 
 
 class ExternalAgentListResponse(BaseModel):

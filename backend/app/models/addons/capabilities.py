@@ -32,7 +32,7 @@ CapabilitySourceType = Literal[
     "agent_connector",
     "own_agents",
 ]
-CapabilityTrust = Literal["admin", "catalog", "public"]
+CapabilityTrust = Literal["admin", "catalog", "public", "own"]
 CapabilityInstalledState = Literal["not_installed", "installed", "installed_needs_setup"]
 CapabilityAction = Literal[
     "install",

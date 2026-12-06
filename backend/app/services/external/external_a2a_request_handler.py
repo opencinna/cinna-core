@@ -44,6 +44,7 @@ from app.services.external.external_a2a_context_handler import (
 from app.services.external.external_access_policy import ExternalAccessPolicy
 from app.services.identity.identity_routing_service import IdentityRoutingService
 from app.services.identity.identity_service import IdentityService
+from app.services.users.role_service import RoleService
 
 logger = logging.getLogger(__name__)
 
@@ -200,6 +201,16 @@ class ExternalA2ARequestHandler:
                 )
             )
 
+        if method in ("message/send", "message/stream") and target_type == "identity":
+            id_config = params.get("configuration") if isinstance(params, dict) else None
+            if isinstance(id_config, dict) and id_config.get("mode") == "building":
+                return JSONRPCOutcome(
+                    result_envelope=jsonrpc_error(
+                        request_id, -32004,
+                        "User is not allowed to use 'building' mode",
+                    )
+                )
+
         try:
             context = self._resolve_context(
                 db=db,
@@ -218,6 +229,19 @@ class ExternalA2ARequestHandler:
             return JSONRPCOutcome(
                 result_envelope=jsonrpc_error(request_id, e.jsonrpc_code, e.message)
             )
+
+        if method in ("message/send", "message/stream"):
+            config = params.get("configuration") if isinstance(params, dict) else None
+            requested_mode = config.get("mode") if isinstance(config, dict) else None
+            if requested_mode == "building" and not RoleService.can_use_building_mode(
+                user, context.agent
+            ):
+                return JSONRPCOutcome(
+                    result_envelope=jsonrpc_error(
+                        request_id, -32004,
+                        "User is not allowed to use 'building' mode",
+                    )
+                )
 
         try:
             return await self._dispatch_context(

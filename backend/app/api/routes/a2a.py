@@ -34,6 +34,7 @@ from app.services.a2a.a2a_task_store import DatabaseTaskStore
 from app.services.a2a.access_token_service import AccessTokenService
 from app.services.a2a.a2a_v1_adapter import A2AV1Adapter
 from app.services.a2a.jsonrpc_utils import jsonrpc_error, jsonrpc_success
+from app.services.users.role_service import RoleService
 from app.utils import get_base_url
 
 logger = logging.getLogger(__name__)
@@ -44,6 +45,13 @@ v03_router = APIRouter(prefix="/a2a/v0.3", tags=["a2a"])
 
 # Optional bearer token auth
 optional_bearer = HTTPBearer(auto_error=False)
+
+
+def _user_mode_denied(user: User, agent: Agent, params: dict) -> bool:
+    """True when a user-JWT caller requests building mode they may not use."""
+    config = params.get("configuration")
+    mode = config.get("mode") if isinstance(config, dict) else None
+    return mode == "building" and not RoleService.can_use_building_mode(user, agent)
 
 
 @dataclass
@@ -293,6 +301,11 @@ async def _handle_jsonrpc(
                         request_id, -32004,
                         f"Access token does not allow '{requested_mode}' mode"
                     )
+            elif auth.user and _user_mode_denied(auth.user, agent, params):
+                return _error_response(
+                    request_id, -32004,
+                    "User is not allowed to use 'building' mode"
+                )
 
             # Return SSE stream
             return StreamingResponse(
@@ -314,6 +327,11 @@ async def _handle_jsonrpc(
                         request_id, -32004,
                         f"Access token does not allow '{requested_mode}' mode"
                     )
+            elif auth.user and _user_mode_denied(auth.user, agent, params):
+                return _error_response(
+                    request_id, -32004,
+                    "User is not allowed to use 'building' mode"
+                )
 
             # Synchronous message handling
             try:

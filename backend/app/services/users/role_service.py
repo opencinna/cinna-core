@@ -30,7 +30,7 @@ from __future__ import annotations
 
 import logging
 import uuid
-from typing import Any
+from typing import Any, Literal
 
 from sqlmodel import Session
 
@@ -61,6 +61,25 @@ class RoleService:
         if user.is_superuser:
             return True
         return user.role in DEVELOPER_OR_ADMIN_ROLES
+
+    @staticmethod
+    def can_use_building_mode(user: User, agent: Any) -> bool:
+        """``True`` when ``user`` may start a building-mode session on ``agent``.
+
+        Mirrors the web UI rule in ``POST /sessions``: the caller owns the
+        agent (or is a superuser) AND holds the developer role. Conversation
+        mode needs no such check beyond the surface's own agent access.
+        """
+        return (user.is_superuser or agent.owner_id == user.id) and RoleService.is_developer(user)
+
+    @staticmethod
+    def allowed_session_modes(
+        user: User, agent: Any
+    ) -> list[Literal["conversation", "building"]]:
+        """Session modes ``user`` may request on ``agent``."""
+        if RoleService.can_use_building_mode(user, agent):
+            return ["conversation", "building"]
+        return ["conversation"]
 
     @staticmethod
     def require_developer(user: User) -> None:

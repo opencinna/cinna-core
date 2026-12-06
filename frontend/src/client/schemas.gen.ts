@@ -19000,7 +19000,7 @@ export const CapabilitySourceSchema = {
         },
         trust: {
             type: 'string',
-            enum: ['admin', 'catalog', 'public'],
+            enum: ['admin', 'catalog', 'public', 'own'],
             title: 'Trust'
         }
     },
@@ -26226,6 +26226,15 @@ export const ExternalTargetPublicSchema = {
                     type: 'null'
                 }
             ]
+        },
+        allowed_modes: {
+            items: {
+                type: 'string',
+                enum: ['conversation', 'building']
+            },
+            type: 'array',
+            title: 'Allowed Modes',
+            default: ['conversation']
         }
     },
     type: 'object',
