@@ -233,13 +233,16 @@ class TestOpenCodeConfigStructure:
 
     def test_config_has_mcp_bridges(self, tmp_path):
         """MCP bridge servers live under `mcp.servers`, Code Mode off."""
-        _, config = self._generate(tmp_path)
+        building_config, conv_config = self._generate(tmp_path)
 
-        servers = config["mcp"]["servers"]
-        assert set(servers) == {"knowledge", "cinna"}, "the agent_task bridge was replaced by cinna"
-        for name, entry in servers.items():
-            assert entry["codemode"] is False, name
-            assert entry["type"] == "local", name
+        building = building_config["mcp"]["servers"]
+        conversation = conv_config["mcp"]["servers"]
+        assert set(building) == {"knowledge", "cinna"}, "the agent_task bridge was replaced by cinna"
+        assert set(conversation) == {"cinna"}, "knowledge is building-only"
+        for servers in (building, conversation):
+            for name, entry in servers.items():
+                assert entry["codemode"] is False, name
+                assert entry["type"] == "local", name
 
     def test_modes_point_at_their_own_runtime_agents_md(self, tmp_path):
         """One `opencode acp` per mode (no ports): each reads its own AGENTS.md."""
