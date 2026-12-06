@@ -3,7 +3,8 @@ import { createRootRoute, createRoute, createRouter, Outlet, RouterProvider } fr
 import { useForm } from 'react-hook-form'
 import { createRoot } from 'react-dom/client'
 import { Toaster } from 'sonner'
-import { CredentialsService, type CredentialWithData, type CredentialType, type AgentApiKeyPublic } from '@/client'
+import { CredentialsService, type CredentialWithData, type CredentialType, type AgentApiKeyHolderInfo } from '@/client'
+import { MfaChallengeProvider } from '@/components/Auth/MfaChallengeContext'
 import { Form } from '@/components/ui/form'
 import { Button } from '@/components/ui/button'
 import { GenericCredentialForm, ApiTokenCredentialForm, OdooCredentialForm, OAuthCredentialForm, ServiceAccountCredentialForm, SSHKeyEditView } from '@/components/Credentials/CredentialForms'
@@ -18,7 +19,7 @@ function CredentialHost() {
   if (type === 'ssh_key') return <SSHKeyEditView credential={credential} />
   if (type === 'mcp_provider') return <McpProviderConnectionView credential={credential} />
   if (type === 'agent_api') return <AgentApiConnectionView credential={credential} />
-  if (type === 'agent_api_key') return <AgentApiKeyView credential={credential} producerAgentId="producer-1" apiKey={{ id: 'key-1', token_prefix: 'fixture', agent_id: 'producer-1', credential_id: 'credential-1', label: 'Fixture', read_only: false, expires_at: null, last_used_at: null, is_active: true, is_usable: true,  created_at: '2026-01-01T00:00:00Z', subject: { id: 'owner-1', email: 'fixture@example.test' } } as unknown as AgentApiKeyPublic} />
+  if (type === 'agent_api_key') return <AgentApiKeyView credential={credential} holder={{ credential_id: 'credential-1', token_prefix: 'fixture', status: 'active', service_uri: 'existing-service', producer: { id: 'producer-1', name: 'Fixture agent' }, issuer: { id: 'owner-1', email: 'fixture@example.test', full_name: null }, scopes: [], read_only: false, expires_at: null, last_used_at: null, rotated_at: null, previous_valid_until: null, issuer_saw_value: false, base_url: null, spec_url: null, linked_agents: [] } as unknown as AgentApiKeyHolderInfo} />
   return <Form {...form}><form onSubmit={form.handleSubmit(data => CredentialsService.updateCredential({ id: credential.id, requestBody: data }))} className="space-y-4">
     {type === 'api_token' ? <ApiTokenCredentialForm form={form} /> : type === 'odoo' ? <OdooCredentialForm form={form} /> : type === 'google_service_account' ? <ServiceAccountCredentialForm form={form} /> : type.includes('oauth') ? <OAuthCredentialForm form={form} credentialType={type} credentialId={credential.id} /> : <GenericCredentialForm form={form} credentialType={type} />}
     <Button type="submit">Save</Button>
@@ -27,4 +28,4 @@ function CredentialHost() {
 const rootRoute=createRootRoute({ component: () => <><main className="max-w-4xl mx-auto p-6"><Outlet /></main><Toaster /></> })
 const route=createRoute({ getParentRoute: () => rootRoute, path: '/', component: CredentialHost })
 const router=createRouter({ routeTree: rootRoute.addChildren([route]) })
-createRoot(document.getElementById('root')!).render(<QueryClientProvider client={new QueryClient({defaultOptions:{queries:{retry:false}}})}><RouterProvider router={router} /></QueryClientProvider>)
+createRoot(document.getElementById('root')!).render(<QueryClientProvider client={new QueryClient({defaultOptions:{queries:{retry:false}}})}><MfaChallengeProvider><RouterProvider router={router} /></MfaChallengeProvider></QueryClientProvider>)
