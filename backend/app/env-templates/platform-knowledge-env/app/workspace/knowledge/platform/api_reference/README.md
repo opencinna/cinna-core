@@ -28,6 +28,7 @@ Routes marked *Not available via `cinna api`* are refused by the account CLI esc
 | Agent Api Public | [agent_api_public.md](./agent_api_public.md) | 3 |
 | Agent Api Requests | [agent_api_requests.md](./agent_api_requests.md) | 3 |
 | Agent Artifacts | [agent_artifacts.md](./agent_artifacts.md) | 1 |
+| Agent Capabilities | [agent_capabilities.md](./agent_capabilities.md) | 2 |
 | Agent Credentials | [agent_credentials.md](./agent_credentials.md) | 1 |
 | Agent Dashboards | [agent_dashboards.md](./agent_dashboards.md) | 2 |
 | Agent Git | [agent_git.md](./agent_git.md) | 11 |
@@ -43,6 +44,7 @@ Routes marked *Not available via `cinna api`* are refused by the account CLI esc
 | Artifacts | [artifacts.md](./artifacts.md) | 14 |
 | Brand Theme | [brand_theme.md](./brand_theme.md) | 8 |
 | Bundles | [bundles.md](./bundles.md) | 9 |
+| Capabilities | [capabilities.md](./capabilities.md) | 12 |
 | Catalog | [catalog.md](./catalog.md) | 15 |
 | Cli | [cli.md](./cli.md) | 73 |
 | Credentials | [credentials.md](./credentials.md) | 28 |

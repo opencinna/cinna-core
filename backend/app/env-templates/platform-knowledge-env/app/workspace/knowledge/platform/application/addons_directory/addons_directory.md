@@ -48,7 +48,7 @@ The counter is bumped by: marketplace create/update/delete and sync, snapshot wo
 
 ## Policy
 
-The response includes `policy`, four booleans for Cinna Desktop: `external_directories`, `custom_mcp`, `plugin_hooks`, `stdio_mcp`. All default to `true`; a superuser edits them on the Server configuration page ([server configuration](../server_configuration/server_configuration.md#addons-policy)). They are advisory: core does not enforce them, the desktop does. Changing one bumps the directory version, so the ETag changes.
+The response includes `policy`, four booleans for Cinna Desktop: `external_directories`, `custom_mcp`, `plugin_hooks`, `stdio_mcp`. All default to `true`; a superuser edits them on the Server configuration page ([server configuration](../server_configuration/server_configuration.md#addons-policy)). A fifth value, `agent_proposals` (`off`, `propose`, `auto_allowed`; default `auto_allowed`, from `ServerConfig.addons_agent_proposals`), governs building agents proposing addons in chat. Unlike the four booleans it **is enforced by core**; see [capability discovery](../capability_discovery/capability_discovery.md). The four booleans are advisory: core does not enforce them, the desktop does. Changing one bumps the directory version, so the ETag changes.
 
 ## MCP directory
 
@@ -64,9 +64,11 @@ An admin-curated list of MCP servers, served through the directory as `kind=mcp`
 - [Catalog](../catalog/catalog.md): source of skills; publish, delist and grants bump the version.
 - [Plugin marketplaces](../plugin_marketplaces/plugin_marketplaces.md): source of plugin and skill entries and their snapshot status and components.
 - [Local agent kit](../local_agent_kit/local_agent_kit.md) and Cinna Desktop: the consumer; kit manifests may name directory entries.
+- [Capability discovery](../capability_discovery/capability_discovery.md): capability search reuses this index, ranks per query token, and adds installed state, actions and source trust.
 - [MCP integration](../mcp_integration/agent_mcp_connector.md): the directory lists servers a desktop can connect; it does not itself connect anything.
 
 ## Changelog
 
+- Capability discovery reads this index; the policy gained `agent_proposals`.
 - 2026-10-24: policy flags became editable; marketplace entries hidden by access mode or ban are left out.
 - Directory endpoint, policy and MCP directory with opencinna import added.

@@ -341,6 +341,8 @@ something raised. `ChannelInboundService._ingest` converts it to
 `ChannelIngestProducedNoMessage` *before* stamping `binding.session_id`; a caller that forgets loses
 the sender's message silently, because the next redelivery dedups against the stamp.
 
+**A system-originated message that must start a turn uses the task-feedback path.** `InputTaskService.deliver_feedback_to_source` (role `user`, `sent_to_agent_status="pending"`, `SessionService.initiate_stream` only when `interaction_status == ""`; a pending row created mid-stream is picked up afterwards) is the pattern; `CapabilityProposalService._post_continuation` copies it for the `[Cinna]` capability continuation, and writes the idempotency id in the same commit. Read `interaction_status` fresh, since the stream-end handler that clears it runs concurrently.
+
 **`integration_type` staying `channel_<type>` is load-bearing.** `ChannelOutboundService._resolve_channel_session`
 gates on that prefix. A differently-stamped channel session runs perfectly and never delivers.
 
