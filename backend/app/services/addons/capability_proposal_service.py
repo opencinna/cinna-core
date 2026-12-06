@@ -36,6 +36,7 @@ from fastapi import HTTPException
 from sqlmodel import Session, col, func, select
 
 from app.core.db import create_session
+from app.services.addons.addon_directory_service import AddonDirectoryService
 from app.models.addons.capabilities import (
     AgentCapabilityProposeRequest,
     AgentCapabilityProposeResult,
@@ -46,6 +47,7 @@ from app.models.addons.capabilities import (
     CapabilityProposalsPublic,
     CapabilityRefusal,
     CapabilitySourceTrust,
+    CapabilitySourceTrustCreate,
     CapabilitySourceTrustPublic,
     CapabilitySourceTrustsPublic,
 )
@@ -162,12 +164,15 @@ class CapabilityProposalService:
         """
         if item is None or config.addons_agent_proposals != "auto_allowed":
             return False
-        trust = (
-            item.source.trust
-            if isinstance(item, CapabilityItem)
-            else (item.get("source") or {}).get("trust")
+        if not isinstance(item, CapabilityItem):
+            item = CapabilityItem.model_validate(item)
+        # Mirror the auto-install guards. The item doesn't carry an MCP
+        # transport, so any MCP server is treated as possibly stdio.
+        return (
+            item.source.trust in AUTO_INSTALL_TRUSTS
+            and item.kind in ("plugin", "skill")
+            and not any(a.type in ("hooks", "mcp_server") for a in item.adds)
         )
-        return trust in AUTO_INSTALL_TRUSTS
 
     @staticmethod
     def to_public(
@@ -637,30 +642,103 @@ class CapabilityProposalService:
         )
 
     @staticmethod
-    def list_trusted_sources(db: Session, user: User) -> CapabilitySourceTrustsPublic:
-        rows = db.exec(
+    def _trust_public(
+        trust: CapabilitySourceTrust, agent_name: str | None
+    ) -> CapabilitySourceTrustPublic:
+        return CapabilitySourceTrustPublic(
+            id=trust.id,
+            scope="agent" if trust.agent_id is not None else "user",
+            agent_id=trust.agent_id,
+            agent_name=agent_name if trust.agent_id is not None else None,
+            source_id=trust.source_id,
+            source_name=trust.source_name,
+            created_at=trust.created_at,
+        )
+
+    @staticmethod
+    def list_trusted_sources(
+        db: Session, user: User, agent_id: uuid.UUID | None = None
+    ) -> CapabilitySourceTrustsPublic:
+        statement = (
             select(CapabilitySourceTrust, Agent.name)
             .outerjoin(Agent, Agent.id == CapabilitySourceTrust.agent_id)
             .where(CapabilitySourceTrust.user_id == user.id)
             .order_by(col(CapabilitySourceTrust.created_at).desc())
-        ).all()
-        data = [
-            CapabilitySourceTrustPublic(
-                id=trust.id,
-                scope="agent" if trust.agent_id is not None else "user",
-                agent_id=trust.agent_id,
-                agent_name=agent_name if trust.agent_id is not None else None,
-                source_id=trust.source_id,
-                source_name=trust.source_name,
-                created_at=trust.created_at,
+        )
+        if agent_id is not None:
+            statement = statement.where(
+                (CapabilitySourceTrust.agent_id == agent_id)
+                | col(CapabilitySourceTrust.agent_id).is_(None)
             )
-            for trust, agent_name in rows
+        data = [
+            CapabilityProposalService._trust_public(trust, agent_name)
+            for trust, agent_name in db.exec(statement).all()
         ]
         config = ServerConfigService.get_or_create(db)
         return CapabilitySourceTrustsPublic(
             data=data,
             count=len(data),
             policy=CapabilityPolicy(agent_proposals=config.addons_agent_proposals),
+        )
+
+    @staticmethod
+    def create_trusted_source(
+        db: Session, user: User, body: CapabilitySourceTrustCreate
+    ) -> tuple[CapabilitySourceTrustPublic, bool]:
+        """Add a trust row; returns ``(row, created)``. A repeat returns the row."""
+        config = ServerConfigService.get_or_create(db)
+        if config.addons_agent_proposals != "auto_allowed":
+            raise _http(
+                403, "not_allowed", "Automatic installs are not allowed on this server."
+            )
+        agent: Agent | None = None
+        if body.scope == "agent":
+            agent = db.get(Agent, body.agent_id) if body.agent_id else None
+            if agent is None or agent.owner_id != user.id:
+                raise _http(404, "not_found", "Agent not found.")
+        source_name = next(
+            (
+                row.source_name
+                for row in AddonDirectoryService.index_for(db, user)
+                if row.source_id == body.source_id
+                and body.source_id.startswith("marketplace:")
+            ),
+            None,
+        )
+        if source_name is None:
+            raise _http(
+                400,
+                "source_not_trustable",
+                "Only marketplaces you can see are trustable sources.",
+            )
+        agent_id = agent.id if agent is not None else None
+        statement = (
+            select(CapabilitySourceTrust)
+            .where(CapabilitySourceTrust.user_id == user.id)
+            .where(CapabilitySourceTrust.source_id == body.source_id)
+        )
+        statement = statement.where(
+            CapabilitySourceTrust.agent_id == agent_id
+            if agent_id is not None
+            else col(CapabilitySourceTrust.agent_id).is_(None)
+        )
+        trust = db.exec(statement).first()
+        created = trust is None
+        if trust is None:
+            trust = CapabilitySourceTrust(
+                user_id=user.id,
+                agent_id=agent_id,
+                source_id=body.source_id,
+                source_name=source_name[:255],
+            )
+            db.add(trust)
+            db.commit()
+            db.refresh(trust)
+        return (
+            CapabilityProposalService._trust_public(
+                trust, agent.name if agent is not None else None
+            ),
+            created,
         )
 
     @staticmethod

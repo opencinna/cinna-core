@@ -18763,6 +18763,36 @@ export const CapabilitySourceSchema = {
     title: 'CapabilitySource'
 } as const;
 
+export const CapabilitySourceTrustCreateSchema = {
+    properties: {
+        scope: {
+            type: 'string',
+            enum: ['agent', 'user'],
+            title: 'Scope'
+        },
+        agent_id: {
+            anyOf: [
+                {
+                    type: 'string',
+                    format: 'uuid'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Agent Id'
+        },
+        source_id: {
+            type: 'string',
+            maxLength: 255,
+            title: 'Source Id'
+        }
+    },
+    type: 'object',
+    required: ['scope', 'source_id'],
+    title: 'CapabilitySourceTrustCreate'
+} as const;
+
 export const CapabilitySourceTrustPublicSchema = {
     properties: {
         id: {

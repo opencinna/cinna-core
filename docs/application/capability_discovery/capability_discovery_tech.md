@@ -39,7 +39,8 @@ User routes (`CurrentUser`; a proposal or trust row of another user is 404):
 | `GET /api/v1/capabilities/proposals/{id}` | one proposal |
 | `POST .../{id}/install` | body `remember_source?: "agent"|"user"`; 202 + proposal. 422 `source_not_trustable`, 409 `item_changed` / `not_allowed` / `not_found` / `invalid_transition` |
 | `POST .../{id}/dismiss`, `retry`, `skip-signin`, `refresh`, `undo` | from `proposed`, `failed`, `needs_signin`, `needs_signin`, `ready` (auto only) |
-| `GET /api/v1/capabilities/trusted-sources` | `{data, count, policy}`, newest first |
+| `GET /api/v1/capabilities/trusted-sources` | `{data, count, policy}`, newest first; `?agent_id=` keeps that agent's rows plus the user-scope rows |
+| `POST /api/v1/capabilities/trusted-sources` | body `{scope, agent_id?, source_id}`; 201 with the row, 200 when it already exists; 400 `source_not_trustable` (not a marketplace the caller sees), 403 policy not `auto_allowed`, 404 agent not the caller's. Desktop uses it for Cinna profiles |
 | `DELETE /api/v1/capabilities/trusted-sources/{id}` | 204 |
 
 Environment routes (`AgentEnvContextDep`, always HTTP 200, failures as `{error:{code,message}}`, `Cache-Control: no-store`; `invalid_session` unless the session belongs to that agent and owner):
@@ -73,7 +74,7 @@ Tools `capabilities_search`, `capabilities_propose` (Claude Code `mcp__cinna__ca
 
 ## Desktop contract
 
-Cinna Desktop implements the same two tools against the user routes (`/capabilities/search` with `runs_on=desktop`, `/capabilities/resolve`); the exact payloads are in `docs/local_agent_kit/protocols/capabilities.schema.json` and the 1.36.0 entry of `docs/local_agent_kit/CHANGELOG.md`. Proposal installs and trusted sources are cloud-only.
+Cinna Desktop implements the same two tools against the user routes (`/capabilities/search` with `runs_on=desktop`, `/capabilities/resolve`); the exact payloads are in `docs/local_agent_kit/protocols/capabilities.schema.json` and the 1.36.0 and 1.36.1 entries of `docs/local_agent_kit/CHANGELOG.md`. Proposal installs and trusted sources are cloud-only.
 
 ## Tests
 

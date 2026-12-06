@@ -20,6 +20,8 @@ from app.models.addons.capabilities import (
     CapabilityProposalsPublic,
     CapabilityRow,
     CapabilitySearchPublic,
+    CapabilitySourceTrustCreate,
+    CapabilitySourceTrustPublic,
     CapabilitySourceTrustsPublic,
 )
 from app.services.addons.capability_proposal_service import CapabilityProposalService
@@ -205,9 +207,36 @@ async def undo_capability_proposal(
 
 
 @router.get("/trusted-sources", response_model=CapabilitySourceTrustsPublic)
-def list_trusted_sources(session: SessionDep, current_user: CurrentUser) -> Any:
-    """The caller's auto-install sources, newest first, with the server policy."""
-    return CapabilityProposalService.list_trusted_sources(session, current_user)
+def list_trusted_sources(
+    session: SessionDep, current_user: CurrentUser, agent_id: uuid.UUID | None = None
+) -> Any:
+    """The caller's auto-install sources, newest first, with the server policy.
+
+    `agent_id` narrows to that agent's rows plus the user-scope rows.
+    """
+    return CapabilityProposalService.list_trusted_sources(
+        session, current_user, agent_id
+    )
+
+
+@router.post(
+    "/trusted-sources",
+    response_model=CapabilitySourceTrustPublic,
+    status_code=status.HTTP_201_CREATED,
+)
+def create_trusted_source(
+    session: SessionDep,
+    current_user: CurrentUser,
+    body: CapabilitySourceTrustCreate,
+    response: Response,
+) -> Any:
+    """Trust a marketplace. 201 when added, 200 with the row when it existed."""
+    row, created = CapabilityProposalService.create_trusted_source(
+        session, current_user, body
+    )
+    if not created:
+        response.status_code = status.HTTP_200_OK
+    return row
 
 
 @router.delete(

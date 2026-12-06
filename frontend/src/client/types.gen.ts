@@ -4198,6 +4198,14 @@ export type type2 = 'marketplace' | 'catalog' | 'mcp_directory';
 
 export type trust = 'admin' | 'catalog' | 'public';
 
+export type CapabilitySourceTrustCreate = {
+    scope: 'agent' | 'user';
+    agent_id?: (string | null);
+    source_id: string;
+};
+
+export type scope = 'agent' | 'user';
+
 export type CapabilitySourceTrustPublic = {
     id: string;
     scope: 'agent' | 'user';
@@ -4207,8 +4215,6 @@ export type CapabilitySourceTrustPublic = {
     source_name: string;
     created_at: string;
 };
-
-export type scope = 'agent' | 'user';
 
 export type CapabilitySourceTrustsPublic = {
     data: Array<CapabilitySourceTrustPublic>;
@@ -13298,7 +13304,17 @@ export type CapabilitiesUndoCapabilityProposalData = {
 
 export type CapabilitiesUndoCapabilityProposalResponse = (CapabilityProposalPublic);
 
+export type CapabilitiesListTrustedSourcesData = {
+    agentId?: (string | null);
+};
+
 export type CapabilitiesListTrustedSourcesResponse = (CapabilitySourceTrustsPublic);
+
+export type CapabilitiesCreateTrustedSourceData = {
+    requestBody: CapabilitySourceTrustCreate;
+};
+
+export type CapabilitiesCreateTrustedSourceResponse = (CapabilitySourceTrustPublic);
 
 export type CapabilitiesDeleteTrustedSourceData = {
     trustId: string;

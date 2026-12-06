@@ -310,6 +310,12 @@ class CapabilitySourceTrustPublic(SQLModel):
     created_at: datetime
 
 
+class CapabilitySourceTrustCreate(SQLModel):
+    scope: Literal["agent", "user"]
+    agent_id: uuid.UUID | None = None
+    source_id: str = Field(max_length=255)
+
+
 class CapabilitySourceTrustsPublic(SQLModel):
     data: list[CapabilitySourceTrustPublic]
     count: int

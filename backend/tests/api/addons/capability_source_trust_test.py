@@ -213,3 +213,53 @@ def test_policy_reflects_server_config_and_delete_revokes_and_agent_delete_casca
     assert [(x["scope"], x["source_id"]) for x in remaining] == [
         ("user", f"marketplace:{other_market['id']}"),
     ]
+
+
+def test_post_trusted_source_is_idempotent_filters_by_agent_and_refuses_bad_input(
+    client: TestClient, db: Session, superuser_token_headers: dict[str, str]
+) -> None:
+    h = superuser_token_headers
+    world = capability_world(client, db, h)
+    tag = _tag()
+    plugin = f"post-{tag}"
+    market = plugin_marketplace(client, h, {plugin: {}}, plugin_files(plugin))
+    market_name = get_marketplace(client, h, market["id"])["name"]
+    source_id = f"marketplace:{market['id']}"
+    url = f"{CAPABILITIES}/trusted-sources"
+
+    body = {"scope": "agent", "agent_id": world.agent_id, "source_id": source_id}
+    r = client.post(url, headers=world.headers, json=body)
+    assert r.status_code == 201, r.text
+    row = r.json()
+    assert row["scope"] == "agent" and row["agent_id"] == world.agent_id
+    assert row["source_id"] == source_id and row["source_name"] == market_name
+    again = client.post(url, headers=world.headers, json=body)
+    assert again.status_code == 200 and again.json()["id"] == row["id"]
+
+    user = client.post(url, headers=world.headers, json={"scope": "user", "source_id": source_id})
+    assert user.status_code == 201 and user.json()["agent_id"] is None
+    assert list_trusted_sources(client, world.headers)["count"] == 2
+
+    # ?agent_id= returns that agent's rows plus the user-scope rows.
+    r = client.get(url, headers=world.headers, params={"agent_id": world.agent_id})
+    assert {x["id"] for x in r.json()["data"]} == {row["id"], user.json()["id"]}
+    r = client.get(url, headers=world.headers, params={"agent_id": str(uuid.uuid4())})
+    assert [x["id"] for x in r.json()["data"]] == [user.json()["id"]]
+
+    # Not trustable: unknown marketplace and non-marketplace sources.
+    for bad in (f"marketplace:{uuid.uuid4()}", "core-catalog", "core-mcp-directory"):
+        r = client.post(url, headers=world.headers, json={"scope": "user", "source_id": bad})
+        assert r.status_code == 400 and r.json()["detail"]["code"] == "source_not_trustable", bad
+
+    # An agent that isn't the caller's.
+    _, stranger_h = make_developer(client, h)
+    r = client.post(url, headers=stranger_h, json=body)
+    assert r.status_code == 404
+
+    # Policy gate.
+    try:
+        set_agent_proposals(client, h, "propose")
+        r = client.post(url, headers=world.headers, json={"scope": "user", "source_id": source_id})
+        assert r.status_code == 403
+    finally:
+        set_agent_proposals(client, h, "auto_allowed")
