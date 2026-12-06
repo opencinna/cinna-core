@@ -47,9 +47,9 @@ def toolsets_for():
 
 
 def test_toolset_selection_by_mode_and_agent_api_dir(toolsets_for):
-    assert toolsets_for("building", has_agent_api=True) == ("artifacts", "api_requests")
-    assert toolsets_for("building", has_agent_api=False) == ("artifacts",)
-    assert toolsets_for("building") == ("artifacts",)
+    assert toolsets_for("building", has_agent_api=True) == ("artifacts", "capabilities", "api_requests")
+    assert toolsets_for("building", has_agent_api=False) == ("artifacts", "capabilities")
+    assert toolsets_for("building") == ("artifacts", "capabilities")
     assert "api_requests" not in toolsets_for("conversation", None, has_agent_api=True)
     assert toolsets_for("other", None, has_agent_api=True) == ()
 

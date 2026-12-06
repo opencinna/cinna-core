@@ -116,6 +116,7 @@ def test_directory_unions_every_source_with_kind_ref_and_install(
         "custom_mcp": True,
         "plugin_hooks": True,
         "stdio_mcp": True,
+        "agent_proposals": "auto_allowed",
     }
 
     cat = directory_entry(payload, cat_name)

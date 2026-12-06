@@ -117,6 +117,10 @@ CREATE_SESSION_TARGETS_AGENT = CREATE_SESSION_TARGETS_BASE + [
     # still has to land on the test transaction, or persisted traces are invisible
     # to the assertions and survive the rollback.
     "app.services.routing.routing_trace_service.create_session",
+    # CapabilityProposalService runs installs (run_install) and the stream-end
+    # handler on their own sessions; unpatched, they cannot see the proposal
+    # the test just created inside the rolled-back test transaction.
+    "app.services.addons.capability_proposal_service.create_session",
 ]
 
 BACKGROUND_TASK_TARGETS_BASE = [
@@ -181,6 +185,9 @@ BACKGROUND_TASK_TARGETS_FULL = BACKGROUND_TASK_TARGETS_BASE + [
     # The agent's dashboards_update_tile recomputes the tile in the background
     # and then emits dashboard_tile_updated; collected so tests drain it.
     "app.services.dashboards.tile_tools_service.create_task_with_error_logging",
+    # Capability proposals schedule the install runner and the continuation
+    # stream fire-and-forget; collected so a test drains them.
+    "app.services.addons.capability_proposal_service.create_task_with_error_logging",
 ]
 
 

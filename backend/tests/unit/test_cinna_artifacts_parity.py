@@ -140,14 +140,14 @@ def test_claude_conversation_serves_tasks_then_artifacts(fake_claude_sdk, task_t
 
 
 def test_mode_availability_building_and_conversation():
-    """D4: building gets artifacts only; conversation gets tasks and artifacts."""
+    """D4: building gets artifacts (plus capabilities); conversation gets tasks and artifacts."""
     source = (_CORE_SERVER / "adapters" / "claude_code_sdk_adapter.py").read_text(encoding="utf-8")
     namespace: dict = {}
     start = source.index("def cinna_toolsets_for_mode")
     end = source.index("\ndef ", start + 1)
     exec(source[start:end], namespace)  # noqa: S102 — a pure function lifted from the adapter
     toolsets_for = namespace["cinna_toolsets_for_mode"]
-    assert toolsets_for("building") == ("artifacts",)
+    assert toolsets_for("building") == ("artifacts", "capabilities")
     assert toolsets_for("conversation") == ("tasks", "artifacts")
     assert "build_cinna_server(cinna_toolsets)" in source
 

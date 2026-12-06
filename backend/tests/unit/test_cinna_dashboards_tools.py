@@ -38,6 +38,7 @@ _KIT_SNAPSHOT = _TEMPLATES / "platform-knowledge-env" / "app" / "workspace" / "k
 _SCHEMA = _KIT_SNAPSHOT / "protocols" / "dashboards-tools.schema.json"
 _TASKS_SCHEMA = _KIT_SNAPSHOT / "protocols" / "tasks.schema.json"
 _ARTIFACTS_SCHEMA = _KIT_SNAPSHOT / "protocols" / "artifacts.schema.json"
+_CAPABILITIES_SCHEMA = _KIT_SNAPSHOT / "protocols" / "capabilities.schema.json"
 _CORE_SERVER = _TEMPLATES / "app_core_base" / "core" / "server"
 _BRIDGE = _CORE_SERVER / "tools" / "mcp_bridge" / "cinna_server.py"
 
@@ -208,8 +209,8 @@ def test_conversation_without_dashboard_id_has_no_dashboards(toolsets_for, conte
 
 
 def test_building_never_gets_dashboards(toolsets_for):
-    assert toolsets_for("building", {"dashboard_id": DASHBOARD_ID}) == ("artifacts",)
-    assert toolsets_for("building") == ("artifacts",)
+    assert toolsets_for("building", {"dashboard_id": DASHBOARD_ID}) == ("artifacts", "capabilities")
+    assert toolsets_for("building") == ("artifacts", "capabilities")
 
 
 def test_adapter_feeds_the_verified_context_only():
@@ -288,7 +289,9 @@ def test_bridge_lists_dashboard_tools_in_conversation_mode(monkeypatch, schema):
 def test_bridge_hides_dashboard_tools_in_building_mode(monkeypatch, schema):
     monkeypatch.setenv("CINNA_OPENCODE_MODE", "building")
     names = _list_tool_names(_load_bridge())
-    assert names == _tool_names(_TASKS_SCHEMA) + _tool_names(_ARTIFACTS_SCHEMA)
+    assert names == (
+        _tool_names(_TASKS_SCHEMA) + _tool_names(_ARTIFACTS_SCHEMA) + _tool_names(_CAPABILITIES_SCHEMA)
+    )
     assert not set(schema["tools"]) & set(names)
 
 

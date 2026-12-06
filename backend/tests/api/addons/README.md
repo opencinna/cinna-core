@@ -11,6 +11,13 @@ Covers the unified addons core (`docs/plans/unified_addons_plan.md`, K3 + K4):
   allow / ban, visibility across discover, batch, archives and the directory,
   mode-switch counts, bulk allow. Related: `tests/api/server_config/addons_policy_test.py`
   (the four policy flags) and `tests/migrations/marketplace_access_test.py`.
+- `capabilities_search_test.py`, `capability_proposals_test.py`,
+  `capability_auto_install_test.py`, `capability_source_trust_test.py` —
+  capability discovery (`docs/plans/capability_discovery_plan.md` §12): search
+  ranking and visibility, the proposal state machine and its `[Cinna]`
+  continuation, auto-install guards, trusted sources. Helpers live in
+  `tests/utils/capabilities.py`; the env-side parity is
+  `tests/unit/test_cinna_capabilities_parity.py`.
 
 ## Conventions
 
@@ -25,3 +32,9 @@ Covers the unified addons core (`docs/plans/unified_addons_plan.md`, K3 + K4):
   clears the directory's per-user index cache around each test. Tests never
   rely on its 60 s TTL: every write bumps `addons_directory_version`, which is
   part of the cache key, so a write changes the ETag at once.
+- Capability installs and continuations run as collected background tasks.
+  Drain them with `drain_with_stub()` (`tests/utils/capabilities.py`), never a
+  bare `drain_tasks()`: a settled proposal posts a `[Cinna]` user message and
+  starts the agent's next turn, which needs the agent-env connector stubbed.
+  `recorded_proposal_events()` wraps `emit_event` rather than replacing it, so
+  the STREAM_* handlers that start waiting installs still run.

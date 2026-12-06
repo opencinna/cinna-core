@@ -32,17 +32,27 @@ COMPAT_OFF = "-opencode.config.compatibility"
 ZEN_DENY = {"action": "provider.use", "resource": "opencode", "effect": "deny"}
 
 
-def _backend_config(tmp_path, sdk="opencode/anthropic") -> dict:
+def _backend_config(tmp_path, sdk="opencode/anthropic", mode="conversation") -> dict:
     from app.models import AgentEnvironment
     from app.services.environments.environment_lifecycle import EnvironmentLifecycleManager
 
     import uuid
     environment = AgentEnvironment(id=uuid.uuid4(), agent_sdk_building=sdk, agent_sdk_conversation=sdk)
     EnvironmentLifecycleManager()._generate_opencode_config_files(tmp_path, environment, anthropic_api_key="sk-test")
-    return json.loads((tmp_path / "app" / "core" / ".opencode" / "conversation" / "opencode.json").read_text())
+    return json.loads((tmp_path / "app" / "core" / ".opencode" / mode / "opencode.json").read_text())
 
 
 class TestNativeShape:
+    def test_knowledge_bridge_is_configured_in_building_mode_only(self, tmp_path):
+        """Capability discovery §2 matrix: OpenCode conversation has no knowledge server."""
+        building = _backend_config(tmp_path, mode="building")["mcp"]["servers"]
+        conversation = _backend_config(tmp_path, mode="conversation")["mcp"]["servers"]
+
+        assert {"knowledge", "cinna"} <= set(building)
+        assert building["knowledge"]["command"][-1].endswith("mcp_bridge/knowledge_server.py")
+        assert "knowledge" not in conversation
+        assert "cinna" in conversation
+
     def test_backend_config_is_already_native(self, tmp_path):
         config = _backend_config(tmp_path)
 
@@ -202,7 +212,8 @@ class TestPluginMerge:
 
         runtime = json.loads((adapter._runtime_dir / "opencode.json").read_text())
         servers = runtime["mcp"]["servers"]
-        assert set(servers) == {"knowledge", "cinna", "plugin_acme_tool_weather", "cinna_mcp_cred1"}
+        # Knowledge is a building-mode toolset (capability discovery §2 matrix).
+        assert set(servers) == {"cinna", "plugin_acme_tool_weather", "cinna_mcp_cred1"}
         assert all(entry["codemode"] is False for entry in servers.values())
         assert servers["plugin_acme_tool_weather"]["disabled"] is False
         assert runtime["skills"] == [SKILLS_ROOT, str(tmp_path / "plugin_skills")]

@@ -678,6 +678,17 @@ class TestCinnaServerDashboardTools:
         monkeypatch.setenv("CINNA_OPENCODE_MODE", "building")
         assert not set(self._DASH) & set(self._list(self._load()))
 
+    # Capability discovery §2: capabilities_* are building-mode only.
+    _CAPS = ("capabilities_search", "capabilities_propose")
+
+    def test_building_mode_lists_the_capability_tools(self, monkeypatch):
+        monkeypatch.setenv("CINNA_OPENCODE_MODE", "building")
+        assert set(self._CAPS) <= set(self._list(self._load()))
+
+    def test_conversation_mode_lists_no_capability_tools(self, monkeypatch):
+        monkeypatch.setenv("CINNA_OPENCODE_MODE", "conversation")
+        assert not set(self._CAPS) & set(self._list(self._load()))
+
     def test_success_result_has_text_and_structured_content(self, monkeypatch, tmp_path):
         import mcp.types as t
         monkeypatch.setenv("CINNA_OPENCODE_MODE", "conversation")
