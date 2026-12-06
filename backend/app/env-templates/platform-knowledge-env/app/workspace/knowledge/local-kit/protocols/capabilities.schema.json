@@ -10,7 +10,7 @@
     "ref": {
       "type": "string",
       "minLength": 1,
-      "maxLength": 300,
+      "maxLength": 160,
       "description": "A capability ref from `capabilities_search` (`core-catalog:<id>`, `core-marketplace:<id>`, `core-mcp-directory:<id>`, `knowledge:<id>`, `catalog-agent:<bundle_id>`, `agent-connector:<id>` or `agent:<id>`). Opaque: copied, never built."
     },
     "kind": {

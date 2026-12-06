@@ -12,10 +12,14 @@ import { Toaster } from "sonner"
 import { OpenAPI } from "@/client"
 import { useCopySkillInstallLink } from "@/components/Catalog/useCopySkillInstallLink"
 import { SkillLinkPage } from "@/components/SkillLink/SkillLinkPage"
+import { getFreshAccessToken, setSession } from "@/lib/authSession"
 import "@/index.css"
 
-// The bearer token as `main.tsx` attaches it.
-OpenAPI.TOKEN = async () => localStorage.getItem("access_token") || ""
+// The session lives in memory (`authSession`), so a test's token, seeded in
+// localStorage by the browser test, is handed to it as a sign-in would.
+const seededToken = localStorage.getItem("access_token")
+if (seededToken) setSession(seededToken)
+OpenAPI.TOKEN = async () => (await getFreshAccessToken()) ?? ""
 
 // The production page and the production copy action, with their providers.
 // The browser tests answer every API call themselves; no backend is involved.

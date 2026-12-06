@@ -250,6 +250,8 @@ def test_proposed_install_reaches_ready_with_one_continuation(
     assert outcome["credentials"] == [] and outcome["new_skills"] == []
     states = [e["state"] for e in events()]
     assert states[0] == "installing" and states[-1] == "ready"
+    # A settled proposal offers no actions: ``actions`` follows the state.
+    assert proposal["actions"] == []
     assert all(set(e) == PUBLIC_KEYS for e in events())
     assert any(e["progress"] and e["progress"][0]["status"] == "running" for e in events())
 

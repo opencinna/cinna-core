@@ -12,21 +12,20 @@ All A2A protocol mapping logic is centralized here.
 """
 import logging
 from collections.abc import Iterable
+from datetime import UTC, datetime
 from typing import Any
 from uuid import UUID, uuid4
-from datetime import UTC, datetime
 
 from a2a.types import (
+    FilePart,
+    FileWithUri,
+    Message,
+    Part,
     TaskState,
     TaskStatus,
     TaskStatusUpdateEvent,
-    Message,
-    Part,
     TextPart,
-    FilePart,
-    FileWithUri,
 )
-
 from app.core.config import settings
 from app.models import CapabilityProposal, SessionMessage
 from app.services.environments.agent_workspace_token_service import (

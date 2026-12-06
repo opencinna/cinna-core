@@ -253,7 +253,11 @@ class CapabilityProposalService:
             reason=proposal.reason,
             action=proposal.action,
             brief=proposal.brief,
-            actions=offered_actions(proposal.kind, item) if item else [],
+            actions=(
+                offered_actions(proposal.kind, item)
+                if item and proposal.state == "proposed"
+                else []
+            ),
             refusal=refusal,
             progress=list(proposal.progress or []),
             signin=list(proposal.signin or []),
