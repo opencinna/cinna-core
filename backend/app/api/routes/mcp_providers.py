@@ -15,6 +15,7 @@ and available to every role (RD-7), so these routes gate on ownership/ACL only,
 not on ``agent-developer``. Disconnect = ``DELETE /credentials/{id}`` (the bound
 direct token cascade-deletes, revoking that consumer only).
 """
+import logging
 import uuid
 from typing import Any
 
@@ -40,6 +41,8 @@ from app.services.mcp_providers.mcp_provider_service import (
     MCPProviderError,
     MCPProviderService,
 )
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/mcp-providers", tags=["mcp-providers"])
 
@@ -217,6 +220,19 @@ async def oauth_callback(
     await CredentialsService.event_credential_updated(
         session=session, credential_id=credential.id
     )
+
+    # Best-effort: move capability proposals waiting on this sign-in forward.
+    try:
+        from app.services.addons.capability_proposal_service import (
+            CapabilityProposalService,
+        )
+
+        await CapabilityProposalService.on_credential_connected(session, credential)
+    except Exception:
+        session.rollback()
+        logger.exception(
+            "Capability proposal re-check failed for credential %s", credential.id
+        )
 
     return MCPProviderOAuthCallbackResponse(
         credential_id=credential.id,

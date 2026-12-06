@@ -550,6 +550,24 @@ class SessionService:
                 "Failed to emit session_interaction_status_changed for "
                 "cleared session %s: %s", session_id, ws_err,
             )
+        # A cancelled or torn-down stream emits no STREAM_* event: let waiting
+        # capability installs run. Best-effort; a repeat call is harmless.
+        try:
+            from app.services.addons.capability_proposal_service import (
+                CapabilityProposalService,
+            )
+
+            create_task_with_error_logging(
+                CapabilityProposalService.handle_stream_ended(
+                    {"meta": {"session_id": str(session_id)}}
+                ),
+                task_name=f"capability_stream_cleared_{session_id}",
+            )
+        except Exception as cap_err:  # noqa: BLE001 — best-effort
+            logger.error(
+                "Capability proposal resume failed for cleared session %s: %s",
+                session_id, cap_err,
+            )
 
     @staticmethod
     def switch_mode(db_session: DBSession, session_id: UUID, new_mode: str) -> Session | None:

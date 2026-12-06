@@ -1191,7 +1191,10 @@ class CapabilityProposalService:
         proposal.state = state
         start_stream = False
         if state in CONTINUATION_STATES and proposal.continuation_message_id is None:
-            start_stream = cls._post_continuation(db, proposal)
+            cls._post_continuation(db, proposal)
+            # Always ask for a stream: while one runs, initiate_stream queues
+            # process_pending_messages behind the per-session lock.
+            start_stream = True
         cls._save(db, proposal)
         await cls._emit(db, proposal)
         if start_stream:
@@ -1206,20 +1209,16 @@ class CapabilityProposalService:
             )
 
     @staticmethod
-    def _post_continuation(db: Session, proposal: CapabilityProposal) -> bool:
-        """Add the ``[Cinna]`` user message (uncommitted); True when idle.
+    def _post_continuation(db: Session, proposal: CapabilityProposal) -> None:
+        """Add the ``[Cinna]`` user message (uncommitted).
 
         The caller commits it together with ``continuation_message_id``, so a
         crash between the two cannot post twice.
         """
         from app.services.sessions.message_service import MessageService
 
-        chat = db.get(ChatSession, proposal.session_id)
-        if chat is None:
-            return False
-        # The stream-end handler that clears ``interaction_status`` runs
-        # concurrently: read it fresh, never from this session's identity map.
-        db.refresh(chat)
+        if db.get(ChatSession, proposal.session_id) is None:
+            return
         item = CapabilityItem.model_validate(proposal.item) if proposal.item else None
         title = item.title if item else "the capability"
         message = MessageService.create_message(
@@ -1240,7 +1239,6 @@ class CapabilityProposalService:
             commit=False,
         )
         proposal.continuation_message_id = message.id
-        return chat.interaction_status == ""
 
     @staticmethod
     def continuation_text(

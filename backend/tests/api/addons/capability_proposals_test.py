@@ -528,6 +528,58 @@ def _run(coro):
     return asyncio.run(coro)
 
 
+def test_dismiss_while_the_agent_streams_starts_a_stream_for_its_continuation(
+    client: TestClient, db: Session, superuser_token_headers: dict[str, str]
+) -> None:
+    """A dismiss clicked mid-turn leaves a pending ``[Cinna]`` row; a stream must
+    still be scheduled (it queues behind the session lock), not wait for a user."""
+    h = superuser_token_headers
+    world = capability_world(client, db, h)
+    name = f"midstream-{_tag()}"
+    _market, plugins = _plugins(client, h, {name: {}}, plugin_files(name))
+    pid = agent_propose(client, world, _ref(plugins[name]), "please")["proposal_id"]
+    clicker = ScriptedAgentEnvConnector(
+        client=client,
+        auth_headers=world.headers,
+        steps=[
+            {"type": "assistant", "content": "Working."},
+            {
+                "type": "tool_call",
+                "endpoint": f"{CAPABILITIES}/proposals/{pid}/dismiss",
+                "json": {},
+                "tool_name": "user_click",
+            },
+            {"type": "assistant", "content": "Closing sentence."},
+        ],
+    )
+    r = client.post(
+        f"{API}/sessions/{world.session_id}/messages/stream",
+        headers=world.headers, json={"content": "go"},
+    )
+    assert r.status_code == 200, r.text
+    drain_with_stub(clicker)
+    assert clicker.tool_results[0]["status_code"] == 200, clicker.tool_results
+    [notice] = continuation_messages(list_messages(client, world.headers, world.session_id))
+    assert notice["content"].startswith("[Cinna] The user dismissed")
+    assert len(clicker.stream_calls) == 2, "the continuation reached the agent in a second turn"
+
+
+def test_a_cleared_interaction_status_resumes_waiting_installs() -> None:
+    """A cancelled stream emits no STREAM_* event; the clear path must hand the
+    session to the capability stream-end handler."""
+    from unittest.mock import AsyncMock, patch
+
+    from app.services.addons.capability_proposal_service import CapabilityProposalService
+    from app.services.sessions.session_service import SessionService
+
+    session_id = uuid.uuid4()
+    handler = AsyncMock()
+    with patch.object(CapabilityProposalService, "handle_stream_ended", handler):
+        _run(SessionService.emit_interaction_status_cleared(session_id, uuid.uuid4()))
+        drain_with_stub()
+    handler.assert_awaited_once_with({"meta": {"session_id": str(session_id)}})
+
+
 def test_a_late_oauth_callback_after_refresh_posts_no_second_continuation(
     client: TestClient, db: Session, superuser_token_headers: dict[str, str]
 ) -> None:
