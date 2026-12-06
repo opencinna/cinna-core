@@ -520,3 +520,111 @@ def test_proposal_made_mid_stream_links_its_message_and_install_waits_for_the_tu
     waits = [e for e in events() if e["progress"] and e["progress"][0] == {"step": "wait_turn", "status": "running", "detail": None}]
     assert waits, "the install waited for the turn before linking"
     assert all(s["status"] == "pending" for s in waits[0]["progress"][1:])
+
+
+def _run(coro):
+    import asyncio
+
+    return asyncio.run(coro)
+
+
+def test_a_late_oauth_callback_after_refresh_posts_no_second_continuation(
+    client: TestClient, db: Session, superuser_token_headers: dict[str, str]
+) -> None:
+    """
+    needs_signin -> fill + refresh -> ready (one continuation); the OAuth
+    callback hook then fires for the same credential: no state change, no
+    second continuation.
+    """
+    from app.core.db import create_session
+    from app.models.credentials.credential import Credential
+    from app.services.addons.capability_proposal_service import CapabilityProposalService
+
+    h = superuser_token_headers
+    world = capability_world(client, db, h)
+    name = f"race-{_tag()}"
+    _market, plugins = _plugins(
+        client, h, {name: {}}, cinna_plugin_files(name, [{"slot": f"{name}.example.com", "type": "api_token"}])
+    )
+    pid = agent_propose(client, world, _ref(plugins[name]))["proposal_id"]
+    proposal_action(client, world.headers, pid, "install")
+    drain_with_stub()
+    signin = get_proposal(client, world.headers, pid)["signin"][0]
+    update_credential(client, world.headers, signin["credential_id"], credential_data=FILLED_TOKEN)
+    assert proposal_action(client, world.headers, pid, "refresh").json()["state"] == "ready"
+    drain_with_stub()
+    before = continuation_messages(list_messages(client, world.headers, world.session_id))
+    assert len(before) == 1
+
+    with create_session() as session:
+        credential = session.get(Credential, uuid.UUID(signin["credential_id"]))
+        _run(CapabilityProposalService.on_credential_connected(session, credential))
+    drain_with_stub()
+    after = continuation_messages(list_messages(client, world.headers, world.session_id))
+    assert len(after) == 1 and after[0]["id"] == before[0]["id"]
+
+
+def test_a_repeated_transition_and_a_claimed_install_are_no_ops(
+    client: TestClient, db: Session, superuser_token_headers: dict[str, str]
+) -> None:
+    """
+    1. A final transition applied twice (the double-undo race) posts once.
+    2. ``run_install`` on a proposal whose first step is already running
+       (claimed by another worker) does nothing: no link, still installing.
+    """
+    from app.core.db import create_session
+    from app.models.addons.capabilities import CapabilityProposal
+    from app.services.addons.capability_proposal_service import CapabilityProposalService
+
+    h = superuser_token_headers
+    world = capability_world(client, db, h)
+    name = f"claim-{_tag()}"
+    _market, plugins = _plugins(client, h, {name: {}}, plugin_files(name))
+    pid = agent_propose(client, world, _ref(plugins[name]))["proposal_id"]
+
+    # ── Phase 1: claimed install ──────────────────────────────────────
+    proposal_action(client, world.headers, pid, "install")
+    with create_session() as session:
+        row = session.get(CapabilityProposal, uuid.UUID(pid))
+        row.progress = [{**s, "status": "running"} if i == 0 else s for i, s in enumerate(row.progress)]
+        session.add(row)
+        session.commit()
+    _run(CapabilityProposalService.run_install(uuid.UUID(pid)))
+    drain_with_stub()
+    row = get_proposal(client, world.headers, pid)
+    assert row["state"] == "installing" and _steps(row)[0] == ("link", "running")
+    assert [p for p in list_agent_plugins(client, world.headers, world.agent_id) if p["plugin_id"] == plugins[name]["id"]] == []
+
+    # ── Phase 2: a repeated final transition ──────────────────────────
+    other = f"dismiss-{_tag()}"
+    _m, more = _plugins(client, h, {other: {}}, plugin_files(other))
+    pid2 = agent_propose(client, world, _ref(more[other]))["proposal_id"]
+    proposal_action(client, world.headers, pid2, "dismiss")
+    drain_with_stub()
+    count = len(continuation_messages(list_messages(client, world.headers, world.session_id)))
+    with create_session() as session:
+        row = session.get(CapabilityProposal, uuid.UUID(pid2))
+        _run(CapabilityProposalService._transition(session, row, "dismissed"))
+    drain_with_stub()
+    assert len(continuation_messages(list_messages(client, world.headers, world.session_id))) == count
+
+
+def test_install_refuses_after_the_policy_turns_on_hooks_off(
+    client: TestClient, db: Session, superuser_token_headers: dict[str, str]
+) -> None:
+    """A proposed hooks plugin: plugin_hooks switched off later -> install 409 ``not_allowed``."""
+    h = superuser_token_headers
+    world = capability_world(client, db, h)
+    hooked = f"hooked-{_tag()}"
+    _market, plugins = _plugins(client, h, {hooked: {}}, plugin_files(hooked, extra={
+        f"plugins/{hooked}/hooks/hooks.json": '{"hooks": {"PreToolUse": []}}',
+    }))
+    set_agent_proposals(client, h, "auto_allowed", addons_plugin_hooks=True)
+    try:
+        pid = agent_propose(client, world, _ref(plugins[hooked]))["proposal_id"]
+        set_agent_proposals(client, h, "auto_allowed", addons_plugin_hooks=False)
+        r = proposal_action(client, world.headers, pid, "install", expected_status=409)
+        assert r.json()["detail"]["code"] == "not_allowed"
+        assert get_proposal(client, world.headers, pid)["state"] == "proposed"
+    finally:
+        set_agent_proposals(client, h, "auto_allowed", addons_plugin_hooks=True)

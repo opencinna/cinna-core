@@ -237,6 +237,13 @@ class CapabilityProposalService:
         body: AgentCapabilityProposeRequest,
     ) -> AgentCapabilityProposeResult:
         chat = cls.check_session(db, agent=agent, owner=owner, session_id=body.session_id)
+        # Serialises parallel proposes for one session, so the open-proposal
+        # and auto-install caps are counted against committed rows.
+        db.exec(
+            select(ChatSession)
+            .where(ChatSession.id == chat.id)
+            .with_for_update(key_share=True)
+        ).first()
         config = ServerConfigService.get_or_create(db)
         source, _, _ = body.ref.partition(":")
         proposal = CapabilityProposal(
@@ -424,7 +431,9 @@ class CapabilityProposalService:
     ) -> CapabilityProposal:
         statement = select(CapabilityProposal).where(CapabilityProposal.id == proposal_id)
         if lock:
-            statement = statement.with_for_update()
+            statement = statement.with_for_update().execution_options(
+                populate_existing=True
+            )
         proposal = db.exec(statement).first()
         if proposal is None or proposal.user_id != user.id:
             raise _http(404, "not_found", "Proposal not found.")
@@ -483,6 +492,13 @@ class CapabilityProposalService:
                 422,
                 "source_not_trustable",
                 "Addons from this source can't be installed without asking.",
+            )
+        found = CapabilitySearchService.find(db, user, proposal.ref)
+        if found is not None and cls._policy_forbids(config, found):
+            raise _http(
+                409,
+                "not_allowed",
+                f"{item.title} can't be installed under the current server policy.",
             )
         live = CapabilitySearchService.resolve(db, user, proposal.ref, runs_on="cloud")
         if live is None:
@@ -577,6 +593,13 @@ class CapabilityProposalService:
             user_id=user.id,
             link_id=uuid.UUID(link_id),
         )
+        # ``uninstall`` commits, which drops the row lock: a concurrent undo
+        # may have finished meanwhile. Re-lock and transition only once.
+        proposal = cls._owned(db, user, proposal_id, lock=True)
+        if proposal.state != "ready":
+            return cls.to_public(ServerConfigService.get_or_create(db), proposal)
+        # ``undone`` follows the ``ready`` continuation and posts its own.
+        proposal.continuation_message_id = None
         await cls._transition(db, proposal, "undone")
         return cls.to_public(ServerConfigService.get_or_create(db), proposal)
 
@@ -665,9 +688,18 @@ class CapabilityProposalService:
                 str(s.get("credential_id")) == wanted for s in proposal.signin or []
             ):
                 continue
+            # The OAuth callback races the user's Refresh: lock, then re-check.
+            locked = db.exec(
+                select(CapabilityProposal)
+                .where(CapabilityProposal.id == proposal.id)
+                .with_for_update()
+                .execution_options(populate_existing=True)
+            ).first()
             agent = db.get(Agent, proposal.agent_id)
-            if agent is not None:
-                await cls._recheck_signin(db, proposal, agent=agent, owner=owner)
+            if locked is None or locked.state != "needs_signin" or agent is None:
+                db.rollback()
+                continue
+            await cls._recheck_signin(db, locked, agent=agent, owner=owner)
 
     @classmethod
     async def handle_stream_ended(cls, event_data: dict[str, Any]) -> None:
@@ -704,8 +736,8 @@ class CapabilityProposalService:
         ``turn_ended``: called from a stream-end handler, which may run before
         the session's own handler clears ``interaction_status``.
         """
-        if proposal_id in cls._running:
-            return
+        # ``_running`` only tells ``_expire_stale`` this process is on it; who
+        # may run is decided by the claim in ``_run_install``.
         cls._running.add(proposal_id)
         try:
             with create_session() as db:
@@ -717,8 +749,8 @@ class CapabilityProposalService:
     async def _run_install(
         cls, db: Session, proposal_id: uuid.UUID, *, turn_ended: bool
     ) -> None:
-        proposal = db.get(CapabilityProposal, proposal_id)
-        if proposal is None or proposal.state != "installing":
+        proposal = cls._lock_installing(db, proposal_id, wait=turn_ended)
+        if proposal is None:
             return
         chat = db.get(ChatSession, proposal.session_id)
         agent = db.get(Agent, proposal.agent_id)
@@ -730,6 +762,13 @@ class CapabilityProposalService:
             db.refresh(chat)
             if chat.interaction_status != "":
                 return  # a STREAM_* end handler picks it up
+            # The turn may have ended while the wait was written: re-lock
+            # rather than act on the earlier read.
+            proposal = cls._lock_installing(db, proposal_id)
+            if proposal is None:
+                return
+        if not cls._claim(db, proposal):
+            return
         if any(s.get("step") == "wait_turn" for s in proposal.progress or []):
             await cls._step(db, proposal, "wait_turn", "done")
 
@@ -749,6 +788,46 @@ class CapabilityProposalService:
             await cls._fail(
                 db, proposal, "install_failed", "The install could not be completed."
             )
+
+    @staticmethod
+    def _lock_installing(
+        db: Session, proposal_id: uuid.UUID, *, wait: bool = False
+    ) -> CapabilityProposal | None:
+        """The row, locked, when it is ``installing``; ``None`` if another holds it.
+
+        ``wait`` blocks instead of skipping a locked row: the stream-end runner
+        must not vanish while the waiting runner briefly holds the lock.
+        """
+        proposal = db.exec(
+            select(CapabilityProposal)
+            .where(CapabilityProposal.id == proposal_id)
+            .with_for_update(skip_locked=not wait)
+            .execution_options(populate_existing=True)
+        ).first()
+        if proposal is None or proposal.state != "installing":
+            db.rollback()
+            return None
+        return proposal
+
+    @classmethod
+    def _claim(cls, db: Session, proposal: CapabilityProposal) -> bool:
+        """Move the first real step ``pending`` -> ``running``; False if taken.
+
+        Done under the row lock, so exactly one runner (in any worker) wins;
+        a retry resets the steps to ``pending``.
+        """
+        progress = [dict(s) for s in proposal.progress or []]
+        first = next((s for s in progress if s.get("step") != "wait_turn"), None)
+        if first is None:
+            db.rollback()
+            return False
+        if first.get("status") != "pending":
+            db.rollback()
+            return False
+        first["status"] = "running"
+        proposal.progress = progress
+        cls._save(db, proposal)
+        return True
 
     @classmethod
     async def _install_addon(
@@ -783,13 +862,16 @@ class CapabilityProposalService:
             message_prefix="Capability installed.",
             on_step=on_step,
         )
+        # The sync names a plugin by its link's snapshot name (a catalog skill
+        # included), which is what the install just wrote.
+        own_name = result.link.snapshot_plugin_name or item.name
         # Only this item's own failure fails the proposal; another plugin
         # failing in the same sync is that plugin's problem.
         failed = next(
             (
                 r
                 for r in response.plugin_results
-                if r.status == "failed" and r.plugin_name == item.name
+                if r.status == "failed" and r.plugin_name == own_name
             ),
             None,
         )
@@ -1104,9 +1186,11 @@ class CapabilityProposalService:
         cls, db: Session, proposal: CapabilityProposal, state: str
     ) -> None:
         """Set ``state``, post the continuation for a final state, commit, emit."""
+        if proposal.state == state:
+            return
         proposal.state = state
         start_stream = False
-        if state in CONTINUATION_STATES:
+        if state in CONTINUATION_STATES and proposal.continuation_message_id is None:
             start_stream = cls._post_continuation(db, proposal)
         cls._save(db, proposal)
         await cls._emit(db, proposal)
