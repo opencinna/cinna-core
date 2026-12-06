@@ -4,6 +4,8 @@ Agent-env streaming stub matching the AgentEnvConnector interface.
 StubAgentEnvConnector returns preconfigured SSE events and tracks calls.
 Follows the same pattern as StubSMTPConnector / StubIMAPConnector.
 """
+import asyncio
+import functools
 import uuid
 
 
@@ -143,6 +145,12 @@ class ScriptedAgentEnvConnector:
     the lead agent's session) yield a simple fallback response. This prevents
     infinite cascading during ``drain_tasks()``. Use ``fallback_call_count``
     to verify how many times the fallback path was taken.
+
+    **Inside a request** (an A2A ``message/stream`` runs the turn on the
+    TestClient's own event-loop thread): pass ``call_in_thread=True``. A
+    TestClient call can't be made from that thread ("This method cannot be
+    called from the event loop thread"), so each tool call runs in an executor
+    thread while the stream awaits it.
     """
 
     def __init__(
@@ -152,7 +160,9 @@ class ScriptedAgentEnvConnector:
         steps: list[dict],
         model: str = "claude-haiku-4-5-20251001",
         fallback_text: str = "Acknowledged.",
+        call_in_thread: bool = False,
     ):
+        self.call_in_thread = call_in_thread
         self.client = client
         self.auth_headers = auth_headers
         self.steps = steps
@@ -188,11 +198,19 @@ class ScriptedAgentEnvConnector:
                     tool_name = step.get("tool_name", "unknown_tool")
 
                     if method == "POST":
-                        r = self.client.post(endpoint, headers=self.auth_headers, json=json_body)
+                        call = functools.partial(
+                            self.client.post, endpoint, headers=self.auth_headers, json=json_body
+                        )
                     elif method == "GET":
-                        r = self.client.get(endpoint, headers=self.auth_headers, params=params)
+                        call = functools.partial(
+                            self.client.get, endpoint, headers=self.auth_headers, params=params
+                        )
                     else:
                         raise ValueError(f"Unsupported method: {method}")
+                    if self.call_in_thread:
+                        r = await asyncio.get_running_loop().run_in_executor(None, call)
+                    else:
+                        r = call()
 
                     result = {
                         "endpoint": endpoint,

@@ -222,6 +222,8 @@ tests/
     agent_details.py       # GET /agents/{id}/details wrapper; resets the Details cache's process-global 30 s rate limiter
     message.py             # get_messages_by_role(), list_messages()
     knowledge_source.py    # create/get/list/update/delete/enable/disable_knowledge_source()
+    knowledge_article.py   # connected_knowledge_source(), insert_knowledge_article() (documented DB seam),
+                           #   patched_query_embedding() — no real embedding calls
 ```
 
 ## Unit Tests (`tests/unit/`)

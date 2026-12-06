@@ -20,5 +20,6 @@ Auto-generated from OpenAPI spec. Tag: `agent-capabilities`
   - `session_id`: uuid (required)
   - `ref`: string (required)
   - `reason`: string (required)
+  - `brief`: string | null
 
 ---

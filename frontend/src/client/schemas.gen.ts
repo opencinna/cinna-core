@@ -8674,6 +8674,19 @@ export const AgentCapabilityProposeRequestSchema = {
             maxLength: 300,
             minLength: 1,
             title: 'Reason'
+        },
+        brief: {
+            anyOf: [
+                {
+                    type: 'string',
+                    maxLength: 1000,
+                    minLength: 1
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Brief'
         }
     },
     type: 'object',
@@ -8753,7 +8766,7 @@ export const AgentCapabilitySearchRequestSchema = {
                 {
                     items: {
                         type: 'string',
-                        enum: ['plugin', 'skill', 'mcp']
+                        enum: ['plugin', 'skill', 'mcp', 'knowledge', 'agent']
                     },
                     type: 'array'
                 },
@@ -8788,6 +8801,13 @@ export const AgentCapabilitySearchResultSchema = {
         count: {
             type: 'integer',
             title: 'Count'
+        },
+        warnings: {
+            items: {
+                type: 'string'
+            },
+            type: 'array',
+            title: 'Warnings'
         }
     },
     type: 'object',
@@ -18181,6 +18201,31 @@ export const CLITokensPublicSchema = {
     title: 'CLITokensPublic'
 } as const;
 
+export const CapabilityActRequestSchema = {
+    properties: {
+        action: {
+            type: 'string',
+            enum: ['install', 'connect', 'finish_setup', 'open', 'use_in_chat', 'delegate', 'install_agent'],
+            title: 'Action'
+        },
+        remember_source: {
+            anyOf: [
+                {
+                    type: 'string',
+                    enum: ['agent', 'user']
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Remember Source'
+        }
+    },
+    type: 'object',
+    required: ['action'],
+    title: 'CapabilityActRequest'
+} as const;
+
 export const CapabilityAddSchema = {
     properties: {
         type: {
@@ -18191,11 +18236,72 @@ export const CapabilityAddSchema = {
         name: {
             type: 'string',
             title: 'Name'
+        },
+        transport: {
+            anyOf: [
+                {
+                    type: 'string',
+                    enum: ['stdio', 'http', 'sse']
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Transport'
         }
     },
     type: 'object',
     required: ['type', 'name'],
     title: 'CapabilityAdd'
+} as const;
+
+export const CapabilityAgentInfoSchema = {
+    properties: {
+        sub_kind: {
+            type: 'string',
+            enum: ['catalog_agent', 'discoverable_agent', 'own_agent'],
+            title: 'Sub Kind'
+        },
+        agent_id: {
+            anyOf: [
+                {
+                    type: 'string',
+                    format: 'uuid'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Agent Id'
+        },
+        bundle_id: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Bundle Id'
+        },
+        connector_id: {
+            anyOf: [
+                {
+                    type: 'string',
+                    format: 'uuid'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Connector Id'
+        }
+    },
+    type: 'object',
+    required: ['sub_kind'],
+    title: 'CapabilityAgentInfo',
+    description: 'What an ``agent`` row points at; one id is set per ``sub_kind``.'
 } as const;
 
 export const CapabilityCredentialSchema = {
@@ -18262,7 +18368,7 @@ export const CapabilityItemSchema = {
         },
         kind: {
             type: 'string',
-            enum: ['plugin', 'skill', 'mcp'],
+            enum: ['plugin', 'skill', 'mcp', 'knowledge', 'agent'],
             title: 'Kind'
         },
         name: {
@@ -18326,12 +18432,94 @@ export const CapabilityItemSchema = {
             type: 'boolean',
             title: 'Runs Code',
             default: false
+        },
+        agent: {
+            anyOf: [
+                {
+                    '$ref': '#/components/schemas/CapabilityAgentInfo'
+                },
+                {
+                    type: 'null'
+                }
+            ]
+        },
+        web_url: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Web Url'
         }
     },
     type: 'object',
     required: ['ref', 'kind', 'name', 'title', 'publisher', 'source'],
     title: 'CapabilityItem',
     description: "A search row without the per-agent fields: the proposal's snapshot."
+} as const;
+
+export const CapabilityKnowledgeArticlePublicSchema = {
+    properties: {
+        id: {
+            type: 'string',
+            format: 'uuid',
+            title: 'Id'
+        },
+        title: {
+            type: 'string',
+            title: 'Title'
+        },
+        description: {
+            type: 'string',
+            title: 'Description'
+        },
+        content: {
+            type: 'string',
+            title: 'Content'
+        },
+        file_path: {
+            type: 'string',
+            title: 'File Path'
+        },
+        tags: {
+            items: {
+                type: 'string'
+            },
+            type: 'array',
+            title: 'Tags'
+        },
+        source: {
+            '$ref': '#/components/schemas/CapabilityKnowledgeArticleSource'
+        },
+        web_url: {
+            type: 'string',
+            title: 'Web Url'
+        }
+    },
+    type: 'object',
+    required: ['id', 'title', 'description', 'content', 'file_path', 'source', 'web_url'],
+    title: 'CapabilityKnowledgeArticlePublic',
+    description: `\`\`GET /capabilities/knowledge-articles/{id}\`\`: the full article, uncapped.`
+} as const;
+
+export const CapabilityKnowledgeArticleSourceSchema = {
+    properties: {
+        id: {
+            type: 'string',
+            format: 'uuid',
+            title: 'Id'
+        },
+        name: {
+            type: 'string',
+            title: 'Name'
+        }
+    },
+    type: 'object',
+    required: ['id', 'name'],
+    title: 'CapabilityKnowledgeArticleSource'
 } as const;
 
 export const CapabilityPolicySchema = {
@@ -18450,6 +18638,36 @@ export const CapabilityProposalPublicSchema = {
         reason: {
             type: 'string',
             title: 'Reason'
+        },
+        action: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Action'
+        },
+        brief: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Brief'
+        },
+        actions: {
+            items: {
+                type: 'string',
+                enum: ['install', 'connect', 'finish_setup', 'open', 'use_in_chat', 'delegate', 'install_agent']
+            },
+            type: 'array',
+            title: 'Actions'
         },
         refusal: {
             anyOf: [
@@ -18581,7 +18799,7 @@ export const CapabilityRowSchema = {
         },
         kind: {
             type: 'string',
-            enum: ['plugin', 'skill', 'mcp'],
+            enum: ['plugin', 'skill', 'mcp', 'knowledge', 'agent'],
             title: 'Kind'
         },
         name: {
@@ -18646,6 +18864,27 @@ export const CapabilityRowSchema = {
             title: 'Runs Code',
             default: false
         },
+        agent: {
+            anyOf: [
+                {
+                    '$ref': '#/components/schemas/CapabilityAgentInfo'
+                },
+                {
+                    type: 'null'
+                }
+            ]
+        },
+        web_url: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Web Url'
+        },
         installed_state: {
             anyOf: [
                 {
@@ -18661,7 +18900,7 @@ export const CapabilityRowSchema = {
         actions: {
             items: {
                 type: 'string',
-                enum: ['install', 'connect', 'finish_setup']
+                enum: ['install', 'connect', 'finish_setup', 'open', 'use_in_chat', 'delegate', 'install_agent']
             },
             type: 'array',
             title: 'Actions'
@@ -18687,6 +18926,13 @@ export const CapabilitySearchPublicSchema = {
         },
         policy: {
             '$ref': '#/components/schemas/CapabilityPolicy'
+        },
+        warnings: {
+            items: {
+                type: 'string'
+            },
+            type: 'array',
+            title: 'Warnings'
         }
     },
     type: 'object',
@@ -18741,7 +18987,7 @@ export const CapabilitySourceSchema = {
     properties: {
         type: {
             type: 'string',
-            enum: ['marketplace', 'catalog', 'mcp_directory'],
+            enum: ['marketplace', 'catalog', 'mcp_directory', 'knowledge_source', 'agent_catalog', 'agent_connector', 'own_agents'],
             title: 'Type'
         },
         id: {
@@ -18767,7 +19013,7 @@ export const CapabilitySourceTrustCreateSchema = {
     properties: {
         scope: {
             type: 'string',
-            enum: ['agent', 'user'],
+            enum: ['agent', 'user', 'local_agent'],
             title: 'Scope'
         },
         agent_id: {
@@ -18781,6 +19027,18 @@ export const CapabilitySourceTrustCreateSchema = {
                 }
             ],
             title: 'Agent Id'
+        },
+        local_agent_id: {
+            anyOf: [
+                {
+                    type: 'string',
+                    format: 'uuid'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Local Agent Id'
         },
         source_id: {
             type: 'string',
@@ -18802,7 +19060,7 @@ export const CapabilitySourceTrustPublicSchema = {
         },
         scope: {
             type: 'string',
-            enum: ['agent', 'user'],
+            enum: ['agent', 'user', 'local_agent'],
             title: 'Scope'
         },
         agent_id: {
@@ -18816,6 +19074,18 @@ export const CapabilitySourceTrustPublicSchema = {
                 }
             ],
             title: 'Agent Id'
+        },
+        local_agent_id: {
+            anyOf: [
+                {
+                    type: 'string',
+                    format: 'uuid'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Local Agent Id'
         },
         agent_name: {
             anyOf: [
@@ -18862,6 +19132,13 @@ export const CapabilitySourceTrustsPublicSchema = {
         },
         policy: {
             '$ref': '#/components/schemas/CapabilityPolicy'
+        },
+        supported_scopes: {
+            items: {
+                type: 'string'
+            },
+            type: 'array',
+            title: 'Supported Scopes'
         }
     },
     type: 'object',
@@ -20544,6 +20821,43 @@ export const CheckUpdatesResponseSchema = {
     required: ['pending_update', 'installed_revision_number', 'latest_revision_number', 'last_update_status', 'last_sync_at', 'update_mode'],
     title: 'CheckUpdatesResponse',
     description: 'Response of ``POST /agents/{agent_id}/check-updates``.'
+} as const;
+
+export const CliCapabilitySearchRequestSchema = {
+    properties: {
+        q: {
+            type: 'string',
+            maxLength: 200,
+            minLength: 1,
+            title: 'Q'
+        },
+        kinds: {
+            anyOf: [
+                {
+                    items: {
+                        type: 'string',
+                        enum: ['plugin', 'skill', 'mcp', 'knowledge', 'agent']
+                    },
+                    type: 'array'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Kinds'
+        },
+        limit: {
+            type: 'integer',
+            maximum: 50,
+            minimum: 1,
+            title: 'Limit',
+            default: 10
+        }
+    },
+    type: 'object',
+    required: ['q'],
+    title: 'CliCapabilitySearchRequest',
+    description: `\`\`POST /cli/agents/{agent_id}/capabilities/search\`\`.`
 } as const;
 
 export const CliGitCoordinatesSchema = {

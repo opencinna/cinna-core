@@ -165,6 +165,8 @@ Defined at module level in `backend/app/services/a2a/a2a_event_mapper.py`; impor
 | `CONTENT_KIND_TOOL` | `"tool"` | Value for `tool` events (tool-call narration) |
 | `CONTENT_KIND_TOOL_RESULT` | `"tool_result"` | Value for `tool_result_delta` events (CLI stdout/stderr from `/run:*` commands and LLM-side tool result chunks) |
 | `CONTENT_KIND_NOTICE` | `"notice"` | Value for platform-emitted informational text — not part of the agent response. Used by the env-activation hint in `a2a_request_handler.handle_message_stream`; ephemeral (not persisted, not replayed via `GetTask`) |
+| `CONTENT_KIND_CAPABILITY_PROPOSAL` | `"capability_proposal"` | Value for a capability proposal part (`TextPart` "Proposed: <title>" / "Proposal refused: <title>"); carries `PROPOSAL_ID_KEY` (`"cinna.proposal_id"`). Built by `build_capability_proposal_part(proposal_id, title, state)` / `capability_proposal_parts(proposals)` |
+| `SYSTEM_NOTICE_KEY` | `"cinna.system_notice"` | `Message.metadata` key on a `[Cinna]` user row: the stored `system_notice` dict `{kind, proposal_id, state, action, title, item_kind}` |
 | `CONTENT_KIND_COMMAND_RESULT` | `"command_result"` | Value for the terminal `completed` status event's message when the inbound request matched a platform slash command (e.g. `/files`, `/agent-status`). Set in `a2a_request_handler.handle_message_stream` on the `command_executed` branch — the agent stream does not run in that case |
 | `TOOL_STREAM_KEY` | `"cinna.tool_stream"` | Metadata key for stdout/stderr classification; present only on tool_result parts |
 | `TOOL_STREAM_STDOUT` | `"stdout"` | Default stream value; used when the underlying event omits a `stream` field or emits an unknown value |
@@ -173,6 +175,13 @@ Defined at module level in `backend/app/services/a2a/a2a_event_mapper.py`; impor
 | `CONTENT_KIND_FILE` | `"file"` | Value for `attachment` events (agent-authored file delivered as a native `FilePart`). The part is a `FilePart(FileWithUri)`, not a `TextPart`. Carries additional file-specific metadata keys: `cinna.file_id` (platform UUID), `cinna.file_name` (display filename), `cinna.file_mime` (sniffed MIME), `cinna.file_size` (bytes). `FileWithUri.uri` is a signed 1-hour download URL. See [agent_message_attachments_tech.md](../../../agents/agent_file_management/agent_message_attachments_tech.md) for the full part-contract table. |
 
 Metadata is always placed on `TextPart.metadata` (for text parts) or `FilePart.metadata` (for file parts), never on `Message.metadata`, because a history-replay `Message` can contain parts of mixed kinds.
+
+#### Capability proposal parts, notices and session mode
+
+- History: `DatabaseTaskStore._proposals_by_message` (one query via `CapabilityProposalService.by_message`) feeds `convert_session_messages_to_a2a(..., proposals_by_message=...)`; `_with_proposal_parts` places each proposal part after the first unmatched tool part whose `cinna.tool_name` ends in `capabilities_propose` and whose `cinna.tool_input.ref` equals the proposal ref, else at the end of the row. `system_notice` on a user row becomes `cinna.system_notice`.
+- Stream: `A2AStreamEventHandler` sets `_saw_propose` on a `tool` event for `capabilities_propose`; on `done`, `stream_completed`, `error` or `interrupted` it emits once a non-final `working` status update (`create_parts_status_update`) with the proposals created since the handler started (loaded in a thread, best effort), before the final event.
+- Pickup: no new endpoint; `tasks/get` reports `working` while the server-started continuation turn runs (pending `[Cinna]` row or running interaction status). `tasks/resubscribe` has no handler.
+- `configuration.mode`: `A2ARequestHandler._remember_requested_mode(params)` (called by `message/send` and `message/stream`) stores it; `_extra_session_kwargs()` returns `{"mode": ...}` when it is `building` or `conversation` (`SESSION_MODES`), merged into the kwargs for `ChannelIngestionService`, so it applies to a **new** session only. Gate: `api/routes/a2a.py` rejects (`-32004`, "Access token does not allow '<mode>' mode") when an A2A access token is used and `AccessTokenService.can_use_mode` is false for `configuration.mode` (default `conversation`); a building-mode token may use both. Requests authenticated another way (user JWT) are not mode-gated. `ExternalA2AContextHandler._extra_session_kwargs` returns only `session_owner_id`, so the external surface ignores `mode`.
 
 ### A2A Task Store
 **File:** `backend/app/services/a2a/a2a_task_store.py`

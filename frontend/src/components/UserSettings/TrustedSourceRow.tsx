@@ -17,9 +17,14 @@ import { TRUSTED_SOURCES_QUERY_KEY } from "@/utils/capabilities"
 
 /** The fact that tells two rows for one source apart. */
 export function trustScopeLabel(row: CapabilitySourceTrustPublic): string {
-  return row.scope === "user"
-    ? "All my agents"
-    : `${row.agent_name || "One agent"} only`
+  if (row.scope === "user") return "All my agents"
+  if (row.scope === "local_agent") {
+    // The short id is what tells two machines' rows apart.
+    return row.local_agent_id
+      ? `An agent on your computer · ${row.local_agent_id.slice(0, 8)}`
+      : "An agent on your computer"
+  }
+  return `${row.agent_name || "One agent"} only`
 }
 
 /**
@@ -58,7 +63,14 @@ export function TrustedSourceRow({
       }
       title={row.source_name}
       meta={scope}
-      flags={<RowInfo facts={[added && `Added ${added}`]} />}
+      flags={
+        <RowInfo
+          facts={[
+            added && `Added ${added}`,
+            row.local_agent_id && `Agent id ${row.local_agent_id}`,
+          ]}
+        />
+      }
     >
       {revoke.isPending ? (
         <PendingSlot label="Revoking…" />

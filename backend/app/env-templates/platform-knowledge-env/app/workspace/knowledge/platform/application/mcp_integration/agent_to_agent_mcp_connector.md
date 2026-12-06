@@ -224,6 +224,7 @@ Disconnect (agent2agent `mcp_provider` — auto-cleanup):
 - **[Agent Plugins](../../agents/agent_plugins/agent_plugins_tech.md)** — the plugin-declared-MCP-server merge is the direct template for credential-declared MCP servers; namespaced keys prevent collision.
 - **[Agent REST API](../../agents/agent_api/agent_api.md)** — producer/consumer + connect-helper + connection-is-a-credential + Automatic Credentials grouping + workspace-stamp + sharing pattern is the same architecture. **Divergence on disconnect semantics**: `agent_api` records the consumer only via `AgentCredentialLink` (no consumer column, no auto-delete on unlink). Agent2agent MCP provider credentials intentionally diverge — they record the consumer in a dedicated column and auto-delete the credential on any disconnect trigger — because an MCP pair connection is a stricter one-to-one binding than an `agent_api` connection.
 
+- **[Capability Discovery](../capability_discovery/capability_discovery.md)** — a shared agent found by a building agent is offered as a card whose Connect action runs `MCPProviderService.connect_to_agent`.
 - **[Account CLI Workspace](../../application/cinna_cli_integration/account_cli_workspace.md)** — `cinna connect mcp --producer P --consumer C` wraps `MCPProviderService.connect_to_agent` via `POST /api/v1/cli/account/connect/mcp`; `GET /account/connect/mcp/discoverable` is the account-token-accessible passthrough that maps producer agent name → connector_id.
 
 ---

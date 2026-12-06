@@ -28,6 +28,7 @@ from app.services.sessions.message_service import (
     MessageService,
 )
 from app.services.a2a.a2a_event_mapper import A2AEventMapper
+from app.services.addons.capability_proposal_service import CapabilityProposalService
 from app.services.sessions.active_streaming_manager import active_streaming_manager
 from app.services.sessions.stream_heartbeat import TURN_ABORTED_META_KEY
 from app.services.sessions.stream_processor import is_session_lock_held
@@ -309,7 +310,20 @@ class DatabaseTaskStore:
         messages = MessageService.get_last_n_messages(db, session_id, n=1000)
 
         # Delegate to A2AEventMapper for conversion
-        return A2AEventMapper.convert_session_messages_to_a2a(messages, session_id)
+        return A2AEventMapper.convert_session_messages_to_a2a(
+            messages,
+            session_id,
+            proposals_by_message=self._proposals_by_message(db, messages),
+        )
+
+    @staticmethod
+    def _proposals_by_message(
+        db: DbSession, messages: list[SessionMessage]
+    ) -> dict[UUID, list]:
+        """Capability proposals of the agent rows, in one query (P2 §6)."""
+        return CapabilityProposalService.by_message(
+            db, (m.id for m in messages if m.role == "agent")
+        )
 
     def get_task_with_limited_history(
         self,
@@ -341,7 +355,10 @@ class DatabaseTaskStore:
 
                 # Convert to A2A messages via mapper
                 history = A2AEventMapper.convert_session_messages_to_a2a(
-                    messages, session.id, live_stream=live_stream,
+                    messages,
+                    session.id,
+                    live_stream=live_stream,
+                    proposals_by_message=self._proposals_by_message(db, messages),
                 )
 
                 # Get state via service layer

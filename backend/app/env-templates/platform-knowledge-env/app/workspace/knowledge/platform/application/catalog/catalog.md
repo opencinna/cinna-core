@@ -150,6 +150,8 @@ row. It replaces the former admin team library page.
 
 
 
+- [Capability Discovery](../capability_discovery/capability_discovery.md): a catalog agent the user has not installed can be proposed as a card; its Install action installs the bundle as a new agent.
+
 ## Changelog
 
 - User groups: grants accept a group principal (`use` / `edit` only); see [User Groups](../user_groups/user_groups.md).

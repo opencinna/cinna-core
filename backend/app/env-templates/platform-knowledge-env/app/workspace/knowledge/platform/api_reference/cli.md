@@ -74,6 +74,23 @@ Auto-generated from OpenAPI spec. Tag: `cli`
 
 ---
 
+## POST `/api/v1/cli/agents/{agent_id}/capabilities/search`
+**Search Agent Capabilities**
+
+> Not available via `cinna api` (excluded_path).
+
+**Path parameters:**
+- `agent_id`: uuid
+
+**Request body** (`CliCapabilitySearchRequest`):
+  - `q`: string (required)
+  - `kinds`: array | null
+  - `limit`: integer
+
+**Response:** `CapabilitySearchPublic`
+
+---
+
 ## GET `/api/v1/cli/git-coordinates`
 **Cli Git Coordinates**
 

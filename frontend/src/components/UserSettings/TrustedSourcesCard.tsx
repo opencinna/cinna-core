@@ -26,7 +26,8 @@ export function TrustedSourcesCard() {
   const [sheetOpen, setSheetOpen] = useState(false)
   const { data, isLoading, isError, error, refetch } = useQuery({
     queryKey: TRUSTED_SOURCES_QUERY_KEY,
-    queryFn: () => CapabilitiesService.listTrustedSources(),
+    queryFn: () =>
+      CapabilitiesService.listTrustedSources({ includeLocalAgents: true }),
   })
   const rows = data?.data ?? []
   const policyOff =

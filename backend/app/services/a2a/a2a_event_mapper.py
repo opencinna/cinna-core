@@ -5,11 +5,13 @@ This module provides utilities for mapping internal streaming events
 (from MessageService) to A2A protocol event format for SSE streaming.
 Each emitted TextPart carries vendor-namespaced metadata identifying
 its content kind — agent-generated (``text``, ``thinking``, ``tool``,
-``tool_result``) or platform-generated (``notice``, ``command_result``).
+``tool_result``) or platform-generated (``notice``, ``command_result``,
+``capability_proposal``).
 
 All A2A protocol mapping logic is centralized here.
 """
 import logging
+from collections.abc import Iterable
 from typing import Any
 from uuid import UUID, uuid4
 from datetime import UTC, datetime
@@ -26,7 +28,7 @@ from a2a.types import (
 )
 
 from app.core.config import settings
-from app.models import SessionMessage
+from app.models import CapabilityProposal, SessionMessage
 from app.services.environments.agent_workspace_token_service import (
     AgentWorkspaceTokenService,
 )
@@ -70,6 +72,15 @@ CONTENT_KIND_NOTICE = "notice"
 CONTENT_KIND_COMMAND_RESULT = "command_result"
 # Agent-authored file attachment delivered as a native A2A FilePart.
 CONTENT_KIND_FILE = "file"
+# A capability proposal card: a TextPart ("Proposed: <title>") whose
+# ``cinna.proposal_id`` names the proposal to fetch with the user token.
+CONTENT_KIND_CAPABILITY_PROPOSAL = "capability_proposal"
+PROPOSAL_ID_KEY = "cinna.proposal_id"
+# Message-level metadata of a ``[Cinna]`` user row: the stored
+# ``system_notice`` ({kind, proposal_id, state, action, title, item_kind}).
+SYSTEM_NOTICE_KEY = "cinna.system_notice"
+# Tool names ending in this are the agent's ``capabilities_propose`` call.
+CAPABILITY_PROPOSE_TOOL_SUFFIX = "capabilities_propose"
 
 # Metadata keys carried on an attachment FilePart (vendor-namespaced), so A2A
 # clients can render the file without parsing the surrounding narration.
@@ -215,6 +226,85 @@ def _parts_from_stream_events(streaming_events: list[dict], session_id: str) -> 
         parts.append(Part(root=TextPart(text=content, metadata=part_metadata)))
 
     return parts
+
+
+def is_capability_propose_tool(tool_name: str | None) -> bool:
+    """True for the agent's ``capabilities_propose`` tool, under any MCP prefix."""
+    return bool(tool_name) and tool_name.endswith(CAPABILITY_PROPOSE_TOOL_SUFFIX)
+
+
+def build_capability_proposal_part(
+    proposal_id: UUID, title: str | None, state: str
+) -> Part:
+    """The A2A part of one capability proposal (P2 §6).
+
+    ``title`` comes from the server-resolved item, never the agent's text;
+    a ``not_found`` refusal has no item and reads "a capability".
+    """
+    name = title or "a capability"
+    text = f"Proposal refused: {name}" if state == "refused" else f"Proposed: {name}"
+    return Part(
+        root=TextPart(
+            text=text,
+            metadata={
+                CONTENT_KIND_KEY: CONTENT_KIND_CAPABILITY_PROPOSAL,
+                PROPOSAL_ID_KEY: str(proposal_id),
+            },
+        )
+    )
+
+
+def capability_proposal_parts(proposals: Iterable[CapabilityProposal]) -> list[Part]:
+    """One part per proposal, in the order given."""
+    return [
+        build_capability_proposal_part(
+            p.id, (p.item or {}).get("title"), p.state
+        )
+        for p in proposals
+    ]
+
+
+def _is_propose_part_for(part: Part, ref: str) -> bool:
+    root = part.root
+    if not isinstance(root, TextPart):
+        return False
+    metadata = root.metadata or {}
+    if metadata.get(CONTENT_KIND_KEY) != CONTENT_KIND_TOOL:
+        return False
+    if not is_capability_propose_tool(metadata.get(TOOL_NAME_KEY)):
+        return False
+    tool_input = metadata.get(TOOL_INPUT_KEY)
+    return isinstance(tool_input, dict) and tool_input.get("ref") == ref
+
+
+def _with_proposal_parts(
+    parts: list[Part], proposals: list[CapabilityProposal]
+) -> list[Part]:
+    """Each proposal's part right after the first unmatched propose tool part
+    with its ref; appended to the end of the row when there is none."""
+    after: dict[int, list[Part]] = {}
+    tail: list[Part] = []
+    used: set[int] = set()
+    for proposal in proposals:
+        [part] = capability_proposal_parts([proposal])
+        index = next(
+            (
+                i
+                for i, candidate in enumerate(parts)
+                if i not in used and _is_propose_part_for(candidate, proposal.ref)
+            ),
+            None,
+        )
+        if index is None:
+            tail.append(part)
+        else:
+            used.add(index)
+            after.setdefault(index, []).append(part)
+    placed: list[Part] = []
+    for i, part in enumerate(parts):
+        placed.append(part)
+        placed.extend(after.get(i, []))
+    return placed + tail
 
 
 def _question_events(streaming_events: list[dict]) -> list[dict]:
@@ -669,6 +759,7 @@ class A2AEventMapper:
         messages: list[SessionMessage],
         session_id: UUID,
         live_stream: dict | None = None,
+        proposals_by_message: dict[UUID, list[CapabilityProposal]] | None = None,
     ) -> list[Message]:
         """
         Convert a list of SessionMessage objects to A2A Message format.
@@ -690,6 +781,9 @@ class A2AEventMapper:
             live_stream: In-memory buffer of the session's active stream
                 (``active_streaming_manager.get_stream_events``). Its events
                 are merged into the in-progress agent row, on copies.
+            proposals_by_message: Capability proposals by the agent row
+                (``message_id``) they were made in, oldest first; each adds a
+                ``capability_proposal`` part to that row.
 
         Returns:
             List of A2A Message objects
@@ -716,6 +810,9 @@ class A2AEventMapper:
             parts = A2AEventMapper._build_parts_for_session_message(
                 msg, role, events_override=events_override,
             )
+            proposals = (proposals_by_message or {}).get(msg.id)
+            if msg.role == "agent" and proposals:
+                parts = _with_proposal_parts(parts, proposals)
 
             message_metadata: dict[str, Any] = {}
             if msg.role == "agent":
@@ -724,6 +821,9 @@ class A2AEventMapper:
                 client_message_id = stored_metadata.get("client_message_id")
                 if client_message_id:
                     message_metadata[CLIENT_MESSAGE_ID_KEY] = client_message_id
+                system_notice = stored_metadata.get("system_notice")
+                if isinstance(system_notice, dict):
+                    message_metadata[SYSTEM_NOTICE_KEY] = system_notice
 
             a2a_message = Message(
                 messageId=str(msg.id),

@@ -22,6 +22,7 @@ Scenarios:
 
 Unit coverage of the env client / bridge: tests/unit/test_cinna_capabilities_parity.py.
 """
+import json
 import uuid
 
 from fastapi.testclient import TestClient
@@ -40,12 +41,19 @@ from tests.utils.capabilities import (
     CAPABILITIES,
     agent_search,
     capability_world,
+    create_a2a_connector,
     plugin_files,
     plugin_marketplace,
+    publish_catalog_agent,
     row_named,
     search_capabilities,
 )
 from tests.utils.credential import update_credential
+from tests.utils.knowledge_article import (
+    connected_knowledge_source,
+    insert_knowledge_article,
+    patched_query_embedding,
+)
 from tests.utils.llm_plugin import (
     cinna_plugin_files,
     claude_repo,
@@ -57,7 +65,7 @@ from tests.utils.llm_plugin import (
     stubbed_plugin_fetch,
     sync_marketplace,
 )
-from tests.utils.skill_catalog import make_developer
+from tests.utils.skill_catalog import make_agent_with_env, make_developer
 
 
 def _tok() -> str:
@@ -120,7 +128,7 @@ def test_search_ranks_per_token_and_matches_the_directory_for_one_token(
     assert row["ref"].startswith("core-mcp-directory:")
     assert row["kind"] == "mcp" and row["installed_state"] is None
     assert row["actions"] == ["connect"]
-    assert row["adds"] == [{"type": "mcp_server", "name": exact}]
+    assert row["adds"] == [{"type": "mcp_server", "name": exact, "transport": "http"}]
 
     # ── Phase 2: stopwords and short tokens are dropped ───────────────
     assert _names(search_capabilities(client, h, q=f"connect the {t} integration a")) == expected
@@ -202,7 +210,7 @@ def test_search_hides_invisible_and_non_runnable_rows_and_resolve_agrees(
     assert _names(cloud) == [shown]
     shown_row = cloud["data"][0]
     assert shown_row["kind"] == "plugin" and shown_row["actions"] == ["install"]
-    assert {"type": "command", "name": "go"} in shown_row["adds"]
+    assert {"type": "command", "name": "go", "transport": None} in shown_row["adds"]
     # The marketplace owner (superuser) sees the private one too.
     assert set(_names(search_capabilities(client, h, q=t))) == {shown, hidden}
 
@@ -337,7 +345,7 @@ def test_env_route_checks_the_session_and_reads_only_its_own_agent(
 
     # ── Phase 1-2 ─────────────────────────────────────────────────────
     result = agent_search(client, a, t)
-    assert set(result) == {"data", "count"}
+    assert set(result) == {"data", "count", "warnings"}
     assert [r["name"] for r in result["data"]] == [name] and result["count"] == 1
     assert result["data"][0]["installed_state"] == "not_installed"
     assert agent_search(client, b, t)["data"][0]["installed_state"] == "installed"
@@ -362,3 +370,169 @@ def test_env_route_checks_the_session_and_reads_only_its_own_agent(
     # A user token is not an env token.
     r = client.post(f"{AGENT_CAPABILITIES}/search", headers=a.headers, json={"session_id": a.session_id, "q": t})
     assert r.status_code in (401, 403)
+
+
+# ── Phase 2 (docs/plans/capability_discovery_p2_plan.md §2, §7, §12 T1) ──────
+
+
+def test_knowledge_rows_join_when_named_or_for_long_queries_and_fail_soft(
+    client: TestClient, db: Session, superuser_token_headers: dict[str, str]
+) -> None:
+    """
+    1. No accessible source: a long query makes no embedding call, no warning.
+    2. ``kinds=knowledge,agent`` is accepted; an unknown kind's 422 lists all five.
+    3. Knowledge joins when named, or with kinds omitted and q >= 3 chars:
+       q="ab" and ``kinds=plugin`` make no embedding call.
+    4. kinds omitted: at most 3 knowledge rows; named: up to ``limit``.
+    5. An embedding failure: ``warnings ["knowledge_unavailable"]``, no
+       knowledge rows, the agent row still there.
+    """
+    h = superuser_token_headers
+    _, dev_h = make_developer(client, h)
+    t = _tok()
+    make_agent_with_env(client, dev_h, f"{t}-helper")
+
+    # ── Phase 1: nothing to search, nothing embedded ──────────────────
+    with patched_query_embedding() as embed:
+        empty = search_capabilities(client, dev_h, q=f"{t} invoices")
+    assert embed.call_count == 0
+    assert empty["warnings"] == []
+    assert [r["kind"] for r in empty["data"]] == ["agent"]
+
+    source = connected_knowledge_source(client, h)
+    articles = [
+        insert_knowledge_article(db, source["id"], title=f"Invoice guide {i}") for i in range(4)
+    ]
+
+    # ── Phase 2: kinds validation ─────────────────────────────────────
+    with patched_query_embedding():
+        both = search_capabilities(client, dev_h, q=t, kinds="knowledge,agent")
+    assert {r["kind"] for r in both["data"]} == {"knowledge", "agent"}
+    bad = search_capabilities(client, dev_h, q=t, kinds="plugin,nope", expected_status=422)
+    assert bad["detail"]["code"] == "invalid_input"
+    assert "plugin, skill, mcp, knowledge, agent" in bad["detail"]["message"]
+
+    # ── Phase 3: when knowledge joins ─────────────────────────────────
+    with patched_query_embedding() as embed:
+        short = search_capabilities(client, dev_h, q="ab")
+        plugin_only = search_capabilities(client, dev_h, q=f"{t} invoices", kinds="plugin")
+        assert embed.call_count == 0
+        omitted = search_capabilities(client, dev_h, q=f"{t} invoices")
+        assert embed.call_count == 1
+        named = search_capabilities(client, dev_h, q="ab", kinds="knowledge")
+        assert embed.call_count == 2
+    assert all(r["kind"] != "knowledge" for r in short["data"] + plugin_only["data"])
+
+    # ── Phase 4: the cap applies only when kinds is omitted ───────────
+    knowledge = [r for r in omitted["data"] if r["kind"] == "knowledge"]
+    assert len(knowledge) == 3
+    assert {r["ref"] for r in knowledge} <= {f"knowledge:{a}" for a in articles}
+    assert omitted["warnings"] == []
+    assert sorted(r["ref"] for r in named["data"]) == sorted(f"knowledge:{a}" for a in articles)
+
+    # ── Phase 5: fail-soft ────────────────────────────────────────────
+    with patched_query_embedding(fail=True) as embed:
+        failed = search_capabilities(client, dev_h, q=f"{t} invoices")
+        failed_named = search_capabilities(client, dev_h, q=t, kinds="knowledge")
+    assert embed.call_count == 2
+    assert failed["warnings"] == ["knowledge_unavailable"]
+    assert [r["name"] for r in failed["data"]] == [f"{t}-helper"]
+    assert failed_named == {
+        "data": [], "count": 0, "policy": failed["policy"], "warnings": ["knowledge_unavailable"],
+    }
+
+
+def test_merge_is_round_robin_and_adds_carry_the_mcp_transport(
+    client: TestClient, db: Session, superuser_token_headers: dict[str, str]
+) -> None:
+    """
+    1. Two directory rows, two agent rows, four knowledge rows for one query:
+       directory -> agent -> knowledge in turn, knowledge cut at 3; ``limit``
+       cuts the merged list.
+    2. ``adds[].transport``: an mcp entry (http), a plugin's MCP components
+       (http and stdio), ``null`` on a non-MCP add.
+    """
+    h = superuser_token_headers
+    _, dev_h = make_developer(client, h)
+    t = _tok()
+    stdio_cfg = {"command": "npx", "args": ["x"]}
+    files = {
+        **plugin_files(f"{t}-pa", extra={f"plugins/{t}-pa/.mcp.json": json.dumps(
+            {"mcpServers": {"web": {"url": "https://web.example.com/mcp"}, "fs": stdio_cfg}}
+        )}),
+        **plugin_files(f"{t}-pb"),
+    }
+    plugin_marketplace(client, h, {f"{t}-pa": {}, f"{t}-pb": {}}, files)
+    for suffix in ("aa", "ab"):
+        make_agent_with_env(client, dev_h, f"{t}-{suffix}")
+    source = connected_knowledge_source(client, h)
+    for i in range(4):
+        insert_knowledge_article(db, source["id"], title=f"Article {i}")
+
+    # ── Phase 1: round-robin ──────────────────────────────────────────
+    with patched_query_embedding():
+        merged = search_capabilities(client, dev_h, q=t)
+        cut = search_capabilities(client, dev_h, q=t, limit=4)
+    assert [r["kind"] for r in merged["data"]] == [
+        "plugin", "agent", "knowledge", "plugin", "agent", "knowledge", "knowledge",
+    ]
+    assert cut["data"] == merged["data"][:4] and cut["count"] == 4
+
+    # ── Phase 2: transport ────────────────────────────────────────────
+    pa = row_named(merged, f"{t}-pa")
+    servers = {a["name"]: a["transport"] for a in pa["adds"] if a["type"] == "mcp_server"}
+    assert servers == {"web": "http", "fs": "stdio"}
+    assert {"type": "command", "name": "go", "transport": None} in pa["adds"]
+    create_mcp_entry(client, h, mcp_http_body(f"{t}-srv"))
+    mcp_row = row_named(search_capabilities(client, dev_h, q=t, kinds="mcp"), f"{t}-srv")
+    assert mcp_row["adds"] == [{"type": "mcp_server", "name": f"{t}-srv", "transport": "http"}]
+
+
+def test_resolve_dispatches_each_new_prefix_and_hides_inaccessible_articles(
+    client: TestClient, db: Session, superuser_token_headers: dict[str, str]
+) -> None:
+    """
+    ``/resolve`` for ``knowledge:``, ``agent:``, ``agent-connector:`` and
+    ``catalog-agent:`` refs; a private article, an unknown article, a bad id
+    and another user's agent -> 404 ``not_found``.
+    """
+    h = superuser_token_headers
+    world = capability_world(client, db, h)
+    _, other_h = make_developer(client, h)
+    t = _tok()
+    own_id, _ = make_agent_with_env(client, world.headers, f"{t}-own")
+    stranger_agent, _ = make_agent_with_env(client, other_h, f"{t}-stranger")
+    public = connected_knowledge_source(client, h)
+    private = connected_knowledge_source(client, h, access_level="private")
+    visible = insert_knowledge_article(db, public["id"], title=f"{t} visible")
+    hidden = insert_knowledge_article(db, private["id"], title=f"{t} hidden")
+    shared_id, _ = make_agent_with_env(client, other_h, f"{t}-shared")
+    connector = create_a2a_connector(client, other_h, shared_id, allowed_user_ids=[world.owner_id])
+    bundle_id = publish_catalog_agent(client, other_h, f"{t}-catalog")
+
+    def resolve(ref: str, status: int = 200, **params) -> dict:
+        r = client.get(f"{CAPABILITIES}/resolve", headers=world.headers, params={"ref": ref, **params})
+        assert r.status_code == status, (ref, r.text)
+        return r.json()
+
+    knowledge = resolve(f"knowledge:{visible}")
+    assert knowledge["kind"] == "knowledge" and knowledge["title"] == f"{t} visible"
+    own = resolve(f"agent:{own_id}", agent_id=world.agent_id)
+    assert own["agent"]["sub_kind"] == "own_agent" and own["actions"] == ["delegate"]
+    shared = resolve(f"agent-connector:{connector['id']}", agent_id=world.agent_id)
+    assert shared["agent"]["sub_kind"] == "discoverable_agent"
+    assert (shared["installed_state"], shared["actions"]) == ("not_installed", ["connect"])
+    catalog = resolve(f"catalog-agent:{bundle_id}")
+    assert catalog["agent"] == {
+        "sub_kind": "catalog_agent", "agent_id": None, "bundle_id": bundle_id, "connector_id": None,
+    }
+    assert catalog["actions"] == ["install_agent"]
+
+    for ref in (
+        f"knowledge:{hidden}", f"knowledge:{uuid.uuid4()}", "knowledge:not-a-uuid",
+        f"agent:{stranger_agent}", "agent:not-a-uuid", f"agent-connector:{uuid.uuid4()}",
+        f"catalog-agent:{uuid.uuid4().hex}",
+    ):
+        assert resolve(ref, 404)["detail"]["code"] == "not_found", ref
+    # The proposing agent itself is never a delegation target.
+    assert resolve(f"agent:{world.agent_id}", 404, agent_id=world.agent_id)["detail"]["code"] == "not_found"

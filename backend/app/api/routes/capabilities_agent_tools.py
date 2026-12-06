@@ -15,6 +15,7 @@ from collections.abc import Callable, Coroutine
 from typing import Any
 
 from fastapi import APIRouter, Request, Response
+from fastapi.concurrency import run_in_threadpool
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from fastapi.routing import APIRoute
@@ -85,7 +86,9 @@ async def agent_capabilities_search(
         )
     except CapabilityToolError as e:
         return _tool_error(e.code, e.message)
-    result = CapabilitySearchService.search(
+    # Knowledge rows make a synchronous embedding call.
+    result = await run_in_threadpool(
+        CapabilitySearchService.search,
         db,
         ctx.owner,
         q=body.q,
@@ -94,7 +97,9 @@ async def agent_capabilities_search(
         runs_on="cloud",
         limit=body.limit,
     )
-    payload = AgentCapabilitySearchResult(data=result.data, count=result.count)
+    payload = AgentCapabilitySearchResult(
+        data=result.data, count=result.count, warnings=result.warnings
+    )
     return JSONResponse(content=payload.model_dump(mode="json"), headers=_NO_STORE)
 
 

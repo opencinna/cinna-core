@@ -25,6 +25,7 @@ from fastapi import (
     WebSocket,
     status,
 )
+from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import (
     FileResponse,
     JSONResponse,
@@ -49,6 +50,10 @@ from app.api.routes.artifacts import (
     zip_download_response as artifact_zip_response,
 )
 from app.models import Message
+from app.models.addons.capabilities import (
+    CapabilitySearchPublic,
+    CliCapabilitySearchRequest,
+)
 from app.models.artifacts.artifact import ArtifactPublished
 from app.models.artifacts.artifact_link import ArtifactLinkCreate, ArtifactLinkCreated
 from app.models.agent_api.agent_api_token import (
@@ -131,6 +136,7 @@ from app.models.mcp.mcp_provider import (
     MCPProviderConnectionResponse,
 )
 from app.models.users.user_workspace import UserWorkspacesPublic
+from app.services.addons.capability_search_service import CapabilitySearchService
 from app.services.cli.account_api_proxy_policy import ApiProxyDenied
 from app.services.cli.account_api_proxy_service import AccountApiProxyService
 from app.services.cli.account_cli_service import (
@@ -487,6 +493,36 @@ async def search_knowledge(
         topic=body.topic,
     )
     return {"results": results}
+
+
+@router.post(
+    "/agents/{agent_id}/capabilities/search", response_model=CapabilitySearchPublic
+)
+async def search_agent_capabilities(
+    agent_id: uuid.UUID,
+    body: CliCapabilitySearchRequest,
+    db: SessionDep,
+    cli_ctx: CLIContextDep,
+) -> Any:
+    """
+    Capabilities for the CLI token's agent: the same rows as
+    `GET /capabilities/search`, with `installed_state` set for this agent.
+
+    403 when the token is scoped to another agent. A user-driven search, so
+    the agent-proposal switch does not filter it.
+    """
+    _verify_cli_agent_scope(cli_ctx, agent_id)
+    # Knowledge rows make a synchronous embedding call.
+    return await run_in_threadpool(
+        CapabilitySearchService.search,
+        db,
+        cli_ctx.user,
+        q=body.q,
+        kinds=list(body.kinds) if body.kinds else None,
+        agent=cli_ctx.agent,
+        runs_on="cloud",
+        limit=body.limit,
+    )
 
 
 # ── Git Versioning Discovery (CLI token auth) ────────────────────────────────

@@ -32,6 +32,7 @@ from app.services.cli.account_api_proxy_policy import (
     _segment_prefix_match,
     assert_api_proxy_allowed,
     redact_response,
+    route_refusal,
 )
 from app.services.cli.account_api_proxy_service import AccountApiProxyService
 
@@ -360,6 +361,14 @@ class TestDefaultAllow:
 
     def test_input_tasks_allowed(self) -> None:
         _allowed("POST", f"{_BASE}/input-tasks")
+
+    def test_capabilities_search_allowed(self) -> None:
+        # Capability discovery P2 §3: the account CLI reaches the search
+        # through the proxy; a denylist change must fail here.
+        assert route_refusal("GET", "/capabilities/search") is None
+        assert route_refusal("GET", "capabilities/resolve") is None
+        assert route_refusal("GET", "capabilities/knowledge-articles/abc") is None
+        _allowed("GET", f"{_BASE}/capabilities/search")
 
 
 # ────────────────────────────────────────────────────────────────────────────

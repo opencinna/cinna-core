@@ -6,22 +6,31 @@ import { getErrorMessage } from "@/utils"
 import { invalidateAddons } from "@/utils/addons"
 import { apiErrorCode } from "@/utils/apiErrorCode"
 import {
+  ACTION_PENDING_LABEL,
   capabilityProposalsQueryKey,
+  type PrimaryAction,
   putCapabilityProposal,
   TRUSTED_SOURCES_QUERY_KEY,
 } from "@/utils/capabilities"
 
 export type ProposalAction =
-  | { kind: "install"; remember?: "agent" | "user" }
+  | { kind: "act"; action: PrimaryAction; remember?: "agent" | "user" }
   | { kind: "dismiss" }
   | { kind: "retry" }
   | { kind: "skipSignin" }
   | { kind: "refresh" }
   | { kind: "undo" }
 
+type OtherKind = Exclude<ProposalAction["kind"], "act">
+
 /** The clicked button's label while its write is in flight (UI spec S1). */
-export const PENDING_LABEL: Record<ProposalAction["kind"], string> = {
-  install: "Starting install…",
+export function pendingLabel(action: ProposalAction): string {
+  return action.kind === "act"
+    ? ACTION_PENDING_LABEL[action.action]
+    : PENDING_LABEL[action.kind]
+}
+
+const PENDING_LABEL: Record<OtherKind, string> = {
   dismiss: "Dismissing…",
   retry: "Retrying…",
   skipSignin: "Skipping…",
@@ -29,8 +38,21 @@ export const PENDING_LABEL: Record<ProposalAction["kind"], string> = {
   undo: "Removing…",
 }
 
-const FAILURE: Record<ProposalAction["kind"], string> = {
+const ACT_FAILURE: Record<PrimaryAction, string> = {
   install: "Couldn't start the install",
+  connect: "Couldn't start connecting",
+  use_in_chat: "Couldn't share the article",
+  delegate: "Couldn't delegate",
+  install_agent: "Couldn't install the agent",
+}
+
+function failure(action: ProposalAction): string {
+  return action.kind === "act"
+    ? ACT_FAILURE[action.action]
+    : FAILURE[action.kind]
+}
+
+const FAILURE: Record<OtherKind, string> = {
   dismiss: "Couldn't dismiss the proposal",
   retry: "Couldn't retry the install",
   skipSignin: "Couldn't skip the sign-in",
@@ -40,12 +62,12 @@ const FAILURE: Record<ProposalAction["kind"], string> = {
 
 function run(proposalId: string, action: ProposalAction) {
   switch (action.kind) {
-    case "install":
-      return CapabilitiesService.installCapabilityProposal({
+    case "act":
+      return CapabilitiesService.actCapabilityProposal({
         proposalId,
         requestBody: action.remember
-          ? { remember_source: action.remember }
-          : {},
+          ? { action: action.action, remember_source: action.remember }
+          : { action: action.action },
       })
     case "dismiss":
       return CapabilitiesService.dismissCapabilityProposal({ proposalId })
@@ -83,7 +105,7 @@ export function useCapabilityProposalActions(
     mutationFn: (action: ProposalAction) => run(proposal.id, action),
     onSuccess: (updated, action) => {
       putCapabilityProposal(queryClient, updated)
-      if (action.kind === "install" && action.remember) {
+      if (action.kind === "act" && action.remember) {
         void queryClient.invalidateQueries({
           queryKey: TRUSTED_SOURCES_QUERY_KEY,
         })
@@ -117,7 +139,17 @@ export function useCapabilityProposalActions(
         showErrorToast("This source can't be trusted for auto-install")
         return
       }
-      showErrorToast(getErrorMessage(error, FAILURE[action.kind]))
+      if (code === "action_not_available") {
+        showErrorToast("This action isn't available any more")
+        return
+      }
+      if (code === "not_found") {
+        showErrorToast(
+          `${proposal.item?.title || "This item"} is no longer available`,
+        )
+        return
+      }
+      showErrorToast(getErrorMessage(error, failure(action)))
     },
   })
 }

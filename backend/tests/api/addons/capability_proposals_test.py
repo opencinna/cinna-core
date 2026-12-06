@@ -28,6 +28,7 @@ import uuid
 from fastapi.testclient import TestClient
 from sqlmodel import Session
 
+from tests.api.catalog.catalog_helpers import publish_skill_package
 from tests.stubs.agent_env_stub import ScriptedAgentEnvConnector
 from tests.utils.addons import create_mcp_entry, mcp_http_body
 from tests.utils.capabilities import (
@@ -35,6 +36,7 @@ from tests.utils.capabilities import (
     API,
     CAPABILITIES,
     CONTINUATION_PREFIX,
+    act_on_proposal,
     agent_propose,
     agent_search,
     capability_world,
@@ -47,6 +49,7 @@ from tests.utils.capabilities import (
     plugin_marketplace,
     proposal_action,
     recorded_proposal_events,
+    search_capabilities,
     set_agent_proposals,
 )
 from tests.utils.credential import update_credential
@@ -64,7 +67,7 @@ from tests.utils.skill_catalog import make_developer
 PUBLIC_KEYS = {
     "id", "session_id", "message_id", "agent_id", "ref", "kind", "state", "auto", "item",
     "reason", "refusal", "progress", "signin", "outcome", "error", "can_undo",
-    "can_remember_source", "created_at", "updated_at",
+    "can_remember_source", "created_at", "updated_at", "action", "brief", "actions",
 }
 FILLED_TOKEN = {
     "api_token_type": "bearer",
@@ -258,6 +261,7 @@ def test_proposed_install_reaches_ready_with_one_continuation(
     )
     assert notice["message_metadata"]["system_notice"] == {
         "kind": "capability_proposal", "proposal_id": pid, "state": "ready", "title": name,
+        "action": "install", "item_kind": "plugin",
     }
     assert "SECRET-REASON" not in notice["content"]
     # The continuation started the agent's next turn.
@@ -376,6 +380,7 @@ def test_dismiss_posts_a_continuation_and_invalid_transitions_are_409(
     )
     assert notice["message_metadata"]["system_notice"] == {
         "kind": "capability_proposal", "proposal_id": pid, "state": "dismissed", "title": name,
+        "action": None, "item_kind": "plugin",
     }
     assert len(stub.stream_calls) == 1
     for action in ("install", "dismiss", "retry", "skip-signin", "refresh", "undo"):
@@ -406,7 +411,7 @@ def test_a_failed_install_posts_its_continuation_and_retry_runs_again(
     assert failed["error"]["code"] and failed["error"]["message"]
     assert ("link", "failed") in _steps(failed)
     [notice] = continuation_messages(list_messages(client, world.headers, world.session_id))
-    assert notice["content"] == f"[Cinna] Installing {name} failed: {failed['error']['message']}."
+    assert notice["content"] == f"[Cinna] Installing {name} failed: {failed['error']['message'].rstrip('.')}."
     assert notice["message_metadata"]["system_notice"]["state"] == "failed"
 
     retried = proposal_action(client, world.headers, pid, "retry").json()
@@ -440,7 +445,7 @@ def test_install_refuses_an_item_that_changed_since_it_was_proposed(
     refreshed = get_proposal(client, world.headers, pid)
     assert refreshed["state"] == "proposed"
     assert refreshed["item"]["digest"] and refreshed["item"]["digest"] != before
-    assert {"type": "command", "name": "more"} in refreshed["item"]["adds"]
+    assert {"type": "command", "name": "more", "transport": None} in refreshed["item"]["adds"]
     assert [e["item"]["digest"] for e in events()] == [refreshed["item"]["digest"]]
 
     assert proposal_action(client, world.headers, pid, "install").json()["state"] == "installing"
@@ -569,7 +574,9 @@ def test_a_cleared_interaction_status_resumes_waiting_installs() -> None:
     session to the capability stream-end handler."""
     from unittest.mock import AsyncMock, patch
 
-    from app.services.addons.capability_proposal_service import CapabilityProposalService
+    from app.services.addons.capability_proposal_service import (
+        CapabilityProposalService,
+    )
     from app.services.sessions.session_service import SessionService
 
     session_id = uuid.uuid4()
@@ -590,7 +597,9 @@ def test_a_late_oauth_callback_after_refresh_posts_no_second_continuation(
     """
     from app.core.db import create_session
     from app.models.credentials.credential import Credential
-    from app.services.addons.capability_proposal_service import CapabilityProposalService
+    from app.services.addons.capability_proposal_service import (
+        CapabilityProposalService,
+    )
 
     h = superuser_token_headers
     world = capability_world(client, db, h)
@@ -626,7 +635,9 @@ def test_a_repeated_transition_and_a_claimed_install_are_no_ops(
     """
     from app.core.db import create_session
     from app.models.addons.capabilities import CapabilityProposal
-    from app.services.addons.capability_proposal_service import CapabilityProposalService
+    from app.services.addons.capability_proposal_service import (
+        CapabilityProposalService,
+    )
 
     h = superuser_token_headers
     world = capability_world(client, db, h)
@@ -680,3 +691,82 @@ def test_install_refuses_after_the_policy_turns_on_hooks_off(
         assert get_proposal(client, world.headers, pid)["state"] == "proposed"
     finally:
         set_agent_proposals(client, h, "auto_allowed", addons_plugin_hooks=True)
+
+
+def test_actions_per_kind_and_act_runs_the_v1_install(
+    client: TestClient, db: Session, superuser_token_headers: dict[str, str]
+) -> None:
+    """
+    docs/plans/capability_discovery_p2_plan.md §4.1-4.2, §12 T5.
+
+    1. ``actions``: plugin and skill [install], mcp [connect]; a ``not_found``
+       refusal (no item) has none.
+    2. ``act`` validation: another kind's action and ``open`` -> 422
+       ``action_not_available``; an unknown action -> 422; still proposed.
+    3. ``act install`` on a plugin is the v1 install: same steps, ready, the
+       continuation, ``system_notice.action`` "install".
+    4. ``/install`` on an mcp item stores ``action`` "connect"; ``act connect``
+       on another one does the same.
+    """
+    h = superuser_token_headers
+    world = capability_world(client, db, h)
+    tag = _tag()
+    name = f"act-{tag}"
+    _market, plugins = _plugins(client, h, {name: {}}, plugin_files(name))
+    mcp_a = create_mcp_entry(client, h, mcp_http_body(f"srv-a-{tag}"))
+    mcp_b = create_mcp_entry(client, h, mcp_http_body(f"srv-b-{tag}"))
+    _, pub_h = make_developer(client, h)
+    skill = f"sk-{tag}"
+    publish_skill_package(client, pub_h, skill, visibility="public")
+    skill_ref = search_capabilities(client, world.headers, q=skill, kinds="skill")["data"][0]["ref"]
+
+    # ── Phase 1: actions per kind ─────────────────────────────────────
+    pids = {
+        "plugin": agent_propose(client, world, _ref(plugins[name]))["proposal_id"],
+        "skill": agent_propose(client, world, skill_ref)["proposal_id"],
+        "mcp_a": agent_propose(client, world, f"core-mcp-directory:{mcp_a['id']}")["proposal_id"],
+        "mcp_b": agent_propose(client, world, f"core-mcp-directory:{mcp_b['id']}")["proposal_id"],
+    }
+    expected = {"plugin": ["install"], "skill": ["install"], "mcp_a": ["connect"], "mcp_b": ["connect"]}
+    for key, pid in pids.items():
+        row = get_proposal(client, world.headers, pid)
+        assert row["state"] == "proposed", (key, row)
+        assert row["actions"] == expected[key] and row["action"] is None and row["brief"] is None, key
+    ghost = agent_propose(client, world, f"core-marketplace:{uuid.uuid4()}")
+    assert get_proposal(client, world.headers, ghost["proposal_id"])["actions"] == []
+
+    # ── Phase 2: act validation ───────────────────────────────────────
+    for action in ("connect", "open", "use_in_chat", "delegate", "install_agent"):
+        r = act_on_proposal(client, world.headers, pids["plugin"], action, expected_status=422)
+        assert r.json()["detail"] == {
+            "code": "action_not_available", "message": f"{action} is not available for this proposal.",
+        }
+    r = act_on_proposal(client, world.headers, pids["mcp_a"], "install", expected_status=422)
+    assert r.json()["detail"]["code"] == "action_not_available"
+    act_on_proposal(client, world.headers, pids["plugin"], "teleport", expected_status=422)
+    r = client.post(f"{CAPABILITIES}/proposals/{pids['plugin']}/act", headers=world.headers, json={})
+    assert r.status_code == 422
+    assert get_proposal(client, world.headers, pids["plugin"])["state"] == "proposed"
+
+    # ── Phase 3: act install == the v1 install ────────────────────────
+    accepted = act_on_proposal(client, world.headers, pids["plugin"], "install").json()
+    assert accepted["state"] == "installing" and accepted["action"] == "install"
+    assert _steps(accepted) == [("link", "pending"), ("credentials", "pending"), ("env_sync", "pending")]
+    drain_with_stub()
+    ready = get_proposal(client, world.headers, pids["plugin"])
+    assert ready["state"] == "ready" and ready["action"] == "install"
+    [notice] = continuation_messages(list_messages(client, world.headers, world.session_id))
+    assert notice["content"].startswith(f"[Cinna] The user installed {name} ")
+    assert notice["message_metadata"]["system_notice"]["action"] == "install"
+    act_on_proposal(client, world.headers, pids["plugin"], "install", expected_status=409)
+
+    # ── Phase 4: mcp stores "connect" by either route ─────────────────
+    via_alias = proposal_action(client, world.headers, pids["mcp_a"], "install").json()
+    assert via_alias["action"] == "connect" and _steps(via_alias) == [("connect", "pending")]
+    via_act = act_on_proposal(client, world.headers, pids["mcp_b"], "connect").json()
+    assert via_act["action"] == "connect" and _steps(via_act) == [("connect", "pending")]
+    drain_with_stub()
+    for key in ("mcp_a", "mcp_b"):
+        settled = get_proposal(client, world.headers, pids[key])
+        assert settled["state"] in ("ready", "needs_signin"), settled
+        assert settled["action"] == "connect"

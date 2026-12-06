@@ -1,10 +1,16 @@
-"""Capability search (plan §1): the addons directory index, ranked per token.
+"""Capability search (plan §1, P2 §2): directory, agent and knowledge rows.
 
-Reuses :meth:`AddonDirectoryService.index_for` (the cached per-user index),
-keeps only ``ready`` rows a target can run, ranks them with
-:meth:`AddonDirectoryService.rank_terms` and maps each to a
+Directory rows (plugin, skill, mcp) reuse :meth:`AddonDirectoryService.index_for`
+(the cached per-user index), keep only ``ready`` rows a target can run, rank
+them with :meth:`AddonDirectoryService.rank_terms` and map each to a
 :class:`CapabilityRow`. With an agent, each row also says whether the agent
 already carries it and what the next action is.
+
+``agent`` rows come from :class:`CapabilityAgentSource` and ``knowledge`` rows
+from :class:`CapabilityKnowledgeSource`. The three lists are merged
+round-robin (directory, agent, knowledge) and cut at ``limit``. Knowledge
+search makes a synchronous embedding call: async routes call
+:meth:`CapabilitySearchService.search` through ``run_in_threadpool``.
 """
 from __future__ import annotations
 
@@ -12,7 +18,7 @@ import logging
 import uuid
 from dataclasses import dataclass
 
-from sqlmodel import Session, select
+from sqlmodel import Session
 
 from app.models.addons.capabilities import (
     CapabilityAdd,
@@ -27,8 +33,6 @@ from app.models.addons.capabilities import (
 from app.models.addons.directory import DirectoryEntry, DirectoryMcpInstall
 from app.models.agents.addons import AddonPublic, AgentAddonsPublic
 from app.models.agents.agent import Agent
-from app.models.credentials.credential import Credential, CredentialType
-from app.models.credentials.link_models import AgentCredentialLink
 from app.models.users.user import User
 from app.services.addons.addon_directory_service import (
     CATALOG_SOURCE_ID,
@@ -36,13 +40,29 @@ from app.services.addons.addon_directory_service import (
     AddonDirectoryService,
     _Indexed,
 )
+from app.services.addons.capability_agent_source import (
+    CapabilityAgentSource,
+    is_agent_ref,
+    linked_mcp_endpoints,
+    normalise_url,
+)
+from app.services.addons.capability_knowledge_source import (
+    CapabilityKnowledgeSource,
+    is_knowledge_ref,
+)
 from app.services.server_config.server_config_service import ServerConfigService
 
 logger = logging.getLogger(__name__)
 
 DEFAULT_LIMIT = 10
 MAX_LIMIT = 50
+#: Directory kinds (v1).
 ALL_KINDS: tuple[str, ...] = ("plugin", "skill", "mcp")
+NEW_KINDS: tuple[str, ...] = ("knowledge", "agent")
+#: With ``kinds`` omitted, knowledge joins only for a query this long (D9) …
+KNOWLEDGE_MIN_QUERY = 3
+#: … and brings at most this many rows (E6).
+KNOWLEDGE_DEFAULT_CAP = 3
 
 
 @dataclass(frozen=True)
@@ -77,7 +97,55 @@ class CapabilitySearchService:
         runs_on: str = "cloud",
         limit: int = DEFAULT_LIMIT,
     ) -> CapabilitySearchPublic:
-        wanted = set(kinds or ALL_KINDS)
+        limit = max(1, min(limit, MAX_LIMIT))
+        wanted = CapabilitySearchService.wanted_kinds(q, kinds)
+        directory = (
+            CapabilitySearchService._directory_rows(
+                session, user, q, wanted, agent=agent, runs_on=runs_on, limit=limit
+            )
+            if wanted & set(ALL_KINDS)
+            else []
+        )
+        agents = (
+            CapabilityAgentSource.search(session, user, q, agent, limit)
+            if "agent" in wanted
+            else []
+        )
+        knowledge: list[CapabilityRow] = []
+        warnings: list[str] = []
+        if "knowledge" in wanted:
+            cap = limit if kinds else min(limit, KNOWLEDGE_DEFAULT_CAP)
+            knowledge, warnings = CapabilityKnowledgeSource.search(session, user, q, cap)
+        data = _round_robin([directory, agents, knowledge], limit)
+        return CapabilitySearchPublic(
+            data=data,
+            count=len(data),
+            policy=CapabilitySearchService.policy(session),
+            warnings=warnings,
+        )
+
+    @staticmethod
+    def wanted_kinds(q: str, kinds: list[str] | None) -> set[str]:
+        """``kinds`` as given; omitted means directory + agent, plus knowledge
+        for a query of at least :data:`KNOWLEDGE_MIN_QUERY` characters."""
+        if kinds:
+            return set(kinds)
+        wanted = set(ALL_KINDS) | {"agent"}
+        if len(q.strip()) >= KNOWLEDGE_MIN_QUERY:
+            wanted.add("knowledge")
+        return wanted
+
+    @staticmethod
+    def _directory_rows(
+        session: Session,
+        user: User,
+        q: str,
+        wanted: set[str],
+        *,
+        agent: Agent | None,
+        runs_on: str,
+        limit: int,
+    ) -> list[CapabilityRow]:
         rows = [
             row
             for row in AddonDirectoryService.index_for(session, user)
@@ -87,13 +155,8 @@ class CapabilitySearchService:
         ]
         by_ref = {ref_of(row.entry): row for row in rows}
         ranked = AddonDirectoryService.rank_terms([row.entry for row in rows], q)
-        page = [by_ref[ref_of(entry)] for entry in ranked[: max(1, min(limit, MAX_LIMIT))]]
-        data = CapabilitySearchService.rows_for(session, user, page, agent=agent)
-        return CapabilitySearchPublic(
-            data=data,
-            count=len(data),
-            policy=CapabilitySearchService.policy(session),
-        )
+        page = [by_ref[ref_of(entry)] for entry in ranked[:limit]]
+        return CapabilitySearchService.rows_for(session, user, page, agent=agent)
 
     @staticmethod
     def find(session: Session, user: User, ref: str) -> ResolvedCapability | None:
@@ -115,7 +178,16 @@ class CapabilitySearchService:
         agent: Agent | None = None,
         runs_on: str = "cloud",
     ) -> CapabilityRow | None:
-        """One row, or ``None`` when ``ref`` is not visible, ready and runnable."""
+        """One row, or ``None`` when ``ref`` is not visible, ready and runnable.
+
+        ``knowledge:`` and agent refs (``agent:``, ``agent-connector:``,
+        ``catalog-agent:``) go to their sources; any other ref is a directory
+        entry.
+        """
+        if is_knowledge_ref(ref):
+            return CapabilityKnowledgeSource.resolve(session, user, ref)
+        if is_agent_ref(ref):
+            return CapabilityAgentSource.resolve(session, user, ref, agent)
         found = CapabilitySearchService.find(session, user, ref)
         if (
             found is None
@@ -215,14 +287,22 @@ class CapabilitySearchService:
     def _adds(entry: DirectoryEntry) -> list[CapabilityAdd]:
         components = entry.components
         if entry.kind == "mcp":
-            return [CapabilityAdd(type="mcp_server", name=entry.name)]
+            install = entry.install
+            transport = (
+                install.mcp.transport if isinstance(install, DirectoryMcpInstall) else None
+            )
+            return [CapabilityAdd(type="mcp_server", name=entry.name, transport=transport)]
         adds: list[CapabilityAdd] = []
         if components is not None:
             adds += [CapabilityAdd(type="skill", name=s.name) for s in components.skills]
             adds += [CapabilityAdd(type="command", name=c) for c in components.commands]
             adds += [CapabilityAdd(type="agent", name=a) for a in components.agents]
             adds += [
-                CapabilityAdd(type="mcp_server", name=m.name)
+                CapabilityAdd(
+                    type="mcp_server",
+                    name=m.name,
+                    transport=m.transport if m.transport in _TRANSPORTS else None,
+                )
                 for m in components.mcp_servers
             ]
             if components.hooks is not None and components.hooks.events:
@@ -254,35 +334,15 @@ class _InstalledStateReader:
         needs_addons = any(row.entry.kind != "mcp" for row in page)
         needs_mcp = any(row.entry.kind == "mcp" for row in page)
         self._addons = self._build_addons() if needs_addons else None
-        self._mcp_endpoints = self._linked_mcp_endpoints() if needs_mcp else set()
+        self._mcp_endpoints = (
+            linked_mcp_endpoints(session, agent) if needs_mcp else set()
+        )
 
     def _build_addons(self) -> AgentAddonsPublic:
         # Local import: the addons projection imports half the plugin stack.
         from app.services.agents.addons_service import AddonsService
 
         return AddonsService.build(self._session, self._agent, self._user)
-
-    def _linked_mcp_endpoints(self) -> set[str]:
-        from app.services.credentials.credentials_service import CredentialsService
-
-        credentials = self._session.exec(
-            select(Credential)
-            .join(AgentCredentialLink, AgentCredentialLink.credential_id == Credential.id)
-            .where(AgentCredentialLink.agent_id == self._agent.id)
-            .where(Credential.type == CredentialType.MCP_PROVIDER)
-            .where(Credential.owner_id == self._agent.owner_id)
-        ).all()
-        endpoints: set[str] = set()
-        for credential in credentials:
-            try:
-                data = CredentialsService.decrypt_credential_data(self._session, credential)
-            except Exception:  # an unreadable row is "not this endpoint"
-                logger.warning("Could not read mcp_provider credential %s", credential.id)
-                continue
-            url = data.get("endpoint_url")
-            if isinstance(url, str):
-                endpoints.add(_normalise_url(url))
-        return endpoints
 
     def state_of(self, entry: DirectoryEntry) -> str:
         if entry.kind == "mcp":
@@ -292,7 +352,7 @@ class _InstalledStateReader:
                 if isinstance(install, DirectoryMcpInstall) and install.mcp.url
                 else None
             )
-            if url and _normalise_url(url) in self._mcp_endpoints:
+            if url and normalise_url(url) in self._mcp_endpoints:
                 return "installed"
             return "not_installed"
         addon = installed_addon_for(self._addons, entry.ref.source, entry.ref.id)
@@ -322,5 +382,17 @@ def installed_addon_for(
     return None
 
 
-def _normalise_url(url: str) -> str:
-    return url.strip().rstrip("/").lower()
+_TRANSPORTS = ("stdio", "http", "sse")
+
+
+def _round_robin(lists: list[list[CapabilityRow]], limit: int) -> list[CapabilityRow]:
+    """One row from each list in turn, each list in its own order, cut at ``limit``."""
+    merged: list[CapabilityRow] = []
+    depth = max((len(rows) for rows in lists), default=0)
+    for i in range(depth):
+        for rows in lists:
+            if i < len(rows):
+                merged.append(rows[i])
+                if len(merged) == limit:
+                    return merged
+    return merged

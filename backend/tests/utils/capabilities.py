@@ -4,6 +4,7 @@
     GET    /capabilities/proposals?session_id=, /{id}       — owner only
     POST   /capabilities/proposals/{id}/<action>            — install, dismiss, retry,
                                                               skip-signin, refresh, undo
+    POST   /capabilities/proposals/{id}/act                 — {action, remember_source?} (P2)
     GET    /capabilities/trusted-sources, DELETE /{id}
     POST   /agent/capabilities/search, /propose             — env token, always HTTP 200
 
@@ -174,6 +175,26 @@ def get_proposal(client: TestClient, headers: dict[str, str], proposal_id: str) 
     return r.json()
 
 
+def act_on_proposal(
+    client: TestClient,
+    headers: dict[str, str],
+    proposal_id: str,
+    action: str,
+    *,
+    remember_source: str | None = None,
+    expected_status: int = 202,
+):
+    """POST ``/capabilities/proposals/{id}/act {action, remember_source?}``; returns the response."""
+    body: dict = {"action": action}
+    if remember_source is not None:
+        body["remember_source"] = remember_source
+    r = client.post(f"{CAPABILITIES}/proposals/{proposal_id}/act", headers=headers, json=body)
+    assert r.status_code == expected_status, (
+        f"act {action}: expected {expected_status}, got {r.status_code}: {r.text}"
+    )
+    return r
+
+
 def proposal_action(
     client: TestClient,
     headers: dict[str, str],
@@ -193,8 +214,10 @@ def proposal_action(
     return r
 
 
-def list_trusted_sources(client: TestClient, headers: dict[str, str]) -> dict:
-    r = client.get(f"{CAPABILITIES}/trusted-sources", headers=headers)
+def list_trusted_sources(client: TestClient, headers: dict[str, str], **params) -> dict:
+    """GET ``/capabilities/trusted-sources``; ``params``: ``agent_id``,
+    ``local_agent_id``, ``include_local_agents``."""
+    r = client.get(f"{CAPABILITIES}/trusted-sources", headers=headers, params=params)
     assert r.status_code == 200, r.text
     payload = r.json()
     assert payload["count"] == len(payload["data"])
@@ -222,12 +245,13 @@ def agent_propose(
     reason: str = "The task needs it.",
     *,
     session_id: str | None = None,
+    brief: str | None = None,
 ) -> dict:
-    r = client.post(
-        f"{AGENT_CAPABILITIES}/propose",
-        headers=world.env_headers,
-        json={"session_id": session_id or world.session_id, "ref": ref, "reason": reason},
-    )
+    """The agent's propose tool; ``brief`` is sent only when given (own_agent rows)."""
+    body: dict = {"session_id": session_id or world.session_id, "ref": ref, "reason": reason}
+    if brief is not None:
+        body["brief"] = brief
+    r = client.post(f"{AGENT_CAPABILITIES}/propose", headers=world.env_headers, json=body)
     assert r.status_code == 200, r.text
     assert r.headers["Cache-Control"] == "no-store"
     return r.json()
@@ -279,3 +303,41 @@ def continuation_messages(messages: list[dict]) -> list[dict]:
         m for m in messages
         if m["role"] == "user" and (m.get("message_metadata") or {}).get("system_notice")
     ]
+
+
+# ── Agent rows (P2 §2) ───────────────────────────────────────────────────
+
+
+def create_a2a_connector(
+    client: TestClient,
+    headers: dict[str, str],
+    agent_id: str,
+    *,
+    allowed_user_ids: list[str] | None = None,
+) -> dict:
+    """An active agent2agent MCP connector on ``agent_id`` (a ``discoverable_agent``
+    for every user in ``allowed_user_ids``)."""
+    r = client.post(
+        f"{API}/agents/{agent_id}/mcp-connectors",
+        headers=headers,
+        json={
+            "name": f"a2a-{uuid.uuid4().hex[:6]}",
+            "mode": "conversation",
+            "is_agent_to_agent": True,
+            "allow_token_access": True,
+            "allowed_user_ids": allowed_user_ids or [],
+        },
+    )
+    assert r.status_code == 200, r.text
+    return r.json()
+
+
+def publish_catalog_agent(client: TestClient, headers: dict[str, str], name: str) -> str:
+    """A new agent published as a public, listed cloud bundle; returns its ``bundle_id``."""
+    from tests.utils.bundle import publish_bundle_and_make_public
+
+    agent_id, _ = make_agent_with_env(client, headers, name)
+    publish_bundle_and_make_public(client, headers, agent_id)
+    r = client.get(f"{API}/agents/{agent_id}", headers=headers)
+    assert r.status_code == 200, r.text
+    return r.json()["bundle_id"]

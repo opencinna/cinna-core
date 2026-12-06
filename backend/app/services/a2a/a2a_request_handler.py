@@ -82,6 +82,8 @@ logger = logging.getLogger(__name__)
 
 # Longest client ``messageId`` kept for dedupe; longer ids are ignored.
 CLIENT_MESSAGE_ID_MAX_LENGTH = 255
+#: ``configuration.mode`` values a new A2A session honours (OQ1 = A).
+SESSION_MODES = frozenset({"building", "conversation"})
 
 
 class A2ARequestError(ValueError):
@@ -133,6 +135,8 @@ class A2ARequestHandler:
         self.a2a_token_payload = a2a_token_payload
         self.access_token_id = access_token_id
         self.backend_base_url = backend_base_url
+        # ``configuration.mode`` of the request being handled (set per call).
+        self._requested_mode: str | None = None
 
     # ------------------------------------------------------------------
     # Hook methods — subclasses override to customize access control
@@ -203,13 +207,24 @@ class A2ARequestHandler:
         """Hook for subclasses to contribute additional session-creation kwargs.
 
         Returned dict is merged into ``extra_session_kwargs`` passed to
-        ``ChannelIngestionService`` on both message/send and message/stream.
-        Default: ``None``. ``ExternalA2AContextHandler`` overrides this to
-        thread ``session_owner_id`` through (the External surface owns
-        sessions under non-owner users for ``external`` / ``identity_mcp``
-        target types).
+        ``ChannelIngestionService`` on both message/send and message/stream;
+        it applies to a new session only. Default: the request's
+        ``configuration.mode`` when it is ``building`` or ``conversation``
+        (the route has already checked it against an A2A token's allowed
+        modes); otherwise ``None`` and the session is ``conversation``.
+        ``ExternalA2AContextHandler`` overrides this to thread
+        ``session_owner_id`` through (the External surface owns sessions
+        under non-owner users for ``external`` / ``identity_mcp`` target
+        types) and does not honour ``mode``.
         """
+        if self._requested_mode in SESSION_MODES:
+            return {"mode": self._requested_mode}
         return None
+
+    def _remember_requested_mode(self, params: dict[str, Any]) -> None:
+        config = params.get("configuration") or {}
+        mode = config.get("mode") if isinstance(config, dict) else None
+        self._requested_mode = mode if isinstance(mode, str) else None
 
     def _session_access_token_id(self) -> Optional[UUID]:
         """``access_token_id`` to pass into ``send_session_message``.
@@ -309,6 +324,7 @@ class A2ARequestHandler:
         """
         message_data = params.get("message", {})
         config = params.get("configuration", {})
+        self._remember_requested_mode(params)
 
         content = self._extract_text_from_parts(message_data.get("parts", []))
         file_ids = self._extract_file_ids_from_message(message_data)
@@ -538,6 +554,7 @@ class A2ARequestHandler:
         )
         from app.services.sessions.stream_event_handlers import A2AStreamEventHandler
 
+        self._remember_requested_mode(params)
         message_data = params.get("message", {})
         content = self._extract_text_from_parts(message_data.get("parts", []))
         file_ids = self._extract_file_ids_from_message(message_data)

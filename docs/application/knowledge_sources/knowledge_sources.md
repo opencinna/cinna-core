@@ -81,6 +81,10 @@ Agents in isolated Docker environments use a **reverse API call pattern** — th
 
 The knowledge tool is **pre-allowed** — agents can use it without requiring user approval for each call.
 
+### Capability discovery rows and the article page
+
+A building-mode agent (and Cinna Desktop, mobile, the CLI) can find articles through capability search and propose one as a card. Rows come from the same embedding search and access rules as the knowledge tool. A user who can read an article's source (not only a superuser) can open it read-only at `/knowledge/$articleId` (route `GET /capabilities/knowledge-articles/{id}`; 404 for a missing or inaccessible article). If the embedding search fails the capability search still succeeds, with a `knowledge_unavailable` warning. See [Capability Discovery](../capability_discovery/capability_discovery.md).
+
 ## Business Rules
 
 ### Status Lifecycle
@@ -206,5 +210,7 @@ Agent (building mode)
 When a source is `shared`, the access card lets an admin add user groups next to individual users (`/knowledge-sources/{id}/shared-groups`, superuser only, idempotent). A group share only takes effect while the access level is `shared`. Removing a member or the group excludes the source from that user's next query; nothing is materialised.
 
 ## Changelog
+
+- Capability discovery rows and the user-facing article page `/knowledge/$articleId`.
 
 - Shared sources can be shared with user groups.

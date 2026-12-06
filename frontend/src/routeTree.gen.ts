@@ -53,6 +53,7 @@ import { Route as CredentialsOauthCallbackRouteImport } from './routes/credentia
 import { Route as LayoutTasksShortCodeRouteImport } from './routes/_layout/tasks/$shortCode'
 import { Route as LayoutTaskTaskIdRouteImport } from './routes/_layout/task/$taskId'
 import { Route as LayoutSessionSessionIdRouteImport } from './routes/_layout/session/$sessionId'
+import { Route as LayoutKnowledgeArticleIdRouteImport } from './routes/_layout/knowledge/$articleId'
 import { Route as LayoutKnowledgeSourceSourceIdRouteImport } from './routes/_layout/knowledge-source/$sourceId'
 import { Route as LayoutDashboardsDashboardIdRouteImport } from './routes/_layout/dashboards/$dashboardId'
 import { Route as LayoutCredentialCredentialIdRouteImport } from './routes/_layout/credential/$credentialId'
@@ -307,6 +308,12 @@ const LayoutSessionSessionIdRoute = LayoutSessionSessionIdRouteImport.update({
   path: '/session/$sessionId',
   getParentRoute: () => LayoutRoute,
 } as any)
+const LayoutKnowledgeArticleIdRoute =
+  LayoutKnowledgeArticleIdRouteImport.update({
+    id: '/knowledge/$articleId',
+    path: '/knowledge/$articleId',
+    getParentRoute: () => LayoutRoute,
+  } as any)
 const LayoutKnowledgeSourceSourceIdRoute =
   LayoutKnowledgeSourceSourceIdRouteImport.update({
     id: '/knowledge-source/$sourceId',
@@ -534,6 +541,7 @@ export interface FileRoutesByFullPath {
   '/credential/$credentialId': typeof LayoutCredentialCredentialIdRoute
   '/dashboards/$dashboardId': typeof LayoutDashboardsDashboardIdRoute
   '/knowledge-source/$sourceId': typeof LayoutKnowledgeSourceSourceIdRoute
+  '/knowledge/$articleId': typeof LayoutKnowledgeArticleIdRoute
   '/session/$sessionId': typeof LayoutSessionSessionIdRoute
   '/task/$taskId': typeof LayoutTaskTaskIdRoute
   '/tasks/$shortCode': typeof LayoutTasksShortCodeRoute
@@ -606,6 +614,7 @@ export interface FileRoutesByTo {
   '/credential/$credentialId': typeof LayoutCredentialCredentialIdRoute
   '/dashboards/$dashboardId': typeof LayoutDashboardsDashboardIdRoute
   '/knowledge-source/$sourceId': typeof LayoutKnowledgeSourceSourceIdRoute
+  '/knowledge/$articleId': typeof LayoutKnowledgeArticleIdRoute
   '/session/$sessionId': typeof LayoutSessionSessionIdRoute
   '/task/$taskId': typeof LayoutTaskTaskIdRoute
   '/tasks/$shortCode': typeof LayoutTasksShortCodeRoute
@@ -684,6 +693,7 @@ export interface FileRoutesById {
   '/_layout/credential/$credentialId': typeof LayoutCredentialCredentialIdRoute
   '/_layout/dashboards/$dashboardId': typeof LayoutDashboardsDashboardIdRoute
   '/_layout/knowledge-source/$sourceId': typeof LayoutKnowledgeSourceSourceIdRoute
+  '/_layout/knowledge/$articleId': typeof LayoutKnowledgeArticleIdRoute
   '/_layout/session/$sessionId': typeof LayoutSessionSessionIdRoute
   '/_layout/task/$taskId': typeof LayoutTaskTaskIdRoute
   '/_layout/tasks/$shortCode': typeof LayoutTasksShortCodeRoute
@@ -762,6 +772,7 @@ export interface FileRouteTypes {
     | '/credential/$credentialId'
     | '/dashboards/$dashboardId'
     | '/knowledge-source/$sourceId'
+    | '/knowledge/$articleId'
     | '/session/$sessionId'
     | '/task/$taskId'
     | '/tasks/$shortCode'
@@ -834,6 +845,7 @@ export interface FileRouteTypes {
     | '/credential/$credentialId'
     | '/dashboards/$dashboardId'
     | '/knowledge-source/$sourceId'
+    | '/knowledge/$articleId'
     | '/session/$sessionId'
     | '/task/$taskId'
     | '/tasks/$shortCode'
@@ -911,6 +923,7 @@ export interface FileRouteTypes {
     | '/_layout/credential/$credentialId'
     | '/_layout/dashboards/$dashboardId'
     | '/_layout/knowledge-source/$sourceId'
+    | '/_layout/knowledge/$articleId'
     | '/_layout/session/$sessionId'
     | '/_layout/task/$taskId'
     | '/_layout/tasks/$shortCode'
@@ -1271,6 +1284,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof LayoutSessionSessionIdRouteImport
       parentRoute: typeof LayoutRoute
     }
+    '/_layout/knowledge/$articleId': {
+      id: '/_layout/knowledge/$articleId'
+      path: '/knowledge/$articleId'
+      fullPath: '/knowledge/$articleId'
+      preLoaderRoute: typeof LayoutKnowledgeArticleIdRouteImport
+      parentRoute: typeof LayoutRoute
+    }
     '/_layout/knowledge-source/$sourceId': {
       id: '/_layout/knowledge-source/$sourceId'
       path: '/knowledge-source/$sourceId'
@@ -1591,6 +1611,7 @@ interface LayoutRouteChildren {
   LayoutCredentialCredentialIdRoute: typeof LayoutCredentialCredentialIdRoute
   LayoutDashboardsDashboardIdRoute: typeof LayoutDashboardsDashboardIdRoute
   LayoutKnowledgeSourceSourceIdRoute: typeof LayoutKnowledgeSourceSourceIdRoute
+  LayoutKnowledgeArticleIdRoute: typeof LayoutKnowledgeArticleIdRoute
   LayoutSessionSessionIdRoute: typeof LayoutSessionSessionIdRoute
   LayoutTaskTaskIdRoute: typeof LayoutTaskTaskIdRoute
   LayoutTasksShortCodeRoute: typeof LayoutTasksShortCodeRoute
@@ -1633,6 +1654,7 @@ const LayoutRouteChildren: LayoutRouteChildren = {
   LayoutCredentialCredentialIdRoute: LayoutCredentialCredentialIdRoute,
   LayoutDashboardsDashboardIdRoute: LayoutDashboardsDashboardIdRoute,
   LayoutKnowledgeSourceSourceIdRoute: LayoutKnowledgeSourceSourceIdRoute,
+  LayoutKnowledgeArticleIdRoute: LayoutKnowledgeArticleIdRoute,
   LayoutSessionSessionIdRoute: LayoutSessionSessionIdRoute,
   LayoutTaskTaskIdRoute: LayoutTaskTaskIdRoute,
   LayoutTasksShortCodeRoute: LayoutTasksShortCodeRoute,

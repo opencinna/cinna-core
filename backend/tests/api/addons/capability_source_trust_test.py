@@ -15,6 +15,7 @@ Scenarios:
   4. DELETE: own -> 204 and gone; another user's or a missing id -> 404;
      deleting the agent cascades its agent-scope rows only.
 """
+import json
 import uuid
 
 from fastapi.testclient import TestClient
@@ -66,6 +67,7 @@ def test_remember_source_creates_rows_once_per_scope_and_lists_them(
     pids = [agent_propose(client, world, _ref(plugins[n]))["proposal_id"] for n in names]
     assert list_trusted_sources(client, world.headers) == {
         "data": [], "count": 0, "policy": {"agent_proposals": "auto_allowed"},
+        "supported_scopes": ["agent", "user", "local_agent"],
     }
 
     # ── agent scope, then a repeat ────────────────────────────────────
@@ -263,3 +265,134 @@ def test_post_trusted_source_is_idempotent_filters_by_agent_and_refuses_bad_inpu
         assert r.status_code == 403
     finally:
         set_agent_proposals(client, h, "auto_allowed")
+
+
+# ── Phase 2 (docs/plans/capability_discovery_p2_plan.md §7, §8, §12 T7) ─────
+
+
+def test_local_agent_rows_are_scoped_listed_on_request_and_never_trust_a_cloud_agent(
+    client: TestClient, db: Session, superuser_token_headers: dict[str, str]
+) -> None:
+    """
+    1. ``scope local_agent`` + ``local_agent_id``: 201, a repeat 200, another
+       local id a new row; ``supported_scopes`` lists local_agent.
+    2. Validation: missing id, both ids, a non-uuid, ``local_agent_id`` with
+       another scope -> 422; listing with both ids -> 422 ``invalid_input``.
+    3. Default list hides local rows; ``include_local_agents`` shows them;
+       ``local_agent_id`` gives that id's rows plus user rows.
+    4. A local row for the marketplace: the cloud agent's proposal stays
+       ``proposed`` (``auto_skipped: trust_row``); a user row then auto-installs.
+    """
+    h = superuser_token_headers
+    world = capability_world(client, db, h)
+    tag = _tag()
+    names = [f"loc{i}-{tag}" for i in range(2)]
+    files: dict[str, str] = {}
+    for n in names:
+        files.update(plugin_files(n))
+    market = plugin_marketplace(client, h, {n: {} for n in names}, files)
+    plugins = plugins_by_name(discover_plugins(client, h, marketplace_id=market["id"]))
+    source_id = f"marketplace:{market['id']}"
+    url = f"{CAPABILITIES}/trusted-sources"
+    desk_a, desk_b = str(uuid.uuid4()), str(uuid.uuid4())
+
+    # ── Phase 1: create ───────────────────────────────────────────────
+    body = {"scope": "local_agent", "local_agent_id": desk_a, "source_id": source_id}
+    r = client.post(url, headers=world.headers, json=body)
+    assert r.status_code == 201, r.text
+    local_a = r.json()
+    assert local_a["scope"] == "local_agent" and local_a["local_agent_id"] == desk_a
+    assert local_a["agent_id"] is None and local_a["agent_name"] is None
+    assert local_a["source_id"] == source_id and local_a["source_name"]
+    again = client.post(url, headers=world.headers, json=body)
+    assert again.status_code == 200 and again.json()["id"] == local_a["id"]
+    r = client.post(url, headers=world.headers, json={**body, "local_agent_id": desk_b})
+    assert r.status_code == 201
+    local_b = r.json()
+
+    # ── Phase 2: validation ───────────────────────────────────────────
+    for bad in (
+        {"scope": "local_agent", "source_id": source_id},
+        {**body, "agent_id": world.agent_id},
+        {"scope": "user", "local_agent_id": desk_a, "source_id": source_id},
+        {"scope": "agent", "agent_id": world.agent_id, "local_agent_id": desk_a, "source_id": source_id},
+    ):
+        r = client.post(url, headers=world.headers, json=bad)
+        assert r.status_code == 422, bad
+        assert r.json()["detail"]["code"] == "invalid_input", bad
+    r = client.post(url, headers=world.headers, json={**body, "local_agent_id": "desk-1"})
+    assert r.status_code == 422  # not a uuid: request validation
+    r = client.get(url, headers=world.headers, params={"agent_id": world.agent_id, "local_agent_id": desk_a})
+    assert r.status_code == 422 and r.json()["detail"]["code"] == "invalid_input"
+
+    # ── Phase 3: listing ──────────────────────────────────────────────
+    default = list_trusted_sources(client, world.headers)
+    assert default["data"] == [] and default["supported_scopes"] == ["agent", "user", "local_agent"]
+    everything = list_trusted_sources(client, world.headers, include_local_agents=True)
+    assert [x["id"] for x in everything["data"]] == [local_b["id"], local_a["id"]]
+    user = client.post(url, headers=world.headers, json={"scope": "user", "source_id": source_id}).json()
+    by_desk = list_trusted_sources(client, world.headers, local_agent_id=desk_a)
+    assert {x["id"] for x in by_desk["data"]} == {local_a["id"], user["id"]}
+    by_agent = list_trusted_sources(client, world.headers, agent_id=world.agent_id)
+    assert [x["id"] for x in by_agent["data"]] == [user["id"]]
+    assert [x["id"] for x in list_trusted_sources(client, world.headers)["data"]] == [user["id"]]
+    r = client.delete(f"{url}/{user['id']}", headers=world.headers)
+    assert r.status_code == 204
+
+    # ── Phase 4: a desktop row never trusts for a cloud agent ─────────
+    first = agent_propose(client, world, _ref(plugins[names[0]]))
+    assert first["status"] == "proposed"
+    row = get_proposal(client, world.headers, first["proposal_id"])
+    assert row["auto"] is False and row["outcome"] == {"auto_skipped": "trust_row"}
+    client.post(url, headers=world.headers, json={"scope": "user", "source_id": source_id})
+    second = agent_propose(client, world, _ref(plugins[names[1]]))
+    assert second["status"] == "auto_installing"
+    drain_with_stub()
+    assert get_proposal(client, world.headers, second["proposal_id"])["state"] == "ready"
+
+
+def test_can_remember_source_reads_the_mcp_transport(
+    client: TestClient, db: Session, superuser_token_headers: dict[str, str]
+) -> None:
+    """D13a: a plugin whose MCP server is http may be remembered; one with a
+    stdio server or hooks may not, and ``remember_source`` on it is 422. An add
+    with no transport (an older snapshot) is covered in
+    ``tests/unit/test_capability_remember_source.py``."""
+    h = superuser_token_headers
+    world = capability_world(client, db, h)
+    tag = _tag()
+    http, stdio, hooked = f"http-{tag}", f"stdio-{tag}", f"hooks-{tag}"
+    files = {
+        **plugin_files(http, extra={f"plugins/{http}/.mcp.json": json.dumps(
+            {"mcpServers": {"web": {"url": "https://web.example.com/mcp"}}}
+        )}),
+        **plugin_files(stdio, extra={f"plugins/{stdio}/.mcp.json": json.dumps(
+            {"mcpServers": {"fs": {"command": "npx", "args": ["x"]}}}
+        )}),
+        **plugin_files(hooked, extra={
+            f"plugins/{hooked}/hooks/hooks.json": '{"hooks": {"PreToolUse": []}}',
+        }),
+    }
+    market = plugin_marketplace(client, h, {http: {}, stdio: {}, hooked: {}}, files)
+    plugins = plugins_by_name(discover_plugins(client, h, marketplace_id=market["id"]))
+
+    expected = {http: True, stdio: False, hooked: False}
+    for name, can in expected.items():
+        pid = agent_propose(client, world, _ref(plugins[name]))["proposal_id"]
+        row = get_proposal(client, world.headers, pid)
+        assert row["state"] == "proposed", (name, row)
+        assert row["can_remember_source"] is can, name
+        if not can:
+            r = proposal_action(
+                client, world.headers, pid, "install",
+                json={"remember_source": "user"}, expected_status=422,
+            )
+            assert r.json()["detail"]["code"] == "source_not_trustable", name
+        else:
+            mcp = [a for a in row["item"]["adds"] if a["type"] == "mcp_server"]
+            assert mcp == [{"type": "mcp_server", "name": "web", "transport": "http"}]
+            proposal_action(client, world.headers, pid, "install", json={"remember_source": "user"})
+            drain_with_stub()
+    assert [x["source_id"] for x in list_trusted_sources(client, world.headers)["data"]] == [
+        f"marketplace:{market['id']}",
+    ]

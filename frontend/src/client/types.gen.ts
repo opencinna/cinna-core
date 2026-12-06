@@ -1607,6 +1607,7 @@ export type AgentCapabilityProposeRequest = {
     session_id: string;
     ref: string;
     reason: string;
+    brief?: (string | null);
 };
 
 /**
@@ -1628,13 +1629,14 @@ export type status = 'proposed' | 'auto_installing' | 'refused';
 export type AgentCapabilitySearchRequest = {
     session_id: string;
     q: string;
-    kinds?: (Array<('plugin' | 'skill' | 'mcp')> | null);
+    kinds?: (Array<('plugin' | 'skill' | 'mcp' | 'knowledge' | 'agent')> | null);
     limit?: number;
 };
 
 export type AgentCapabilitySearchResult = {
     data: Array<CapabilityRow>;
     count: number;
+    warnings?: Array<(string)>;
 };
 
 export type AgentCapabilityToolError = {
@@ -4059,12 +4061,32 @@ export type BundleVersionInfo = {
     last_update_status?: (string | null);
 };
 
+export type CapabilityActRequest = {
+    action: 'install' | 'connect' | 'finish_setup' | 'open' | 'use_in_chat' | 'delegate' | 'install_agent';
+    remember_source?: ('agent' | 'user' | null);
+};
+
+export type action = 'install' | 'connect' | 'finish_setup' | 'open' | 'use_in_chat' | 'delegate' | 'install_agent';
+
 export type CapabilityAdd = {
     type: 'skill' | 'command' | 'agent' | 'mcp_server' | 'hooks';
     name: string;
+    transport?: ('stdio' | 'http' | 'sse' | null);
 };
 
 export type type = 'skill' | 'command' | 'agent' | 'mcp_server' | 'hooks';
+
+/**
+ * What an ``agent`` row points at; one id is set per ``sub_kind``.
+ */
+export type CapabilityAgentInfo = {
+    sub_kind: 'catalog_agent' | 'discoverable_agent' | 'own_agent';
+    agent_id?: (string | null);
+    bundle_id?: (string | null);
+    connector_id?: (string | null);
+};
+
+export type sub_kind = 'catalog_agent' | 'discoverable_agent' | 'own_agent';
 
 export type CapabilityCredential = {
     slot: string;
@@ -4082,7 +4104,7 @@ export type CapabilityInstallRequest = {
  */
 export type CapabilityItem = {
     ref: string;
-    kind: 'plugin' | 'skill' | 'mcp';
+    kind: 'plugin' | 'skill' | 'mcp' | 'knowledge' | 'agent';
     name: string;
     title: string;
     summary?: (string | null);
@@ -4093,9 +4115,30 @@ export type CapabilityItem = {
     adds?: Array<CapabilityAdd>;
     requires?: CapabilityRequires;
     runs_code?: boolean;
+    agent?: (CapabilityAgentInfo | null);
+    web_url?: (string | null);
 };
 
-export type kind2 = 'plugin' | 'skill' | 'mcp';
+export type kind2 = 'plugin' | 'skill' | 'mcp' | 'knowledge' | 'agent';
+
+/**
+ * ``GET /capabilities/knowledge-articles/{id}``: the full article, uncapped.
+ */
+export type CapabilityKnowledgeArticlePublic = {
+    id: string;
+    title: string;
+    description: string;
+    content: string;
+    file_path: string;
+    tags?: Array<(string)>;
+    source: CapabilityKnowledgeArticleSource;
+    web_url: string;
+};
+
+export type CapabilityKnowledgeArticleSource = {
+    id: string;
+    name: string;
+};
 
 export type CapabilityPolicy = {
     agent_proposals?: 'off' | 'propose' | 'auto_allowed';
@@ -4125,6 +4168,9 @@ export type CapabilityProposalPublic = {
     auto: boolean;
     item?: (CapabilityItem | null);
     reason: string;
+    action?: (string | null);
+    brief?: (string | null);
+    actions?: Array<('install' | 'connect' | 'finish_setup' | 'open' | 'use_in_chat' | 'delegate' | 'install_agent')>;
     refusal?: (CapabilityRefusal | null);
     progress?: Array<CapabilityProgressStep>;
     signin?: Array<CapabilitySignin>;
@@ -4158,7 +4204,7 @@ export type CapabilityRequires = {
 
 export type CapabilityRow = {
     ref: string;
-    kind: 'plugin' | 'skill' | 'mcp';
+    kind: 'plugin' | 'skill' | 'mcp' | 'knowledge' | 'agent';
     name: string;
     title: string;
     summary?: (string | null);
@@ -4169,14 +4215,17 @@ export type CapabilityRow = {
     adds?: Array<CapabilityAdd>;
     requires?: CapabilityRequires;
     runs_code?: boolean;
+    agent?: (CapabilityAgentInfo | null);
+    web_url?: (string | null);
     installed_state?: ('not_installed' | 'installed' | 'installed_needs_setup' | null);
-    actions?: Array<('install' | 'connect' | 'finish_setup')>;
+    actions?: Array<('install' | 'connect' | 'finish_setup' | 'open' | 'use_in_chat' | 'delegate' | 'install_agent')>;
 };
 
 export type CapabilitySearchPublic = {
     data: Array<CapabilityRow>;
     count: number;
     policy: CapabilityPolicy;
+    warnings?: Array<(string)>;
 };
 
 export type CapabilitySignin = {
@@ -4188,28 +4237,30 @@ export type CapabilitySignin = {
 };
 
 export type CapabilitySource = {
-    type: 'marketplace' | 'catalog' | 'mcp_directory';
+    type: 'marketplace' | 'catalog' | 'mcp_directory' | 'knowledge_source' | 'agent_catalog' | 'agent_connector' | 'own_agents';
     id: string;
     name: string;
     trust: 'admin' | 'catalog' | 'public';
 };
 
-export type type2 = 'marketplace' | 'catalog' | 'mcp_directory';
+export type type2 = 'marketplace' | 'catalog' | 'mcp_directory' | 'knowledge_source' | 'agent_catalog' | 'agent_connector' | 'own_agents';
 
 export type trust = 'admin' | 'catalog' | 'public';
 
 export type CapabilitySourceTrustCreate = {
-    scope: 'agent' | 'user';
+    scope: 'agent' | 'user' | 'local_agent';
     agent_id?: (string | null);
+    local_agent_id?: (string | null);
     source_id: string;
 };
 
-export type scope = 'agent' | 'user';
+export type scope = 'agent' | 'user' | 'local_agent';
 
 export type CapabilitySourceTrustPublic = {
     id: string;
-    scope: 'agent' | 'user';
+    scope: 'agent' | 'user' | 'local_agent';
     agent_id?: (string | null);
+    local_agent_id?: (string | null);
     agent_name?: (string | null);
     source_id: string;
     source_name: string;
@@ -4220,6 +4271,7 @@ export type CapabilitySourceTrustsPublic = {
     data: Array<CapabilitySourceTrustPublic>;
     count: number;
     policy: CapabilityPolicy;
+    supported_scopes?: Array<(string)>;
 };
 
 /**
@@ -4679,6 +4731,15 @@ export type CLIBuildingContext = {
     };
     platform_skills?: Array<CLIPlatformSkill>;
     [key: string]: unknown | string | CLIPlatformSkill;
+};
+
+/**
+ * ``POST /cli/agents/{agent_id}/capabilities/search``.
+ */
+export type CliCapabilitySearchRequest = {
+    q: string;
+    kinds?: (Array<('plugin' | 'skill' | 'mcp' | 'knowledge' | 'agent')> | null);
+    limit?: number;
 };
 
 /**
@@ -5775,6 +5836,8 @@ export type DirectoryEntry = {
     install?: (DirectoryArchiveInstall | DirectoryMcpInstall | null);
 };
 
+export type kind5 = 'skill' | 'plugin' | 'mcp';
+
 export type status5 = 'ready' | 'pending' | 'unsupported';
 
 export type DirectoryMcpInstall = {
@@ -5788,7 +5851,7 @@ export type DirectoryOrigin = {
     homepage?: (string | null);
 };
 
-export type kind5 = 'marketplace' | 'catalog' | 'directory';
+export type kind6 = 'marketplace' | 'catalog' | 'directory';
 
 export type DirectoryPublisher = {
     name?: (string | null);
@@ -10283,7 +10346,7 @@ export type TaskTarget = {
     requires_approval?: boolean;
 };
 
-export type kind6 = 'folder' | 'kit' | 'cinna' | 'desktop' | 'external';
+export type kind7 = 'folder' | 'kit' | 'cinna' | 'desktop' | 'external';
 
 export type location = 'local' | 'remote';
 
@@ -13255,6 +13318,12 @@ export type CapabilitiesResolveCapabilityData = {
 
 export type CapabilitiesResolveCapabilityResponse = (CapabilityRow);
 
+export type CapabilitiesGetCapabilityKnowledgeArticleData = {
+    articleId: string;
+};
+
+export type CapabilitiesGetCapabilityKnowledgeArticleResponse = (CapabilityKnowledgeArticlePublic);
+
 export type CapabilitiesListCapabilityProposalsData = {
     sessionId: string;
 };
@@ -13273,6 +13342,13 @@ export type CapabilitiesInstallCapabilityProposalData = {
 };
 
 export type CapabilitiesInstallCapabilityProposalResponse = (CapabilityProposalPublic);
+
+export type CapabilitiesActCapabilityProposalData = {
+    proposalId: string;
+    requestBody: CapabilityActRequest;
+};
+
+export type CapabilitiesActCapabilityProposalResponse = (CapabilityProposalPublic);
 
 export type CapabilitiesDismissCapabilityProposalData = {
     proposalId: string;
@@ -13306,6 +13382,8 @@ export type CapabilitiesUndoCapabilityProposalResponse = (CapabilityProposalPubl
 
 export type CapabilitiesListTrustedSourcesData = {
     agentId?: (string | null);
+    includeLocalAgents?: boolean;
+    localAgentId?: (string | null);
 };
 
 export type CapabilitiesListTrustedSourcesResponse = (CapabilitySourceTrustsPublic);
@@ -13455,6 +13533,13 @@ export type CliSearchKnowledgeData = {
 };
 
 export type CliSearchKnowledgeResponse = (unknown);
+
+export type CliSearchAgentCapabilitiesData = {
+    agentId: string;
+    requestBody: CliCapabilitySearchRequest;
+};
+
+export type CliSearchAgentCapabilitiesResponse = (CapabilitySearchPublic);
 
 export type CliCliGitCoordinatesResponse = (CliGitCoordinates);
 

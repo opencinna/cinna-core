@@ -19,9 +19,12 @@ import { cn } from "@/lib/utils"
 import {
   ADD_ICON,
   ADD_WORD,
+  agentSubKind,
+  type CardVariant,
   KIND_ICON,
   KIND_WORD,
-  TRUST_GLYPH,
+  trustGlyph,
+  VARIANT_TITLE,
 } from "@/utils/capabilities"
 
 const CONTENTS_SHOWN = 3
@@ -34,13 +37,43 @@ function shortDigest(digest: string): string {
   return digest.replace(/^sha256:/, "").slice(0, 12)
 }
 
+/**
+ * The header title. On knowledge and agent cards with a `web_url` it is the
+ * Open link ("View in catalog" for a catalog agent): plain text, new tab, no
+ * API call — `open` is never a button (UI spec S1).
+ */
+function HeaderTitle({
+  title,
+  href,
+}: {
+  title: string
+  href: string | null | undefined
+}) {
+  if (!href) {
+    return <span className="min-w-0 truncate font-medium">{title}</span>
+  }
+  return (
+    <a
+      href={href}
+      target="_blank"
+      rel="noopener noreferrer"
+      aria-label={`${title}, opens in a new tab`}
+      className="min-w-0 truncate font-medium hover:underline"
+    >
+      {title}
+    </a>
+  )
+}
+
 /** Block 1: kind glyph, title, version, the identity facts behind `Info`. */
 export function CapabilityCardHeader({
   proposal,
+  variant,
   expanded,
   onToggle,
 }: {
   proposal: CapabilityProposalPublic
+  variant: Exclude<CardVariant, "generic">
   /** Set on collapsed final states only: the chevron that reveals blocks 2–5. */
   expanded?: boolean
   onToggle?: () => void
@@ -48,14 +81,18 @@ export function CapabilityCardHeader({
   const item = proposal.item
   const kind = (item?.kind || proposal.kind) as CapabilityItem["kind"]
   const Icon = KIND_ICON[kind] ?? PackageSearch
+  const title = item?.title || VARIANT_TITLE[variant]
+  const linked = variant !== "addon" ? item?.web_url : undefined
+  // Version is an identity fact for addons and catalog agents only.
+  const showVersion =
+    !!item?.version &&
+    (variant === "addon" || agentSubKind(proposal) === "catalog_agent")
   return (
     <div className="flex min-w-0 items-start gap-2">
       <Icon className="mt-0.5 h-4 w-4 shrink-0 text-muted-foreground" />
       <span className="sr-only">{KIND_WORD[kind] ?? "Addon"}:</span>
-      <span className="min-w-0 truncate font-medium">
-        {item?.title || "Addon proposal"}
-      </span>
-      {item?.version && (
+      <HeaderTitle title={title} href={linked} />
+      {showVersion && item?.version && (
         <Badge variant="outline" className="h-5 shrink-0">
           {versionLabel(item.version)}
         </Badge>
@@ -64,7 +101,9 @@ export function CapabilityCardHeader({
         <span className="mt-0.5 flex">
           <RowInfo
             facts={[
-              item?.digest && `Digest ${shortDigest(item.digest)}`,
+              variant === "addon" &&
+                item?.digest &&
+                `Digest ${shortDigest(item.digest)}`,
               `Reference ${proposal.ref}`,
             ]}
           />
@@ -166,8 +205,9 @@ function Fact({ label, children }: { label: string; children: ReactNode }) {
 }
 
 /**
- * Blocks 2–5: what the catalog vouches for (summary, source, facts), then the
- * agent's own words in their labelled box. `reason` is plain text, here only.
+ * Blocks 2–6: what the catalog vouches for (summary, source, facts), then the
+ * agent's own words in their labelled boxes. `reason` and `brief` are plain
+ * text, here only — never markdown, a link, a toast or a label.
  */
 export function CapabilityCardDetails({
   proposal,
@@ -177,7 +217,14 @@ export function CapabilityCardDetails({
   const item = proposal.item
   const credentials = item?.requires?.credentials ?? []
   const adds = item?.adds ?? []
-  const trust = item ? TRUST_GLYPH[item.source.trust] : null
+  const trust = item ? trustGlyph(item) : null
+  // A knowledge row carries its source name as publisher too: print it once.
+  const publisher =
+    item?.publisher.name && item.publisher.name !== item.source.name
+      ? item.publisher.name
+      : null
+  const brief =
+    agentSubKind(proposal) === "own_agent" ? proposal.brief : undefined
 
   return (
     <>
@@ -189,9 +236,9 @@ export function CapabilityCardDetails({
 
       {item && (
         <div className="flex min-w-0 flex-wrap items-center gap-x-1.5 text-xs text-muted-foreground">
-          {item.publisher.name && (
+          {publisher && (
             <>
-              <span className="truncate">{item.publisher.name}</span>
+              <span className="truncate">{publisher}</span>
               {item.publisher.verified && (
                 <Glyph icon={BadgeCheck} label="Verified publisher" />
               )}
@@ -250,6 +297,17 @@ export function CapabilityCardDetails({
       {proposal.reason && (
         <p className="whitespace-pre-wrap break-words rounded-md bg-muted/50 px-2 py-1.5 text-xs">
           <span className="font-medium">Agent:</span> {proposal.reason}
+        </p>
+      )}
+
+      {brief && (
+        // The user approves this exact text before the click, so it is never
+        // clamped: the box scrolls instead, keeping the card's height bounded.
+        <p className="max-h-48 overflow-y-auto whitespace-pre-wrap break-words rounded-md bg-muted/50 px-2 py-1.5 pr-2 text-xs">
+          <span className="font-medium">
+            Agent's brief for {item?.title || "the agent"}:
+          </span>{" "}
+          {brief}
         </p>
       )}
     </>

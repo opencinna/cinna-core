@@ -23,18 +23,24 @@ interface CapabilityInstallButtonProps {
   disabled: boolean
   /** This button's own write is in flight. */
   loading: boolean
+  /** Keyed by the proposal's action (UI spec S1): "Install", "Connect", … */
+  label: string
+  pendingLabel: string
   onInstall: (remember?: "agent" | "user") => void
 }
 
 /**
- * S2 — Install, and when the source qualifies, an attached menu that installs
- * and stops asking for this source. Each item installs at once; no dialog.
+ * S2 — the card's primary action (Install, Connect, Use in this chat, …),
+ * and when the source qualifies, an attached menu that installs and stops
+ * asking for this source. Each item installs at once; no dialog.
  */
 export function CapabilityInstallButton({
   canRememberSource,
   sourceName,
   disabled,
   loading,
+  label,
+  pendingLabel,
   onInstall,
 }: CapabilityInstallButtonProps) {
   const install = (
@@ -45,7 +51,7 @@ export function CapabilityInstallButton({
       className={canRememberSource ? "rounded-r-none" : undefined}
       onClick={() => onInstall()}
     >
-      {loading ? "Starting install…" : "Install"}
+      {loading ? pendingLabel : label}
     </LoadingButton>
   )
   if (!canRememberSource) return install

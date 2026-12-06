@@ -13,6 +13,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
+from datetime import UTC, datetime
 from typing import Any, AsyncIterator
 from uuid import UUID
 
@@ -209,6 +210,10 @@ async def wait_for_detached_a2a_turns(timeout: float) -> None:
     await asyncio.wait(pending, timeout=timeout)
 
 
+#: Stream events that end a turn; the A2A mapper turns each into a final event.
+_TURN_END_EVENTS = frozenset({"done", "stream_completed", "error", "interrupted"})
+
+
 class A2AStreamEventHandler:
     """Maps streaming events to A2A SSE format and exposes them as an async iterator.
 
@@ -256,6 +261,11 @@ class A2AStreamEventHandler:
         self.error_enqueued: bool = False
         self.final_emitted: bool = False
         self._consumer_attached: bool = True
+        # Capability proposals (P2 §6): a turn that called
+        # ``capabilities_propose`` gets its proposal parts before the final.
+        self._started_at = datetime.now(UTC)
+        self._saw_propose: bool = False
+        self._proposals_emitted: bool = False
 
     @property
     def event_mapper(self):
@@ -278,6 +288,13 @@ class A2AStreamEventHandler:
         pass  # Initial "working" status is sent by the A2A handler before process()
 
     async def on_event(self, event: dict) -> None:
+        from app.services.a2a.a2a_event_mapper import is_capability_propose_tool
+
+        event_type = event.get("type")
+        if event_type == "tool" and is_capability_propose_tool(event.get("tool_name")):
+            self._saw_propose = True
+        elif event_type in _TURN_END_EVENTS:
+            await self._emit_proposal_parts()
         a2a_event = self.event_mapper.map_stream_event(
             event, self.task_id, self.context_id
         )
@@ -291,6 +308,46 @@ class A2AStreamEventHandler:
 
     async def on_complete(self, response_text: str) -> None:
         pass  # Final status is handled by the A2A event mapper's "done" event handling
+
+    async def _emit_proposal_parts(self) -> None:
+        """Once per turn, after a propose tool event: a non-final ``working``
+        status-update carrying the turn's ``capability_proposal`` parts."""
+        if not self._saw_propose or self._proposals_emitted:
+            return
+        self._proposals_emitted = True
+        from a2a.types import TaskState
+
+        parts = await asyncio.to_thread(self._load_proposal_parts)
+        if not parts:
+            return
+        event = self.event_mapper.create_parts_status_update(
+            task_id=self.task_id,
+            context_id=self.context_id,
+            state=TaskState.working,
+            final=False,
+            parts=parts,
+        )
+        self._emit(self.format_sse_event(self.request_id, event))
+
+    def _load_proposal_parts(self) -> list[Any]:
+        """Parts for the session's proposals made since this handler started."""
+        from app.core.db import create_session
+        from app.services.a2a.a2a_event_mapper import capability_proposal_parts
+        from app.services.addons.capability_proposal_service import (
+            CapabilityProposalService,
+        )
+
+        try:
+            session_id = UUID(str(self.task_id))
+            with create_session() as db:
+                return capability_proposal_parts(
+                    CapabilityProposalService.created_since(
+                        db, session_id, self._started_at
+                    )
+                )
+        except Exception:  # noqa: BLE001 - parts are best effort
+            logger.exception("A2A: could not load capability proposals")
+            return []
 
     async def emit_final_state(self, state: Any) -> None:
         """Emit a closing status event unless a final event was already emitted.

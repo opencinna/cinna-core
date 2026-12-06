@@ -16,6 +16,23 @@ folder role moved, or a manifest field changed meaning; a tool whose major is
 older than the folder's must refuse to operate it and ask to be updated.
 **Minor** bumps are additive and safe to ignore. See "Compatibility" below.
 
+## 1.37.0 — Capability discovery: knowledge and agents
+
+Additive. Every 1.x folder stays valid; no manifest key or folder role changes.
+Hosts that pass explicit `kinds` see no change.
+
+- `capabilities.schema.json`: new kinds `knowledge` (an article, ref
+  `knowledge:<id>`) and `agent` (refs `agent:<id>`, `agent-connector:<id>`,
+  `catalog-agent:<bundle_id>`), with their source types. When `kinds` is
+  omitted, agents are included, and knowledge only when `q` has 3+ characters.
+- New actions `open`, `use_in_chat`, `delegate` and `install_agent`.
+- Rows gain `agent` (`sub_kind` plus the id it points at) and `web_url`;
+  `adds[]` gains `transport` for `mcp_server` adds.
+- A search result may carry `warnings` (`knowledge_unavailable`).
+- `capabilities_propose` takes an optional `brief` (up to 1000 characters):
+  the request your owner's agent receives when you propose it for delegation.
+- Trusted sources gain the scope `local_agent`.
+
 ## 1.36.1 — Capability discovery, schema wording
 
 Patch. Wording and one allowed result shape; no folder or manifest change.

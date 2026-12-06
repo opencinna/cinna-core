@@ -28,6 +28,16 @@ Auto-generated from OpenAPI spec. Tag: `capabilities`
 
 ---
 
+## GET `/api/v1/capabilities/knowledge-articles/{article_id}`
+**Get Capability Knowledge Article**
+
+**Path parameters:**
+- `article_id`: uuid
+
+**Response:** `CapabilityKnowledgeArticlePublic`
+
+---
+
 ## GET `/api/v1/capabilities/proposals`
 **List Capability Proposals**
 
@@ -54,6 +64,18 @@ Auto-generated from OpenAPI spec. Tag: `capabilities`
 **Path parameters:**
 - `proposal_id`: uuid
 
+
+---
+
+## POST `/api/v1/capabilities/proposals/{proposal_id}/act`
+**Act Capability Proposal**
+
+**Path parameters:**
+- `proposal_id`: uuid
+
+**Request body** (`CapabilityActRequest`):
+  - `action`: "install" | "connect" | "finish_setup" | "open" | "use_in_chat" | "delegate" | "install_agent" (required)
+  - `remember_source`: string | null
 
 ---
 
@@ -112,6 +134,8 @@ Auto-generated from OpenAPI spec. Tag: `capabilities`
 
 **Query parameters:**
 - `agent_id`: string | null
+- `local_agent_id`: string | null
+- `include_local_agents`: boolean, default: `False`
 
 **Response:** `CapabilitySourceTrustsPublic`
 
@@ -121,8 +145,9 @@ Auto-generated from OpenAPI spec. Tag: `capabilities`
 **Create Trusted Source**
 
 **Request body** (`CapabilitySourceTrustCreate`):
-  - `scope`: "agent" | "user" (required)
+  - `scope`: "agent" | "user" | "local_agent" (required)
   - `agent_id`: string | null
+  - `local_agent_id`: string | null
   - `source_id`: string (required)
 
 **Response:** `CapabilitySourceTrustPublic`

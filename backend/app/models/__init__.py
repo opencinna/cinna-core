@@ -921,8 +921,11 @@ from .addons.capabilities import (
     AgentCapabilitySearchRequest,
     AgentCapabilitySearchResult,
     AgentCapabilityToolError,
+    CapabilityActRequest,
+    CapabilityAgentInfo,
     CapabilityInstallRequest,
     CapabilityItem,
+    CapabilityKnowledgeArticlePublic,
     CapabilityPolicy,
     CapabilityProposal,
     CapabilityProposalPublic,
@@ -932,6 +935,7 @@ from .addons.capabilities import (
     CapabilitySourceTrust,
     CapabilitySourceTrustPublic,
     CapabilitySourceTrustsPublic,
+    CliCapabilitySearchRequest,
 )
 from .addons.directory import (
     AddonsDirectoryPublic,

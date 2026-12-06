@@ -2,7 +2,8 @@ import { PackageSearch } from "lucide-react"
 
 import { QueryErrorAlert } from "@/components/Common/QueryErrorAlert"
 import { Skeleton } from "@/components/ui/skeleton"
-import { CARD_CLASS, CapabilityCard } from "./CapabilityCard"
+import { CapabilityCard } from "./CapabilityCard"
+import { CARD_CLASS } from "./CapabilityCardParts"
 import {
   useMatchedCapabilityProposal,
   useRecheckWhenUnmatched,
@@ -73,7 +74,7 @@ export function CapabilityProposalBlock({
       className={`${CARD_CLASS} flex items-center gap-2 space-y-0 text-muted-foreground`}
     >
       <PackageSearch className="h-4 w-4 shrink-0" />
-      <span className="font-medium text-foreground">Addon proposal</span>
+      <span className="font-medium text-foreground">Proposal</span>
       {match.status === "unmatched" && (
         <span className="min-w-0 truncate">
           Not recorded — there is nothing to act on.

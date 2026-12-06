@@ -18,6 +18,14 @@ Covers the unified addons core (`docs/plans/unified_addons_plan.md`, K3 + K4):
   continuation, auto-install guards, trusted sources. Helpers live in
   `tests/utils/capabilities.py`; the env-side parity is
   `tests/unit/test_cinna_capabilities_parity.py`.
+- `capability_knowledge_test.py`, `capability_agents_test.py` — phase 2
+  (`docs/plans/capability_discovery_p2_plan.md` §12): knowledge and agent rows,
+  `act` (`use_in_chat`, `delegate`, `install_agent`, agent `connect`) and their
+  continuations. Knowledge articles go through the documented DB seam in
+  `tests/utils/knowledge_article.py`, and `patched_query_embedding()` replaces
+  the query embedding (no provider call; `fail=True` raises `EmbeddingError`).
+  Delegate scenarios patch `InputTaskService.execute_task` so the task exists
+  but its agent turn never starts.
 
 ## Conventions
 

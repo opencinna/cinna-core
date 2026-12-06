@@ -201,6 +201,22 @@ Add it to both `CredentialsService.SENSITIVE_FIELDS` and the in-container map in
 
 A system-posted user row (task feedback, the `[Cinna]` capability continuation) must always call `SessionService.initiate_stream` after it is created; never gate the call on `interaction_status`. A pending row created mid-stream is not picked up on web sessions (only channel turns re-check pending rows), and `initiate_stream` queues behind the session lock while a stream runs. See [Message Ingress](../../flows/message_ingress.md).
 
+### Fail-soft `except` around SQL
+
+A fail-soft `except` around a SQL statement on a request session (shared with later queries) must run the statement in a savepoint, or a failure aborts the whole transaction and the next query fails. Use the manual form:
+
+```python
+sp = session.begin_nested()
+try:
+    ...  # the statement
+except Exception:
+    sp.rollback()
+    raise  # or return the soft result after the rollback
+sp.commit()
+```
+
+Do not use `with session.begin_nested():` in this repo: the test harness restarts its savepoint on `after_transaction_end`, which breaks the `with` form. Example: `CapabilityKnowledgeSource.search`.
+
 ### Environment lifecycle manager
 
 Always get it from `EnvironmentService.get_lifecycle_manager()` (a process-wide singleton); never construct `EnvironmentLifecycleManager()` in app code. The singleton is the one place the configured adapter and its per-environment instances live, so a second instance silently runs with a different adapter and loses instance state. Tests must patch `EnvironmentService.get_lifecycle_manager` (target `app.services.environments.environment_service.EnvironmentService.get_lifecycle_manager`) or use the `patch_environment_adapter` fixture, not a module-level `EnvironmentLifecycleManager` name. Test side: `backend/tests/README.md`.

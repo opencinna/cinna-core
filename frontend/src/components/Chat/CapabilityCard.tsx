@@ -12,47 +12,46 @@ import { type ReactNode, useEffect, useRef, useState } from "react"
 
 import type { CapabilityProposalPublic } from "@/client"
 import { LoadingButton } from "@/components/ui/loading-button"
-import { refusalSentence, skippedSigninCount } from "@/utils/capabilities"
+import {
+  ACTION_LABEL,
+  ACTION_PENDING_LABEL,
+  agentSubKind,
+  type CardVariant,
+  cardVariant,
+  failedSentence,
+  primaryAction,
+  refusalSentence,
+  skippedSigninCount,
+  VARIANT_LABEL,
+  VARIANT_TITLE,
+} from "@/utils/capabilities"
+import { CapabilityAgentReadyLine } from "./CapabilityAgentReadyLine"
 import {
   CapabilityCardDetails,
   CapabilityCardHeader,
 } from "./CapabilityCardDetails"
+import { CARD_CLASS, StatusLine } from "./CapabilityCardParts"
+import { CapabilityGenericCard } from "./CapabilityGenericCard"
 import { CapabilityInstallButton } from "./CapabilityInstallButton"
 import { CapabilityProgress } from "./CapabilityProgress"
 import { CapabilitySigninList } from "./CapabilitySignin"
 import {
-  PENDING_LABEL,
   type ProposalAction,
+  pendingLabel,
   useCapabilityProposalActions,
 } from "./useCapabilityProposalActions"
 
 /** Final states render one line until the user asks for the details. */
 const COLLAPSED_STATES = new Set(["ready", "dismissed", "undone", "refused"])
 
-export const CARD_CLASS =
-  "w-full max-w-2xl space-y-2 rounded-lg border bg-card px-3 py-2.5 text-sm"
-
-function StatusLine({
-  icon,
-  children,
-}: {
-  icon: ReactNode
-  children: ReactNode
-}) {
-  return (
-    <p className="flex min-w-0 items-start gap-2 text-xs">
-      <span className="mt-px flex shrink-0">{icon}</span>
-      <span className="min-w-0 break-words">{children}</span>
-    </p>
-  )
-}
-
 function StateBlock({
   proposal,
+  variant,
   itemChanged,
   onSigninClosed,
 }: {
   proposal: CapabilityProposalPublic
+  variant: Exclude<CardVariant, "generic">
   itemChanged: boolean
   onSigninClosed: () => void
 }) {
@@ -97,6 +96,20 @@ function StateBlock({
       )
       break
     case "ready": {
+      if (variant === "knowledge") {
+        body = (
+          <StatusLine
+            icon={<CheckCircle2 className="h-3.5 w-3.5 text-success" />}
+          >
+            Shared with the agent
+          </StatusLine>
+        )
+        break
+      }
+      if (variant === "agent") {
+        body = <CapabilityAgentReadyLine proposal={proposal} />
+        break
+      }
       const skipped = skippedSigninCount(proposal)
       body = (
         <StatusLine
@@ -134,9 +147,11 @@ function StateBlock({
     case "failed":
       body = (
         <StatusLine icon={<XCircle className="h-3.5 w-3.5 text-destructive" />}>
-          {proposal.error?.code === "interrupted"
-            ? "The install was interrupted."
-            : proposal.error?.message || "The install failed."}
+          {variant !== "addon"
+            ? failedSentence(proposal)
+            : proposal.error?.code === "interrupted"
+              ? "The install was interrupted."
+              : proposal.error?.message || "The install failed."}
         </StatusLine>
       )
       break
@@ -145,7 +160,11 @@ function StateBlock({
         <StatusLine
           icon={<Ban className="h-3.5 w-3.5 text-muted-foreground" />}
         >
-          {refusalSentence(proposal.refusal?.code)}
+          {refusalSentence(
+            proposal.refusal?.code,
+            proposal.item?.kind || proposal.kind,
+            agentSubKind(proposal),
+          )}
         </StatusLine>
       )
       break
@@ -160,15 +179,29 @@ function StateBlock({
 }
 
 /**
- * S1 — a building agent's addon proposal, in the message that made it: the
- * catalog's facts, the agent's reason in its labelled box, and the one or two
- * writes the current state allows. Everything shown comes from the proposal
- * record; the tool input is used only to find it.
+ * S1 — a building agent's proposal, in the message that made it: the
+ * server's facts, the agent's words in their labelled boxes, and the one or
+ * two writes the current state allows. Which card renders is read from the
+ * proposal record (`kind`, `item.agent.sub_kind`, `actions`); the tool input
+ * is used only to find it.
  */
 export function CapabilityCard({
   proposal,
 }: {
   proposal: CapabilityProposalPublic
+}) {
+  const variant = cardVariant(proposal)
+  if (variant === "generic")
+    return <CapabilityGenericCard proposal={proposal} />
+  return <KnownCapabilityCard proposal={proposal} variant={variant} />
+}
+
+function KnownCapabilityCard({
+  proposal,
+  variant,
+}: {
+  proposal: CapabilityProposalPublic
+  variant: Exclude<CardVariant, "generic">
 }) {
   const containerRef = useRef<HTMLDivElement>(null)
   const [itemChanged, setItemChanged] = useState(false)
@@ -176,11 +209,11 @@ export function CapabilityCard({
   const actions = useCapabilityProposalActions(proposal, {
     onItemChanged: () => setItemChanged(true),
   })
-  const pendingKind = actions.isPending ? actions.variables?.kind : undefined
+  const pending = actions.isPending ? actions.variables : undefined
   const busy = actions.isPending
 
   const act = (action: ProposalAction) => {
-    if (action.kind === "install") setItemChanged(false)
+    if (action.kind === "act") setItemChanged(false)
     actions.mutate(action)
   }
 
@@ -195,44 +228,54 @@ export function CapabilityCard({
 
   const collapsible = COLLAPSED_STATES.has(proposal.state)
   const showDetails = !collapsible || expanded
-  const title = proposal.item?.title || "Addon proposal"
+  const title = proposal.item?.title || VARIANT_TITLE[variant]
+  const primary = primaryAction(proposal)
 
   const button = (
-    kind: ProposalAction["kind"],
+    action: Exclude<ProposalAction, { kind: "act" }>,
     label: string,
-    variant: "ghost" | "outline",
-  ) => (
-    <LoadingButton
-      size="sm"
-      variant={variant}
-      loading={pendingKind === kind}
-      disabled={busy}
-      onClick={() => act({ kind } as ProposalAction)}
-    >
-      {pendingKind === kind ? PENDING_LABEL[kind] : label}
-    </LoadingButton>
-  )
+    tone: "ghost" | "outline",
+  ) => {
+    const loading = pending?.kind === action.kind
+    return (
+      <LoadingButton
+        size="sm"
+        variant={tone}
+        loading={loading}
+        disabled={busy}
+        onClick={() => act(action)}
+      >
+        {loading ? pendingLabel(action) : label}
+      </LoadingButton>
+    )
+  }
 
   let actionRow: ReactNode = null
   if (proposal.state === "proposed") {
     actionRow = (
       <>
-        <CapabilityInstallButton
-          canRememberSource={!!proposal.can_remember_source}
-          sourceName={proposal.item?.source.name || "this source"}
-          disabled={busy}
-          loading={pendingKind === "install"}
-          onInstall={(remember) => act({ kind: "install", remember })}
-        />
-        {button("dismiss", "Dismiss", "ghost")}
+        {primary && (
+          <CapabilityInstallButton
+            canRememberSource={!!proposal.can_remember_source}
+            sourceName={proposal.item?.source.name || "this source"}
+            disabled={busy}
+            loading={pending?.kind === "act"}
+            label={ACTION_LABEL[primary]}
+            pendingLabel={ACTION_PENDING_LABEL[primary]}
+            onInstall={(remember) =>
+              act({ kind: "act", action: primary, remember })
+            }
+          />
+        )}
+        {button({ kind: "dismiss" }, "Dismiss", "ghost")}
       </>
     )
   } else if (proposal.state === "needs_signin") {
-    actionRow = button("skipSignin", "Skip sign-in", "outline")
+    actionRow = button({ kind: "skipSignin" }, "Skip sign-in", "outline")
   } else if (proposal.state === "failed") {
-    actionRow = button("retry", "Retry", "outline")
+    actionRow = button({ kind: "retry" }, "Retry", "outline")
   } else if (proposal.state === "ready" && proposal.can_undo) {
-    actionRow = button("undo", "Undo", "outline")
+    actionRow = button({ kind: "undo" }, "Undo", "outline")
   }
 
   return (
@@ -240,18 +283,20 @@ export function CapabilityCard({
     <div
       ref={containerRef}
       role="group"
-      aria-label={`Addon proposal: ${title}`}
+      aria-label={`${VARIANT_LABEL[variant]}: ${title}`}
       tabIndex={-1}
       className={`${CARD_CLASS} outline-none focus-visible:ring-2 focus-visible:ring-ring`}
     >
       <CapabilityCardHeader
         proposal={proposal}
+        variant={variant}
         expanded={collapsible ? expanded : undefined}
         onToggle={collapsible ? () => setExpanded((v) => !v) : undefined}
       />
       {showDetails && <CapabilityCardDetails proposal={proposal} />}
       <StateBlock
         proposal={proposal}
+        variant={variant}
         itemChanged={itemChanged}
         onSigninClosed={() => {
           if (!busy) actions.mutate({ kind: "refresh" })
