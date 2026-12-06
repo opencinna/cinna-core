@@ -44,7 +44,7 @@ Routes marked *Not available via `cinna api`* are refused by the account CLI esc
 | Artifacts | [artifacts.md](./artifacts.md) | 14 |
 | Brand Theme | [brand_theme.md](./brand_theme.md) | 8 |
 | Bundles | [bundles.md](./bundles.md) | 9 |
-| Capabilities | [capabilities.md](./capabilities.md) | 12 |
+| Capabilities | [capabilities.md](./capabilities.md) | 13 |
 | Catalog | [catalog.md](./catalog.md) | 15 |
 | Cli | [cli.md](./cli.md) | 73 |
 | Credentials | [credentials.md](./credentials.md) | 28 |

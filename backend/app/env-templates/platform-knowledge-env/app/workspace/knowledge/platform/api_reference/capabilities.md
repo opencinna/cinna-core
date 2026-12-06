@@ -110,7 +110,22 @@ Auto-generated from OpenAPI spec. Tag: `capabilities`
 ## GET `/api/v1/capabilities/trusted-sources`
 **List Trusted Sources**
 
+**Query parameters:**
+- `agent_id`: string | null
+
 **Response:** `CapabilitySourceTrustsPublic`
+
+---
+
+## POST `/api/v1/capabilities/trusted-sources`
+**Create Trusted Source**
+
+**Request body** (`CapabilitySourceTrustCreate`):
+  - `scope`: "agent" | "user" (required)
+  - `agent_id`: string | null
+  - `source_id`: string (required)
+
+**Response:** `CapabilitySourceTrustPublic`
 
 ---
 

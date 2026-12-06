@@ -70,7 +70,7 @@ When a guard fails the proposal is a plain `proposed` card. OAuth is never autom
 - [Agent sessions](../agent_sessions/agent_sessions.md) and [message ingress](../../flows/message_ingress.md): the continuation message.
 - [Server configuration](../server_configuration/server_configuration.md): the `addons_agent_proposals` switch.
 - [Tool rendering](../chat_interface/tool_rendering.md): the card replaces the generic tool block.
-- [Local agent kit](../local_agent_kit/local_agent_kit.md): protocol `capabilities/1`, contract 1.36.0, which Cinna Desktop implements for the same tools (contract in the tech doc).
+- [Local agent kit](../local_agent_kit/local_agent_kit.md): protocol `capabilities/1`, contract 1.36.1, which Cinna Desktop implements for the same tools (contract in the tech doc).
 
 ## Changelog
 

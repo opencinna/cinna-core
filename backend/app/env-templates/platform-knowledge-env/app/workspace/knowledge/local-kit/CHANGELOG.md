@@ -16,6 +16,14 @@ folder role moved, or a manifest field changed meaning; a tool whose major is
 older than the folder's must refuse to operate it and ask to be updated.
 **Minor** bumps are additive and safe to ignore. See "Compatibility" below.
 
+## 1.36.1 — Capability discovery, schema wording
+
+Patch. Wording and one allowed result shape; no folder or manifest change.
+
+- `capabilities.schema.json`: the `conversation_mode` refusal is cloud only
+  (desktop switches to building mode itself). A search may return
+  `{status: "refused", refusal: {code: "disabled"}}` when the policy is `off`.
+
 ## 1.36.0 — Capability discovery
 
 Additive. Every 1.x folder stays valid; no manifest key or folder role changes.
