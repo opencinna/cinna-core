@@ -212,7 +212,7 @@ inbox_task: true
 
 ## Result Delivery
 
-When the target's session settles, `InputTaskService.deliver_feedback_to_source()` posts a `role="user"` message into the source session (`message_metadata.task_feedback = true`) and starts a stream if it is idle. For a source environment at protocol 1 or later the content is the task protocol's result packet (`result_packet_text()`): `Task result from <agent> on <ref>:`, then `Status:` and `Summary:`, the report body cut at 8,000 characters with a pointer to `tasks_get`, artifacts (a by-name file shows as "(file, not attached)") and, for `blocked`, the question with who should answer it. Fields come from the stored `tasks_report`; without one the session outcome maps to `done` / `blocked` / `failed`. A source environment at protocol 0 gets the legacy `[Sub-task completed|needs input|error] <summary>` line.
+When the target's session settles, `InputTaskService.deliver_feedback_to_source()` posts a `role="user"` message into the source session (`message_metadata.task_feedback = true`) and always schedules `SessionService.initiate_stream` (it queues behind the session lock while a stream runs). For a source environment at protocol 1 or later the content is the task protocol's result packet (`result_packet_text()`): `Task result from <agent> on <ref>:`, then `Status:` and `Summary:`, the report body cut at 8,000 characters with a pointer to `tasks_get`, artifacts (a by-name file shows as "(file, not attached)") and, for `blocked`, the question with who should answer it. Fields come from the stored `tasks_report`; without one the session outcome maps to `done` / `blocked` / `failed`. A source environment at protocol 0 gets the legacy `[Sub-task completed|needs input|error] <summary>` line.
 
 ## Security
 

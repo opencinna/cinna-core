@@ -20,7 +20,7 @@ The agent only ever proposes. The install is the user's decision, except for sou
 2. **Propose.** The agent calls `capabilities_propose {ref, reason}` and ends its turn. The result is `proposed`, `auto_installing` or `refused` (with a code and message). A refusal is a normal result, not a tool error.
 3. **Card.** The web chat renders the `capabilities_propose` tool call as a capability card driven by a persisted proposal (see States). The user installs, dismisses, signs in, skips sign-in, retries or undoes from the card.
 4. **Install.** Never while the session's own turn is streaming: an install waits for the turn to end (progress step `wait_turn`), because an environment sync can restart the engine and kill the stream.
-5. **Continuation.** When a proposal reaches `ready`, `failed`, `dismissed` or `undone`, the platform posts one user-role message beginning `[Cinna] ` with metadata `system_notice`, and starts a turn if the session is idle. The agent continues from it. The web shows it as a status line, not a bubble.
+5. **Continuation.** When a proposal reaches `ready`, `failed`, `dismissed` or `undone`, the platform posts one user-role message beginning `[Cinna] ` with metadata `system_notice`, and always schedules a turn (it queues behind the running stream, if any). The agent continues from it. The web shows it as a status line, not a bubble.
 
 ## Where it works
 
@@ -38,7 +38,7 @@ Business rules:
 - Any transition not allowed from the current state is a 409 `invalid_transition`; a transition to the state the proposal is already in is a no-op.
 - Before installing, the item is re-resolved. If its digest changed since it was proposed, the card is refreshed and the click answered 409 `item_changed`, so the user decides on what they now see. If the admin has since forbidden it, 409 `not_allowed`.
 - An install with no update for 15 minutes is marked `failed` (`interrupted`), unless it is still waiting for a turn that is streaming.
-- A proposal whose item is already installed but missing sign-in starts in `needs_signin`. Connecting the credential elsewhere (the OAuth callback) moves it on to `ready`.
+- A proposal whose item is already installed but missing sign-in starts in `needs_signin`. Connecting the credential elsewhere (the OAuth callback) moves it on to `ready`; the MCP OAuth callback does the same for MCP proposals. A waiting install also resumes if the session's stream is cancelled or torn down.
 - MCP connectors have one install step (`connect`); with OAuth the proposal goes to `needs_signin`.
 - Continuation texts are built from the trusted catalog item, never from the agent's `reason`. The card never renders `reason` outside its labelled field and shows nothing from tool input except for matching.
 - Concurrent clicks and callbacks settle once: every state change locks the proposal row and re-checks, a continuation is posted at most once, and an install is claimed in the database by its first step so only one runner proceeds.

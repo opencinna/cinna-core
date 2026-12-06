@@ -197,6 +197,10 @@ bash scripts/generate-client.sh
 
 Add it to both `CredentialsService.SENSITIVE_FIELDS` and the in-container map in `backend/app/env-templates/app_core_base/core/server/security/credential_guard.py`, or the agent's output is not redacted for that type (a unit test checks the OAuth types). Whitelist steps: [Credentials Whitelist](../../agents/agent_credentials/credentials_whitelist.md#adding-new-credential-types).
 
+### System-originated messages
+
+A system-posted user row (task feedback, the `[Cinna]` capability continuation) must always call `SessionService.initiate_stream` after it is created; never gate the call on `interaction_status`. A pending row created mid-stream is not picked up on web sessions (only channel turns re-check pending rows), and `initiate_stream` queues behind the session lock while a stream runs. See [Message Ingress](../../flows/message_ingress.md).
+
 ### Environment lifecycle manager
 
 Always get it from `EnvironmentService.get_lifecycle_manager()` (a process-wide singleton); never construct `EnvironmentLifecycleManager()` in app code. The singleton is the one place the configured adapter and its per-environment instances live, so a second instance silently runs with a different adapter and loses instance state. Tests must patch `EnvironmentService.get_lifecycle_manager` (target `app.services.environments.environment_service.EnvironmentService.get_lifecycle_manager`) or use the `patch_environment_adapter` fixture, not a module-level `EnvironmentLifecycleManager` name. Test side: `backend/tests/README.md`.
