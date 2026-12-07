@@ -68,6 +68,20 @@ async def _empty_async_iter() -> AsyncIterator[str]:
     yield ""  # pragma: no cover - makes this a generator
 
 
+def _pick_response_headers(response: httpx.Response, names: tuple[str, ...]) -> dict[str, str]:
+    """The named headers of ``response``, for a body httpx has decoded.
+
+    Content-Length is left out of a compressed response: it counts the
+    compressed bytes, not the decoded ones we pass on.
+    """
+    return {
+        name: response.headers[name]
+        for name in names
+        if name in response.headers
+        and not (name == "content-length" and "content-encoding" in response.headers)
+    }
+
+
 def _error_detail(body: bytes) -> str | None:
     """The env server's ``{"detail": ...}`` message, if it sent one."""
     try:
@@ -1037,7 +1051,7 @@ class DockerEnvironmentAdapter(EnvironmentAdapter, LocalFilesAccessInterface):
                 except Exception:
                     modified_at = None
 
-            size_hdr = response.headers.get("content-length")
+            size_hdr = _pick_response_headers(response, ("content-length",)).get("content-length")
             size = int(size_hdr) if size_hdr and size_hdr.isdigit() else None
             content_type = response.headers.get("content-type")
             skipped = _parse_skipped_header(response.headers.get("x-cinna-skipped")) if _artifact else None
@@ -1523,11 +1537,10 @@ class DockerEnvironmentAdapter(EnvironmentAdapter, LocalFilesAccessInterface):
                     headers=headers,
                     timeout=30.0
                 )
-                resp_headers = {}
-                for h in ("content-type", "etag", "last-modified", "cache-control", "content-length"):
-                    if h in response.headers:
-                        resp_headers[h] = response.headers[h]
-
+                resp_headers = _pick_response_headers(
+                    response,
+                    ("content-type", "etag", "last-modified", "cache-control", "content-length"),
+                )
                 return response.status_code, resp_headers, response.content
         except httpx.HTTPError as e:
             logger.error(f"Failed to get webapp file {path}: {e}")
@@ -1731,11 +1744,16 @@ class DockerEnvironmentAdapter(EnvironmentAdapter, LocalFilesAccessInterface):
         fwd_headers = self._get_headers()
         if headers:
             # Drop hop-by-hop / host headers that must not be forwarded verbatim.
-            _SKIP = {"host", "content-length", "connection", "authorization"}
+            # Accept-Encoding is ours to set (below).
+            _SKIP = {"host", "content-length", "connection", "authorization", "accept-encoding"}
             for k, v in headers.items():
                 if k.lower() in _SKIP:
                     continue
                 fwd_headers[k] = v
+        # env-core before 1.0.2 forwards the compressed Content-Length with a
+        # decoded body, which breaks every compressed response.
+        fwd_headers["Accept-Encoding"] = "identity"
+        passed_headers = ("content-type", "cache-control", "content-length", "retry-after")
 
         if not stream:
             try:
@@ -1747,10 +1765,7 @@ class DockerEnvironmentAdapter(EnvironmentAdapter, LocalFilesAccessInterface):
                         content=body,
                         timeout=timeout,
                     )
-                    resp_headers = {}
-                    for h in ("content-type", "cache-control", "content-length", "retry-after"):
-                        if h in response.headers:
-                            resp_headers[h] = response.headers[h]
+                    resp_headers = _pick_response_headers(response, passed_headers)
                     return response.status_code, resp_headers, response.content
             except httpx.HTTPError as e:
                 logger.error(f"Failed to proxy agent-api {method} {path}: {e}")
@@ -1761,10 +1776,7 @@ class DockerEnvironmentAdapter(EnvironmentAdapter, LocalFilesAccessInterface):
         request = client.build_request(method, url, headers=fwd_headers, content=body)
         response = await client.send(request, stream=True)
 
-        resp_headers = {}
-        for h in ("content-type", "cache-control", "content-length", "retry-after"):
-            if h in response.headers:
-                resp_headers[h] = response.headers[h]
+        resp_headers = _pick_response_headers(response, passed_headers)
 
         async def _stream() -> AsyncIterator[bytes]:
             try:

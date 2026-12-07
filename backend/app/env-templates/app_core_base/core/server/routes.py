@@ -1805,6 +1805,10 @@ async def agent_api_proxy(path: str, request: Request):
 
     resp_headers = {}
     for h in ("content-type", "cache-control", "content-length"):
+        # The body is passed on decoded; a compressed response's Content-Length
+        # counts the compressed bytes.
+        if h == "content-length" and "content-encoding" in upstream.headers:
+            continue
         if h in upstream.headers:
             resp_headers[h] = upstream.headers[h]
 

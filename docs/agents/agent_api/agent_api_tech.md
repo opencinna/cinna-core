@@ -396,7 +396,7 @@ Agent disabled or not found → `404` (no existence leak). Invalid/revoked/expir
 
 - `get_agent_api_status()` → `dict` — `GET {base_url}/agent-api/_status`
 - `get_agent_api_spec()` → `dict` — `GET {base_url}/agent-api/openapi.json` (import-only harvest in env-core; no serving child)
-- `proxy_agent_api(method, path, headers, body, stream, timeout, query_string)` → `(status_code, resp_headers, stream)` — `ANY {base_url}/agent-api/proxy/{path}` with full header/body/streaming passthrough; supports multipart. `query_string` (raw, already-encoded, no leading `?`) is appended to the env-core URL so the consumer's query params reach the producer's handler; the owner/consumer routes thread `request.url.query` here. Without it the query is silently dropped and `Query(...)` params fall back to defaults.
+- `proxy_agent_api(method, path, headers, body, stream, timeout, query_string)` → `(status_code, resp_headers, stream)` — `ANY {base_url}/agent-api/proxy/{path}` with header/body/streaming passthrough (inbound `host`, `content-length`, `connection`, `authorization` and `accept-encoding` are not forwarded; `Accept-Encoding: identity` is always sent towards env-core, and `content-length` is omitted from the returned headers when the upstream response carried `content-encoding`, since it counts the compressed bytes of a body that is passed on decoded); supports multipart. `query_string` (raw, already-encoded, no leading `?`) is appended to the env-core URL so the consumer's query params reach the producer's handler; the owner/consumer routes thread `request.url.query` here. Without it the query is silently dropped and `Query(...)` params fall back to defaults.
 
 ---
 
