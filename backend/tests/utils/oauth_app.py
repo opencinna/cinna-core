@@ -22,9 +22,10 @@ the browser opens ``localhost:9055``, the backend calls
 from __future__ import annotations
 
 import base64
+import gzip
 import hashlib
 import json
-from collections.abc import Iterator
+from collections.abc import AsyncIterator, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
 from typing import Any
@@ -160,6 +161,33 @@ class RecordedRequest:
     form: dict[str, str]  # urlencoded body, single values
 
 
+def _unread(response: httpx.Response) -> httpx.Response:
+    """``response`` with its body still to be read, as a real transport delivers
+    it. ``request_capped`` reads raw bytes, which httpx refuses on a response
+    built from ``content=``/``json=`` (already consumed). A response built with
+    an unread body (async generator), e.g. a compressed one, passes unchanged."""
+    if not response.is_stream_consumed:
+        return response
+
+    async def body() -> AsyncIterator[bytes]:
+        yield response.content
+
+    return httpx.Response(response.status_code, headers=response.headers, content=body())
+
+
+def gzipped(status: int, payload: dict[str, Any]) -> Answer:
+    """An answer with a gzipped JSON body, still to be read (Google's shape)."""
+
+    async def body() -> AsyncIterator[bytes]:
+        yield gzip.compress(json.dumps(payload).encode())
+
+    return lambda _request: httpx.Response(
+        status,
+        headers={"Content-Type": "application/json", "Content-Encoding": "gzip"},
+        content=body(),
+    )
+
+
 class FakeProvider:
     """Records provider requests and answers them like the Odoo module.
 
@@ -229,13 +257,13 @@ class FakeProvider:
         if isinstance(answer, BaseException):
             raise answer
         if isinstance(answer, httpx.Response):
-            return answer
+            return _unread(answer)
         status, payload = answer
-        return httpx.Response(
+        return _unread(httpx.Response(
             status,
             content=json.dumps(payload).encode(),
             headers={"Content-Type": "application/json"},
-        )
+        ))
 
 
 @contextmanager

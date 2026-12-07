@@ -385,20 +385,20 @@ class OAuthAppService:
         """Return ``(document, "")`` on success, else ``(None, outcome)``."""
         try:
             async with client.stream(
-                "GET", url, headers={"Accept": "application/json"}
+                "GET",
+                url,
+                headers={"Accept": "application/json", "Accept-Encoding": "identity"},
             ) as response:
                 if response.status_code != 200:
                     return None, f"HTTP {response.status_code}"
-                body = bytearray()
-                async for chunk in response.aiter_bytes():
-                    body.extend(chunk)
-                    if len(body) > DISCOVERY_MAX_BYTES:
-                        return None, "response too large"
+                body = await oauth_provider.read_capped(response, DISCOVERY_MAX_BYTES)
+        except oauth_provider.ProviderResponseTooLarge:
+            return None, "response too large"
         except httpx.HTTPError as exc:
             return None, f"request failed: {type(exc).__name__}"
 
         try:
-            document = json.loads(bytes(body))
+            document = json.loads(body)
         except ValueError:
             return None, "not JSON"
         if not isinstance(document, dict):

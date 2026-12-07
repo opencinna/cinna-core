@@ -19,6 +19,7 @@ import base64
 import hashlib
 import secrets
 import uuid
+import zlib
 from dataclasses import dataclass, field
 from typing import Any, Literal
 from urllib.parse import parse_qsl, quote_plus, urlencode, urlsplit, urlunsplit
@@ -50,8 +51,63 @@ def provider_http_client(timeout: float = DEFAULT_PROVIDER_TIMEOUT) -> httpx.Asy
     return httpx.AsyncClient(timeout=timeout, follow_redirects=False)
 
 
+# Headers describing the body as sent on the wire, not the decoded body.
+_WIRE_BODY_HEADERS = ("content-encoding", "content-length", "transfer-encoding")
+
+# Real content codings we do not decode. Any other unknown token (``utf-8``,
+# ``none``) is a mislabelled plain body.
+_REFUSED_ENCODINGS = frozenset({"deflate", "br", "zstd", "compress", "x-compress"})
+
+
 class ProviderResponseTooLarge(httpx.HTTPError):
     """A provider response body exceeded its size cap (aborted mid-stream)."""
+
+
+def _gunzip_capped(data: bytes, max_bytes: int) -> bytearray:
+    """Decompress every gzip member of ``data``, never past ``max_bytes`` + 1.
+
+    Zero padding after the last member is ignored; other trailing bytes are an
+    error.
+    """
+    body = bytearray()
+    while data:
+        member = zlib.decompressobj(wbits=16 + zlib.MAX_WBITS)
+        try:
+            body.extend(member.decompress(data, max_bytes + 1 - len(body)))
+        except zlib.error as exc:
+            raise httpx.DecodingError("corrupt gzip response body") from exc
+        if len(body) > max_bytes:
+            raise ProviderResponseTooLarge(f"response body over {max_bytes} bytes")
+        if not member.eof:
+            raise httpx.DecodingError("truncated gzip response body")
+        data = member.unused_data
+        if not data.strip(b"\0"):
+            break
+    return body
+
+
+async def read_capped(response: httpx.Response, max_bytes: int) -> bytes:
+    """The decoded body of an unread streamed ``response``.
+
+    For callers that must look at the status before the body; others use
+    :func:`request_capped`, which documents the cap, encodings and errors. Send
+    the request with ``Accept-Encoding: identity``.
+
+    The body is read raw because httpx decodes a whole chunk before the cap can
+    be checked, so a few hundred bytes could expand to hundreds of megabytes.
+    """
+    # Repeated headers are joined with a comma, so this covers them too.
+    encoding = response.headers.get("content-encoding", "").strip().lower()
+    if "," in encoding or encoding in _REFUSED_ENCODINGS:
+        raise httpx.DecodingError("unsupported response content encoding")
+    body = bytearray()
+    async for chunk in response.aiter_raw():
+        body.extend(chunk)
+        if len(body) > max_bytes:
+            raise ProviderResponseTooLarge(f"response body over {max_bytes} bytes")
+    if encoding in ("gzip", "x-gzip"):
+        body = _gunzip_capped(bytes(body), max_bytes)
+    return bytes(body)
 
 
 async def request_capped(
@@ -64,23 +120,27 @@ async def request_capped(
 ) -> httpx.Response:
     """Send a request and buffer the body, aborting once it passes ``max_bytes``.
 
-    Returns a fully read response (``status_code``, ``headers``, ``json()``).
+    Returns a fully read, decoded response (``status_code``, ``headers``,
+    ``json()``). Always asks for an uncompressed body; a provider that gzips
+    anyway is accepted. The cap applies to the body as sent and as decoded.
 
-    Raises:
-        ProviderResponseTooLarge: the body is over the cap (an ``httpx.HTTPError``,
-            so callers' transport-error handling covers it).
+    Raises (both are ``httpx.HTTPError``, so callers' transport-error handling
+    covers them):
+        ProviderResponseTooLarge: the body is over the cap.
+        httpx.DecodingError: stacked encodings, a real coding other than gzip
+            (an unknown token such as ``utf-8`` is read as a plain body), or a
+            corrupt or truncated gzip body.
     """
-    async with client.stream(method, url, **kwargs) as response:
-        body = bytearray()
-        async for chunk in response.aiter_bytes():
-            body.extend(chunk)
-            if len(body) > max_bytes:
-                raise ProviderResponseTooLarge(
-                    f"response body over {max_bytes} bytes"
-                )
-        return httpx.Response(
-            response.status_code, headers=response.headers, content=bytes(body)
-        )
+    request_headers = httpx.Headers(kwargs.pop("headers", None))
+    request_headers["Accept-Encoding"] = "identity"
+    async with client.stream(method, url, headers=request_headers, **kwargs) as response:
+        body = await read_capped(response, max_bytes)
+        # ``body`` is already decoded; keeping Content-Encoding would make httpx
+        # decode it a second time.
+        headers = response.headers.copy()
+        for name in _WIRE_BODY_HEADERS:
+            headers.pop(name, None)
+        return httpx.Response(response.status_code, headers=headers, content=body)
 
 
 @dataclass(frozen=True)

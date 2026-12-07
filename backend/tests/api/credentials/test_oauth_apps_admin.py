@@ -4,8 +4,13 @@ Plan: docs/plans/oauth2_app_credentials_plan.md §1.1–1.4, §4.1 (D-2, D-4, D-
 D-10). Everything goes through the API; discovery reaches the provider only
 through the patched ``provider_http_client`` seam (``tests/utils/oauth_app.py``).
 """
+import gzip
+import json
 import uuid
+from collections.abc import AsyncIterator
 
+import httpx
+import pytest
 from fastapi.testclient import TestClient
 
 from app.core.config import settings
@@ -303,6 +308,72 @@ def test_discover_failure_is_502_discovery_failed(
     assert "oauth-authorization-server" in detail["message"]
     assert "openid-configuration" in detail["message"]
     assert len(fake.requests) == 2
+
+
+_OVER_DISCOVERY_CAP = b" " * (2 * 1024 * 1024)
+_DISCOVERY_JSON = json.dumps(odoo_discovery_document()).encode()
+
+
+def _discovery_answer(status: int, wire: bytes, encoding: str | None) -> httpx.Response:
+    async def body() -> AsyncIterator[bytes]:
+        yield wire
+
+    headers = {"Content-Encoding": encoding} if encoding else {}
+    return httpx.Response(status, headers=headers, content=body())
+
+
+@pytest.mark.parametrize(
+    ("status", "wire", "encoding", "outcome"),
+    [
+        (200, _OVER_DISCOVERY_CAP, None, "response too large"),
+        (200, gzip.compress(_OVER_DISCOVERY_CAP), "gzip", "response too large"),
+        (
+            200,
+            gzip.compress(gzip.compress(_DISCOVERY_JSON)),
+            "gzip, gzip",
+            "request failed: DecodingError",
+        ),
+        (503, _OVER_DISCOVERY_CAP, None, "HTTP 503"),
+        (503, b"x", "gzip, gzip", "HTTP 503"),
+    ],
+    ids=["large-200", "gzip-bomb-200", "stacked-200", "large-503", "stacked-503"],
+)
+def test_discover_names_the_outcome_of_an_unusable_body(
+    client: TestClient,
+    superuser_token_headers,
+    status: int,
+    wire: bytes,
+    encoding: str | None,
+    outcome: str,
+) -> None:
+    """A non-200 reports its status whatever its body is."""
+    url = f"{ODOO_BROWSER}/.well-known/oauth-authorization-server"
+    with fake_provider() as fake:
+        fake.routes[("GET", url)] = _discovery_answer(status, wire, encoding)
+        r = client.post(
+            f"{ADMIN_OAUTH_APPS_URL}/discover",
+            headers=superuser_token_headers,
+            json={"issuer_url": ODOO_BROWSER},
+        )
+    assert r.status_code == 502, r.text
+    assert f"{url} ({outcome})" in r.json()["detail"]["message"]
+    assert fake.requests[0].headers["accept-encoding"] == "identity"
+
+
+def test_discover_accepts_a_gzipped_document(
+    client: TestClient, superuser_token_headers
+) -> None:
+    with fake_provider() as fake:
+        fake.routes[("GET", f"{ODOO_BROWSER}/.well-known/oauth-authorization-server")] = (
+            _discovery_answer(200, gzip.compress(_DISCOVERY_JSON), "gzip")
+        )
+        r = client.post(
+            f"{ADMIN_OAUTH_APPS_URL}/discover",
+            headers=superuser_token_headers,
+            json={"issuer_url": ODOO_BROWSER},
+        )
+    assert r.status_code == 200, r.text
+    assert r.json()["issuer"] == ODOO_BROWSER
 
 
 def test_user_list_shows_only_enabled_apps_with_four_fields(

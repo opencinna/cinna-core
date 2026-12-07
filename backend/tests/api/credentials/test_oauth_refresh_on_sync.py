@@ -3,7 +3,8 @@
 Plan: docs/plans/oauth_credential_refresh_plan.md §1, §6.2.
 
 Google is never contacted: ``OAuthCredentialsService._exchange_refresh_token``
-is replaced with an ``AsyncMock``. ``tests/utils/fixtures.py`` globally no-ops
+is replaced with an ``AsyncMock``, and OAuth callbacks run against the
+recording transport of ``tests/utils/oauth_app.py``. ``tests/utils/fixtures.py`` globally no-ops
 ``CredentialsService.refresh_expiring_credentials_for_agent`` (D6) through the
 credentials ``patch_external_services`` autouse fixture, which would make every
 test here vacuous — so this module overrides that fixture and patches only the
@@ -53,45 +54,9 @@ from tests.utils.credential import (
 )
 from tests.utils.environment import get_environment
 from tests.utils.message import send_message
+from tests.utils.oauth_app import fake_provider, gzipped
 from tests.utils.session import create_session_via_api
 
-
-class _FakeStreamingResponse:
-    def __init__(self, status_code: int, body: dict) -> None:
-        self.status_code = status_code
-        self.headers = {"content-type": "application/json"}
-        self._content = json.dumps(body).encode()
-
-    async def aiter_bytes(self):
-        yield self._content
-
-
-class _StreamCM:
-    def __init__(self, response: _FakeStreamingResponse) -> None:
-        self._response = response
-
-    async def __aenter__(self) -> _FakeStreamingResponse:
-        return self._response
-
-    async def __aexit__(self, *exc: object) -> bool:
-        return False
-
-
-class _FakeStreamingClient:
-    """Models the slice of ``httpx.AsyncClient`` the OAuth service uses (``stream``)."""
-
-    def __init__(self, responses: dict[str, tuple[int, dict]]) -> None:
-        self._responses = responses
-
-    async def __aenter__(self) -> "_FakeStreamingClient":
-        return self
-
-    async def __aexit__(self, *exc: object) -> bool:
-        return False
-
-    def stream(self, method: str, url: str, **kwargs: object) -> _StreamCM:
-        status, body = self._responses[method]
-        return _StreamCM(_FakeStreamingResponse(status, body))
 
 EXCHANGE = (
     "app.services.credentials.oauth_credentials_service."
@@ -101,6 +66,8 @@ OLD_ACCESS = "ya29.old-access-secret"
 NEW_ACCESS = "ya29.new-access-secret"
 REFRESH_TOKEN = "1//refresh-secret-value"
 _BASE = f"{settings.API_V1_STR}"
+GOOGLE_TOKEN_URL = "https://oauth2.googleapis.com/token"
+GOOGLE_USERINFO_URL = "https://www.googleapis.com/oauth2/v3/userinfo"
 
 
 @pytest.fixture(autouse=True)
@@ -167,6 +134,27 @@ def _entry(adapter: EnvironmentTestAdapter, credential_id: str) -> dict:
     entries = {e["id"]: e for e in real_credentials_json(adapter.credentials_set)}
     assert credential_id in entries, "credential was not pushed to the env"
     return entries[credential_id]
+
+
+def _google_callback(client: TestClient, state: str, token_body: dict) -> None:
+    """Complete the OAuth callback against Google answering gzipped, as it does.
+
+    Regression: a gzipped token response failed every Google connect with 400.
+    """
+    with fake_provider() as fake:
+        fake.routes[("POST", GOOGLE_TOKEN_URL)] = gzipped(200, token_body)
+        fake.routes[("GET", GOOGLE_USERINFO_URL)] = gzipped(
+            200, {"email": "granted@example.com", "name": "Granted User"}
+        )
+        r = client.post(
+            f"{_BASE}/credentials/oauth/callback",
+            json={"code": "auth-code", "state": state},
+        )
+    assert r.status_code == 200, r.text
+    (token_call,) = fake.calls(GOOGLE_TOKEN_URL, "POST")
+    assert token_call.form["code"] == "auth-code"
+    (userinfo_call,) = fake.calls(GOOGLE_USERINFO_URL, "GET")
+    assert userinfo_call.headers["authorization"] == f"Bearer {token_body['access_token']}"
 
 
 def _metadata(client: TestClient, headers: dict[str, str], credential_id: str) -> dict:
@@ -368,23 +356,12 @@ def test_invalid_grant_flags_reauthorization_stops_retries_and_callback_clears(
             "token_type": "Bearer",
             "scope": "x",
         }
-        # The service reads provider responses via ``client.stream`` + ``aiter_bytes``.
-        fake_client = _FakeStreamingClient(
-            {"POST": (200, token_body), "GET": (404, {})}
-        )
-        with patch(
-            "app.services.credentials.oauth_credentials_service.httpx.AsyncClient",
-            return_value=fake_client,
-        ):
-            r = client.post(
-                f"{_BASE}/credentials/oauth/callback",
-                json={"code": "auth-code", "state": state},
-            )
-        assert r.status_code == 200, r.text
+        _google_callback(client, state, token_body)
 
     meta = _metadata(client, headers, cred["id"])
     assert meta["needs_reauthorization"] is False
     assert meta["refresh_error"] is None
+    assert meta["user_email"] == "granted@example.com"
     assert _entry(adapter, cred["id"])["credential_data"]["access_token"] == NEW_ACCESS
 
 
@@ -519,17 +496,8 @@ def test_google_grant_is_guarded_until_300_seconds_old_then_refreshed_on_sync(
         "token_type": "Bearer",
         "scope": "x",
     }
-    fake_client = _FakeStreamingClient({"POST": (200, token_body), "GET": (404, {})})
     before = int(time.time())
-    with patch(
-        "app.services.credentials.oauth_credentials_service.httpx.AsyncClient",
-        return_value=fake_client,
-    ):
-        r = client.post(
-            f"{_BASE}/credentials/oauth/callback",
-            json={"code": "auth-code", "state": r.json()["state"]},
-        )
-    assert r.status_code == 200, r.text
+    _google_callback(client, r.json()["state"], token_body)
     blob = _stored_blob(db, cred["id"])
     assert isinstance(blob["token_obtained_at"], int)
     assert blob["token_obtained_at"] >= before - 2
