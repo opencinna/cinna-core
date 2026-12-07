@@ -865,10 +865,33 @@ class AgentApiTokenService:
         Validate a presented token value for the given producer agent.
 
         Returns the active token row (and bumps ``last_used_at``), or None if
-        invalid / revoked / wrong agent / expired / disabled by the producer's
-        external-access kill switch. THE single validation path for both token
-        kinds — every rejection reason lives here, so none of them can bump
+        rejected by ``find_valid_token``, so a rejection can never bump
         ``last_used_at`` or write to the DB on the way out.
+        """
+        token = AgentApiTokenService.find_valid_token(
+            session, agent_id, token_value, external_access_enabled
+        )
+        if token is None:
+            return None
+        token.last_used_at = datetime.now(UTC)
+        session.add(token)
+        session.commit()
+        session.refresh(token)
+        return token
+
+    @staticmethod
+    def find_valid_token(
+        session: Session,
+        agent_id: uuid.UUID,
+        token_value: str | None,
+        external_access_enabled: bool = True,
+    ) -> AgentApiToken | None:
+        """
+        The token row a presented value authenticates as, without recording use.
+
+        None if invalid / revoked / wrong agent / expired / disabled by the
+        producer's external-access kill switch. THE single validation path for
+        both token kinds: every rejection reason lives here.
 
         Connection tokens never expire (``expires_at`` is NULL). External keys
         may (plan D8): an expired key returns None so the caller raises the SAME
@@ -908,11 +931,6 @@ class AgentApiTokenService:
             # Issuer deleted ("issuer_removed") or kill switch off: same 401.
             if token.owner_id is None or not external_access_enabled:
                 return None
-
-        token.last_used_at = now
-        session.add(token)
-        session.commit()
-        session.refresh(token)
         return token
 
     # ------------------------------------------------------------------ #

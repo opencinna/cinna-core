@@ -259,6 +259,10 @@ def export():
             yield (r + "\n").encode()
     return StreamingResponse(rows(), media_type="text/plain")
 ```
+A live event stream (`text/event-stream`) must send something at least every 60
+seconds (a `: ping\n\n` comment will do), or it is cut. Editing the API code ends
+open streams and aborts any request that takes longer than about 3 s to finish, so
+clients must reconnect or retry.
 
 ## Policy (`policy.yaml`) — platform-enforced guardrails
 `policy.yaml` declares coarse guarantees the platform enforces **at the proxy

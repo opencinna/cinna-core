@@ -50,21 +50,29 @@ Business rules tested:
       contract (env running + spec_available + no last_error → treat as SUCCESS regardless of
       child-app state). Sibling case: child state="empty" + no spec → spec_available=False.
 """
+import queue
 import uuid
 from urllib.parse import urlsplit
 
+import pytest
 from fastapi.testclient import TestClient
 from sqlmodel import Session, select
 
 from app.core.config import settings
-from app.models import AgentEnvironment
+from app.models import AgentApiToken, AgentEnvironment
 from app.services.environments.environment_service import EnvironmentService
 from tests.stubs.environment_adapter_stub import EnvironmentTestAdapter
 from tests.utils.agent import create_agent_via_api, get_agent, update_agent
+from tests.utils.agent_api_keys import make_developer
 from tests.utils.background_tasks import drain_tasks
 from tests.utils.credential import (
     get_credential_with_data,
     link_credential_to_agent,
+)
+from tests.utils.desktop_auth import (
+    list_desktop_clients,
+    obtain_desktop_tokens,
+    revoke_desktop_client,
 )
 from tests.utils.user import create_random_user_with_headers
 
@@ -364,6 +372,7 @@ def test_owner_proxy_passthrough(
         body = r.json()
         assert body.get("ok") is True
         assert body.get("method") == "GET"
+        assert r.headers["x-accel-buffering"] == "no"  # live streams through nginx
 
         # ── Phase 4: POST proxy with body ─────────────────────────────────
         r = client.post(
@@ -391,6 +400,98 @@ def test_owner_proxy_passthrough(
 
     finally:
         lm.get_adapter = original_get_adapter
+
+
+def test_owner_stream_is_kept_alive_until_access_is_lost(
+    client: TestClient,
+    superuser_token_headers: dict[str, str],
+    db: Session,
+    stream_ticks: queue.Queue,
+) -> None:
+    """The owner proxy counts streamed data as activity of the producer env, and
+    its recheck refuses once the API is off or the sign-in is revoked."""
+    user, headers = make_developer(client, superuser_token_headers)
+    agent = _setup_api_agent(client, headers, name="Owner Stream Agent")
+
+    r = client.get(_owner_proxy_url(agent["id"], "events"), headers=headers)
+    assert r.status_code == 200, r.text
+    environment_id, still_allowed = stream_ticks.get(timeout=5)
+    assert str(environment_id) == get_agent(client, headers, agent["id"])["active_environment_id"]
+    assert still_allowed(db)
+
+    update_agent(client, headers, agent["id"], agent_api_enabled=False)
+    assert not still_allowed(db)
+    update_agent(client, headers, agent["id"], agent_api_enabled=True)
+    assert still_allowed(db)
+
+    r = client.patch(
+        f"{API}/users/{user['id']}", headers=superuser_token_headers, json={"is_active": False}
+    )
+    assert r.status_code == 200, r.text
+    assert not still_allowed(db)
+
+
+def test_owner_stream_of_a_desktop_session_ends_with_the_session(
+    client: TestClient,
+    superuser_token_headers: dict[str, str],
+    db: Session,
+    stream_ticks: queue.Queue,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The recheck sees a revoked desktop client and does not stamp it as used."""
+    _, headers = make_developer(client, superuser_token_headers)
+    agent = _setup_api_agent(client, headers, name="Desktop Stream Agent")
+    tokens = obtain_desktop_tokens(client, headers)
+
+    r = client.get(
+        _owner_proxy_url(agent["id"], "events"), headers=_bearer_headers(tokens["access_token"])
+    )
+    assert r.status_code == 200, r.text
+    _, still_allowed = stream_ticks.get(timeout=5)
+
+    [desktop_client] = list_desktop_clients(client, headers)
+    monkeypatch.setattr(
+        "app.services.desktop_auth.desktop_auth_service.DESKTOP_LAST_USED_THROTTLE_SECONDS", 0
+    )
+    assert still_allowed(db)
+    assert list_desktop_clients(client, headers) == [desktop_client]
+
+    revoke_desktop_client(client, headers, desktop_client["client_id"])
+    assert not still_allowed(db)
+
+
+def test_consumer_stream_is_kept_alive_until_the_connection_is_revoked(
+    client: TestClient,
+    superuser_token_headers: dict[str, str],
+    db: Session,
+    stream_ticks: queue.Queue,
+) -> None:
+    """Same for the consumer proxy. The recheck is no API call: it neither stamps
+    the token as used nor counts against its rate limit."""
+    agent = _setup_api_agent(client, superuser_token_headers, name="Consumer Stream Agent")
+    token = _mint_token(client, superuser_token_headers, agent["id"], label="live")
+    url, headers = _consumer_proxy_url(agent["id"], "events"), _bearer_headers(token["token"])
+
+    r = client.get(url, headers=headers)
+    assert r.status_code == 200, r.text
+    environment_id, still_allowed = stream_ticks.get(timeout=5)
+    active = get_agent(client, superuser_token_headers, agent["id"])["active_environment_id"]
+    assert str(environment_id) == active
+
+    row = db.get(AgentApiToken, uuid.UUID(token["id"]))
+    last_used_at = row.last_used_at
+    assert all(still_allowed(db) for _ in range(61))  # the default limit is 60/min
+    db.refresh(row)
+    assert row.last_used_at == last_used_at
+    assert client.get(url, headers=headers).status_code == 200
+
+    update_agent(client, superuser_token_headers, agent["id"], agent_api_enabled=False)
+    assert not still_allowed(db)
+    update_agent(client, superuser_token_headers, agent["id"], agent_api_enabled=True)
+    assert still_allowed(db)
+
+    _disconnect(client, superuser_token_headers, token["credential_id"])
+    assert not still_allowed(db)
 
 
 # ── B. Connection lifecycle (connect → use → disconnect) ──────────────────────
@@ -714,6 +815,7 @@ def test_consumer_proxy_get_passthrough(
         assert body.get("ok") is True
         assert body.get("method") == "GET"
         assert body.get("path") == "orders"
+        assert r.headers["x-accel-buffering"] == "no"  # live streams through nginx
 
         # Stub recorded the call
         assert len(persistent.agent_api_proxy_calls) == 1

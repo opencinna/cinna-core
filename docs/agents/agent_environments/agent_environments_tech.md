@@ -213,6 +213,7 @@ Manages one shared Docker image per template, tagged by a content hash of the bu
 - `start_scheduler()` - Initialize APScheduler background job (10-minute interval)
 - `shutdown_scheduler()` - Clean shutdown
 - `run_suspension_check()` - Check all running environments against inactivity thresholds
+- `is_due_for_suspension(agent, env)` - The eligibility rule, shared with the CLI sync grace period (`SyncActivityTracker`)
 
 ### EnvironmentStatusScheduler (`backend/app/services/environments/environment_status_scheduler.py`)
 

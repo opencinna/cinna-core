@@ -19,8 +19,12 @@ The environment-resolution rule is inherited verbatim from
 ``WebappService.resolve_agent_environment()`` so the resolved env is stable
 across blue-green swap / rebuild, exactly like the webapp.
 """
-import uuid
+import asyncio
 import logging
+import time
+import uuid
+from collections.abc import AsyncGenerator, Callable
+from contextlib import aclosing
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING
 
@@ -28,7 +32,7 @@ import yaml
 from sqlmodel import Session
 
 from app.core.db import create_session
-from app.models import Agent, AgentEnvironment, AgentApiTokenKind
+from app.models import Agent, AgentApiTokenKind, AgentEnvironment, User
 
 if TYPE_CHECKING:
     from app.models import AgentApiToken
@@ -61,6 +65,11 @@ HOP_DEADLINE_SHRINK_MS = 1_000                        # subtract per hop
 # 503 (the consumer retries, by which point the env is typically already up).
 ACTIVATION_WAIT_SECONDS = 10.0
 ACTIVATION_POLL_INTERVAL = 0.5                        # status re-check cadence
+
+# How often a response that is still streaming rechecks its caller and bumps
+# ``last_activity_at``. Must stay well below the shortest suspension threshold
+# (10 minutes).
+STREAM_ACTIVITY_INTERVAL_SECONDS = 60.0
 
 # Env statuses that a consumer request can wake on its own — a suspended or
 # stopped producer env is auto-activated; any other non-running status
@@ -113,6 +122,14 @@ FAIL_CLOSED_POLICY: dict = {
     "scopes": [],
     "error": "policy.yaml could not be parsed — failing closed (deny-all)",
 }
+
+
+class AgentApiStreamRevokedError(Exception):
+    """Raised inside a response stream whose caller lost access.
+
+    It is raised after the response has started, so the server aborts the
+    connection and the client sees an incomplete body, not a finished one.
+    """
 
 
 class AgentApiError(Exception):
@@ -257,6 +274,130 @@ class AgentApiService:
         environment.last_activity_at = datetime.now(UTC)
         session.add(environment)
         session.commit()
+
+    @staticmethod
+    async def keep_alive_while_streaming(
+        environment_id: uuid.UUID,
+        stream: AsyncGenerator[bytes],
+        still_allowed: Callable[[Session], bool],
+    ) -> AsyncGenerator[bytes]:
+        """
+        Pass ``stream`` on unchanged, counting its data as environment activity.
+
+        The caller has already authorized and bumped for the request itself, so
+        only a chunk that arrives an interval or more later does so again. Once
+        ``still_allowed`` says no, the stream is aborted at the next chunk by
+        raising ``AgentApiStreamRevokedError``, so the client cannot mistake the
+        cut body for a complete one.
+
+        The check and the bump run in a worker thread and are never awaited: a
+        slow database must not hold back live events. Closing this generator
+        closes ``stream``.
+        """
+        loop = asyncio.get_running_loop()
+        last_tick = time.monotonic()
+        tick: asyncio.Future[bool] | None = None
+        async with aclosing(stream):
+            async for chunk in stream:
+                if tick is not None and tick.done():
+                    if not tick.result():
+                        logger.info(
+                            "agent_api: stream of environment %s ended because "
+                            "access was revoked",
+                            environment_id,
+                        )
+                        raise AgentApiStreamRevokedError(str(environment_id))
+                    tick = None
+                now = time.monotonic()
+                if tick is None and now - last_tick >= STREAM_ACTIVITY_INTERVAL_SECONDS:
+                    last_tick = now
+                    tick = loop.run_in_executor(
+                        None, AgentApiService._stream_tick, environment_id, still_allowed
+                    )
+                yield chunk
+
+    @staticmethod
+    def _stream_tick(
+        environment_id: uuid.UUID, still_allowed: Callable[[Session], bool]
+    ) -> bool:
+        """
+        Recheck the caller and bump activity, in a short-lived session of its own.
+
+        Returns False only when the caller was refused. Never raises: an error
+        (database down) is logged and leaves the stream running.
+        """
+        try:
+            with create_session() as session:
+                if not still_allowed(session):
+                    return False
+                environment = session.get(AgentEnvironment, environment_id)
+                if environment is not None:
+                    AgentApiService.update_last_activity(session, environment)
+        except Exception:
+            logger.warning(
+                "Could not recheck and bump streaming environment %s",
+                environment_id,
+                exc_info=True,
+            )
+        return True
+
+    @staticmethod
+    def owner_still_allowed(session: Session, agent_id: uuid.UUID, user: User) -> bool:
+        """Whether ``user`` may still use the owner proxy of the agent's API."""
+        try:
+            agent = AgentApiService.resolve_agent_only(
+                session, agent_id, user.id, is_superuser=user.is_superuser
+            )
+        except AgentApiNotFoundError:
+            return False
+        return agent.agent_api_enabled
+
+    @staticmethod
+    def consumer_still_allowed(
+        session: Session,
+        *,
+        agent_id: uuid.UUID,
+        token_value: str,
+        caller_user_id: uuid.UUID | None,
+        method: str,
+        path: str,
+    ) -> bool:
+        """
+        Whether a consumer request that was authorized earlier still would be.
+
+        Covers the API toggle, the presented key and the scopes the endpoint is
+        gated by. ``caller_user_id`` is the identity resolved at the start: its
+        short-lived identity token may have expired since. Records no use and
+        does not count against the rate limit. Raises when a lookup fails.
+        """
+        from app.services.agent_api.agent_api_grant_service import AgentApiGrantService
+        from app.services.agent_api.agent_api_token_service import AgentApiTokenService
+
+        agent = session.get(Agent, agent_id)
+        if agent is None or not agent.agent_api_enabled:
+            return False
+        token = AgentApiTokenService.find_valid_token(
+            session,
+            agent_id,
+            token_value,
+            external_access_enabled=agent.agent_api_external_access_enabled,
+        )
+        if token is None:
+            return False
+        scopes = AgentApiGrantService.effective_scopes_for_call(
+            session, agent, token, caller_user_id, raise_on_error=True
+        )
+        try:
+            AgentApiService._enforce_scopes(
+                AgentApiService.get_effective_policy(session, agent),
+                method,
+                path,
+                scopes,
+                AgentApiService.resolve_identity_enabled(agent, token),
+            )
+        except AgentApiPolicyError:
+            return False
+        return True
 
     @staticmethod
     async def auto_activate_if_wakeable(

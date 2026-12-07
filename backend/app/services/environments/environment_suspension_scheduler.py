@@ -35,6 +35,55 @@ INACTIVITY_LIMITS = {
 }
 
 
+def is_due_for_suspension(agent: Agent, env: AgentEnvironment) -> bool:
+    """Whether a running environment is idle enough to be suspended now.
+
+    The one eligibility rule for every automatic suspension. The caller checks
+    that the environment is ``running``.
+    """
+    # Skip environments with active CLI sync connections
+    from app.services.cli.sync_activity_tracker import sync_activity_tracker
+    if sync_activity_tracker.is_sync_warm(env.id):
+        logger.debug(f"Skipping environment {env.id}: CLI sync is active")
+        return False
+
+    # Skip environments with an attached web console (terminal / logs).
+    from app.services.environments.env_console_activity_tracker import (
+        env_console_activity_tracker,
+    )
+    if env_console_activity_tracker.is_console_warm(env.id):
+        logger.debug(f"Skipping environment {env.id}: web console is attached")
+        return False
+
+    # Resolve per-agent inactivity limit
+    inactivity_limit = INACTIVITY_LIMITS.get(
+        agent.inactivity_period_limit, timedelta(minutes=INACTIVITY_THRESHOLD_MINUTES)
+    )
+
+    # "always_on" → never auto-suspend
+    if inactivity_limit is None:
+        logger.debug(f"Skipping environment {env.id}: agent {agent.id} is always_on")
+        return False
+
+    # No activity recorded yet: count from the environment's creation
+    idle_since = env.last_activity_at or env.created_at
+    threshold_time = datetime.utcnow() - inactivity_limit
+    if idle_since >= threshold_time:
+        return False
+    logger.debug(
+        f"Environment {env.id} idle since {idle_since}, threshold: {threshold_time}"
+    )
+
+    # Don't suspend if user is online and environment is active
+    if event_service.is_user_online(agent.owner_id) and env.is_active:
+        logger.debug(
+            f"Skipping suspension of environment {env.id}: "
+            f"user is online and environment is active"
+        )
+        return False
+    return True
+
+
 def run_suspension_check():
     """
     Check for environments that should be suspended due to inactivity.
@@ -75,68 +124,12 @@ async def _check_and_suspend_environments():
                     logger.warning(f"Agent {env.agent_id} not found for environment {env.id}")
                     continue
 
-                # Skip environments with active CLI sync connections
-                from app.services.cli.sync_activity_tracker import sync_activity_tracker
-                if sync_activity_tracker.is_sync_warm(env.id):
-                    logger.debug(f"Skipping environment {env.id}: CLI sync is active")
-                    continue
-
-                # Skip environments with an attached web console (terminal / logs).
-                from app.services.environments.env_console_activity_tracker import (
-                    env_console_activity_tracker,
-                )
-                if env_console_activity_tracker.is_console_warm(env.id):
-                    logger.debug(f"Skipping environment {env.id}: web console is attached")
-                    continue
-
-                # Resolve per-agent inactivity limit
-                inactivity_limit = INACTIVITY_LIMITS.get(
-                    agent.inactivity_period_limit, timedelta(minutes=INACTIVITY_THRESHOLD_MINUTES)
-                )
-
-                # "always_on" → never auto-suspend
-                if inactivity_limit is None:
-                    logger.debug(f"Skipping environment {env.id}: agent {agent.id} is always_on")
-                    continue
-
-                threshold_time = datetime.utcnow() - inactivity_limit
-
-                # Check if user is online
-                user_online = event_service.is_user_online(agent.owner_id)
-
-                # Determine if environment should be suspended
-                should_suspend = False
-
-                # Case 1: No activity recorded yet and environment was created before threshold
-                if env.last_activity_at is None:
-                    if env.created_at < threshold_time:
-                        logger.debug(
-                            f"Environment {env.id} has no activity and was created {env.created_at}, "
-                            f"threshold: {threshold_time}"
-                        )
-                        should_suspend = True
-                # Case 2: Last activity is older than threshold
-                elif env.last_activity_at < threshold_time:
-                    logger.debug(
-                        f"Environment {env.id} last activity: {env.last_activity_at}, "
-                        f"threshold: {threshold_time}"
-                    )
-                    should_suspend = True
-
-                # Don't suspend if user is online and environment is active
-                if should_suspend:
-                    if user_online and env.is_active:
-                        logger.debug(
-                            f"Skipping suspension of environment {env.id}: "
-                            f"user is online and environment is active"
-                        )
-                        should_suspend = False
-
                 # Suspend if needed
-                if should_suspend:
+                if is_due_for_suspension(agent, env):
                     logger.info(
                         f"Suspending environment {env.id} due to inactivity "
-                        f"(last_activity: {env.last_activity_at}, user_online: {user_online}, "
+                        f"(last_activity: {env.last_activity_at}, "
+                        f"user_online: {event_service.is_user_online(agent.owner_id)}, "
                         f"is_active: {env.is_active})"
                     )
 

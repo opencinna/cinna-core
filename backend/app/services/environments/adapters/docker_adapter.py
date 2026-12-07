@@ -1780,7 +1780,8 @@ class DockerEnvironmentAdapter(EnvironmentAdapter, LocalFilesAccessInterface):
 
         async def _stream() -> AsyncIterator[bytes]:
             try:
-                async for chunk in response.aiter_bytes(chunk_size=65536):
+                # No chunk_size: it would hold live events back until it fills.
+                async for chunk in response.aiter_bytes():
                     yield chunk
             finally:
                 await response.aclose()

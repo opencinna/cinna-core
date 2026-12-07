@@ -1814,7 +1814,10 @@ async def agent_api_proxy(path: str, request: Request):
 
     async def _passthrough():
         try:
-            async for chunk in upstream.aiter_bytes(chunk_size=65536):
+            # No chunk_size: it would hold live events back until it fills.
+            async for chunk in upstream.aiter_bytes():
+                # A live stream is API traffic: the idle reaper must not stop it.
+                _agent_api_supervisor.mark_activity()
                 yield chunk
         finally:
             await upstream.aclose()

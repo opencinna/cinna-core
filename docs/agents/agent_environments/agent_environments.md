@@ -177,6 +177,7 @@ Each agent has a configurable inactivity threshold (agent-level setting, not per
 `last_activity_at` timestamp updated when:
 - User sends a message to the environment
 - User opens a session with the environment
+- The agent's [Agent API](../agent_api/agent_api.md) is called, and about once a minute while a response is still streaming data
 - Owner/admin start, restart and rebuild (when the environment ends `running`) stamp it to now (`EnvironmentService._bump_activity_after_manual_op`), so the idle check does not suspend a just-started environment
 - Frontend calls `POST /environments/{id}/usage-intent` REST endpoint (primary path — works even when WebSocket is disconnected); the `agent_usage_intent` WebSocket event is a legacy fallback that delegates to the same service function
 

@@ -44,6 +44,12 @@ STARTUP_TIMEOUT = 20
 IDLE_REAP_SECONDS = 300  # ~5 min
 # How often the reaper checks for idleness (seconds).
 REAP_CHECK_INTERVAL = 30
+# A stop waits this long after SIGTERM, then kills uvicorn's reloader, which would
+# orphan a worker that is still running (seconds).
+STOP_TIMEOUT = 5
+# So the worker must drop open streams sooner: without a limit uvicorn waits for
+# them forever, on a stop and on a reload (seconds).
+GRACEFUL_SHUTDOWN_TIMEOUT = 3
 # Spec harvest subprocess timeout (seconds).
 HARVEST_TIMEOUT = 30
 
@@ -119,7 +125,7 @@ class AgentApiSupervisor:
         return self._boot_error
 
     def mark_activity(self) -> None:
-        """Record an API request time so the idle reaper holds the child open."""
+        """Record API traffic (a request or a response chunk) so the idle reaper holds the child open."""
         self._last_activity = time.monotonic()
 
     async def ensure_running(self) -> bool:
@@ -330,6 +336,7 @@ class AgentApiSupervisor:
             "--port", str(INTERNAL_PORT),
             "--reload",
             "--reload-dir", str(AGENT_API_DIR),
+            "--timeout-graceful-shutdown", str(GRACEFUL_SHUTDOWN_TIMEOUT),
             stdout=asyncio.subprocess.DEVNULL,
             stderr=asyncio.subprocess.PIPE,
             cwd="/app",
@@ -505,7 +512,7 @@ class AgentApiSupervisor:
         try:
             proc.terminate()
             try:
-                await asyncio.wait_for(proc.wait(), timeout=5)
+                await asyncio.wait_for(proc.wait(), timeout=STOP_TIMEOUT)
             except asyncio.TimeoutError:
                 proc.kill()
                 await proc.wait()

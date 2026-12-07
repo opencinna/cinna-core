@@ -158,7 +158,9 @@ class SyncActivityTracker:
         Wait for the grace period, then suspend the environment if still idle.
 
         Re-checks is_sync_warm before suspending — if a new connection arrived
-        during the grace period, the suspend is skipped.
+        during the grace period, the suspend is skipped. An environment that is
+        not due under the normal suspension rules (recent activity, always_on,
+        attached console, owner online) is left to the suspension scheduler.
         """
         try:
             await asyncio.sleep(SYNC_GRACE_PERIOD_SECONDS)
@@ -174,7 +176,7 @@ class SyncActivityTracker:
             return
 
         logger.info(
-            f"SyncActivityTracker: grace period elapsed for env {environment_id}, suspending"
+            f"SyncActivityTracker: grace period elapsed for env {environment_id}"
         )
         self._grace_tasks.pop(environment_id, None)
 
@@ -182,8 +184,12 @@ class SyncActivityTracker:
         # next tick. A fresh Session is required since we're in an async background task.
         try:
             from app.core.db import engine
+            from app.models.agents.agent import Agent
             from app.models.environments.environment import AgentEnvironment
             from app.services.environments.environment_service import EnvironmentService
+            from app.services.environments.environment_suspension_scheduler import (
+                is_due_for_suspension,
+            )
             from sqlmodel import Session
 
             with Session(engine) as db:
@@ -197,6 +203,13 @@ class SyncActivityTracker:
                     logger.debug(
                         f"SyncActivityTracker: env {environment_id} is '{env.status}', "
                         "skipping suspend"
+                    )
+                    return
+                agent = db.get(Agent, env.agent_id)
+                if agent is None or not is_due_for_suspension(agent, env):
+                    logger.info(
+                        f"SyncActivityTracker: env {environment_id} is not due for suspension, "
+                        "leaving it to the scheduler"
                     )
                     return
                 from app.services.environments.env_audit import env_action_context

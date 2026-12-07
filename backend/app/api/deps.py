@@ -70,13 +70,16 @@ def _expired_token_exception() -> HTTPException:
     )
 
 
-def _authenticate_user_payload(session: Session, payload: dict[str, Any]) -> User:
+def _authenticate_user_payload(
+    session: Session, payload: dict[str, Any], *, record_use: bool = True
+) -> User:
     """Resolve a decoded user JWT to its User, or raise :class:`UserTokenRejected`.
 
     In order: agent-env ``token_type`` reject (401), ``TokenPayload`` shape
     (403), user exists (404), account valid (400), desktop client not revoked
     (401), session version current (401). Shared by every user-JWT decode
-    path so none of them can skip a step.
+    path so none of them can skip a step. ``record_use=False`` leaves the desktop
+    client's ``last_used_at`` alone.
     """
     # Defense-in-depth for an env token minted without ``aud`` — see the
     # fence comment in ``get_current_user``. Runs before any user lookup.
@@ -113,7 +116,7 @@ def _authenticate_user_payload(session: Session, payload: dict[str, Any]) -> Use
 
         try:
             DesktopAuthService.verify_active_or_raise(
-                session, payload.get("external_client_id")
+                session, payload.get("external_client_id"), record_use=record_use
             )
         except DesktopAuthError as e:
             raise UserTokenRejected(status.HTTP_401_UNAUTHORIZED, e.message)
@@ -126,6 +129,18 @@ def _authenticate_user_payload(session: Session, payload: dict[str, Any]) -> Use
     if not UserSessionService.is_token_current(user, payload):
         raise UserTokenRejected(status.HTTP_401_UNAUTHORIZED, _CREDENTIALS_DETAIL)
     return user
+
+
+def recheck_user_claims(session: Session, claims: dict[str, Any]) -> User | None:
+    """The user behind already verified claims, or None once access was revoked.
+
+    For a response that outlives its request: the token's own expiry does not
+    count (same rule as ``recheck_speech_principal``). Writes nothing.
+    """
+    try:
+        return _authenticate_user_payload(session, claims, record_use=False)
+    except UserTokenRejected:
+        return None
 
 
 def authenticate_user_jwt(session: Session, token: str) -> tuple[User, dict[str, Any]]:

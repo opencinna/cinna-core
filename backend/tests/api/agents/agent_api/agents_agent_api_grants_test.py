@@ -36,8 +36,10 @@ directly (no ``app.core.security`` import). Forwarded headers are captured via a
 ``_TrackingAdapter`` subclass of ``EnvironmentTestAdapter`` (mirrors the deadline
 test in ``agents_agent_api_test.py``).
 """
+import queue
 import uuid
 
+import pytest
 from fastapi.testclient import TestClient
 from sqlmodel import Session, select
 
@@ -802,12 +804,16 @@ def test_edge_enforcement_gates_scope_required_endpoint(
     client: TestClient,
     superuser_token_headers: dict[str, str],
     db: Session,
+    stream_ticks: queue.Queue,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """
     Phase 3 (D8): a scope declared with a non-empty requires:[{method,path}] in
     policy.yaml edge-gates the matching method/path. With identity ENABLED:
       1. Caller WITHOUT the gating scope POSTing /orders → 403.
       2. Caller WITH the scope POSTing /orders → forwarded (200).
+      3. The recheck of a response that is still streaming refuses once the
+         grant is gone; a failed grant lookup is an error, not a refusal.
     """
     producer = _setup_api_agent(
         client, superuser_token_headers, name="Edge Gate Producer", identity_enabled=True
@@ -852,7 +858,7 @@ def test_edge_enforcement_gates_scope_required_endpoint(
     assert r.status_code == 403, f"missing scope must edge-deny POST /orders: {r.text}"
 
     # ── Phase 2: grant the scope → POST passes through (200) ─────────────
-    _create_grant(
+    grant = _create_grant(
         client, superuser_token_headers, producer_id, me["id"], scopes=["orders.write"]
     )
     tracking = _TrackingAdapter()
@@ -867,6 +873,25 @@ def test_edge_enforcement_gates_scope_required_endpoint(
         assert len(tracking.forwarded_headers) == 1
     finally:
         lm.get_adapter = original
+
+    # ── Phase 3: recheck of the still streaming response ─────────────────
+    _, still_allowed = stream_ticks.get(timeout=5)
+    assert still_allowed(db)
+
+    def broken_lookup(*_args: object) -> list[str]:
+        raise RuntimeError("database is down")
+
+    with monkeypatch.context() as patched:
+        patched.setattr(
+            "app.services.agent_api.agent_api_grant_service.AgentApiGrantService.effective_scopes",
+            broken_lookup,
+        )
+        with pytest.raises(RuntimeError, match="database is down"):
+            still_allowed(db)
+
+    r = client.delete(_grant_url(producer_id, grant["id"]), headers=superuser_token_headers)
+    assert r.status_code == 200, r.text
+    assert not still_allowed(db)
 
 
 def test_edge_enforcement_off_when_identity_disabled(

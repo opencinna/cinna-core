@@ -100,7 +100,7 @@ Enables local development of remote agents using the `cinna` CLI tool. Users dev
 - Mutagen operates in `two-way-safe` conflict mode — conflicting edits produce `.conflict.*` copies; conflicts are surfaced in the CLI TUI, not the web UI
 - Default ignore set: `.git`, `__pycache__`, `node_modules`, `.venv`, `.cinna/`, `.mypy_cache/`
 - Sync keeps the environment warm. While a sync WebSocket is connected, the auto-suspend scheduler skips the environment
-- After the last sync WebSocket disconnects, a grace period (default 5 minutes) starts; if no new sync or session activity arrives before it elapses, the environment follows its normal auto-suspend path
+- After the last sync WebSocket disconnects, a grace period (default 5 minutes) starts; if no new sync or session activity arrives before it elapses, the environment follows its normal auto-suspend path: it is suspended at once if it is already due under the [suspension criteria](../../agents/agent_environments/agent_environments.md#suspension-criteria-all-must-be-true), otherwise the scheduler decides later
 - Mutagen version is pinned per platform release. `cinna setup` and `cinna sync start` verify the local Mutagen version matches; a version mismatch fails fast with an install command
 
 ### Workspace Files Resync

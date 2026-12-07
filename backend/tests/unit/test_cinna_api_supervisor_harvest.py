@@ -11,6 +11,7 @@ import asyncio
 import json
 import os
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 import pytest
 from core.cinna_api import supervisor as sup_mod
@@ -156,6 +157,16 @@ def test_spawn_records_venv_setup_error_and_does_not_spawn_child(sup, launches):
     assert sup._boot_error == "install broke"
     assert launches.calls == []
     assert sup._process is None
+
+
+def test_child_drops_open_streams_before_a_stop_gives_up_on_it(sup, launches, monkeypatch):
+    """uvicorn waits for open streams forever by default: a reload then hangs, and
+    a stop kills only the reloader and orphans the streaming worker."""
+    monkeypatch.setattr(sup, "_drain_stderr", AsyncMock())
+    asyncio.run(sup._spawn())
+    [args] = launches.calls
+    graceful = int(args[args.index("--timeout-graceful-shutdown") + 1])
+    assert 0 < graceful < sup_mod.STOP_TIMEOUT
 
 
 def test_concurrent_harvests_never_overlap(sup, monkeypatch):

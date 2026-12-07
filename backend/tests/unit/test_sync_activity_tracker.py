@@ -14,11 +14,16 @@ Coverage:
   4. Heartbeat: only updates timestamp when warm=True; no-op when warm=False
   5. Grace period scheduling: calling unregister (last connection) schedules a task;
      re-registering before it fires cancels the task
+  6. Grace period elapsed: suspends only an environment the suspension scheduler would
 """
 import asyncio
 import uuid
-from datetime import UTC, datetime
-from unittest.mock import MagicMock, patch, call
+from datetime import UTC, datetime, timedelta
+from unittest.mock import AsyncMock, MagicMock, patch
+
+import pytest
+
+from app.models import Agent, AgentEnvironment
 
 
 # ── Helpers ────────────────────────────────────────────────────────────────
@@ -279,72 +284,68 @@ class TestGracePeriodScheduling:
         # The active connection dict is still intact.
         assert tracker.is_sync_warm(env_id) is True
 
-    def test_grace_period_fires_when_no_reconnect(self):
+    @pytest.mark.parametrize(
+        ("idle_for", "limit", "console", "owner_online", "suspended"),
+        [
+            pytest.param(timedelta(hours=1), None, False, False, True, id="idle"),
+            pytest.param(timedelta(minutes=1), None, False, False, False, id="recent-activity"),
+            pytest.param(timedelta(days=99), "always_on", False, False, False, id="always-on"),
+            pytest.param(timedelta(hours=1), "2_days", False, False, False, id="longer-limit"),
+            pytest.param(timedelta(hours=1), None, True, False, False, id="console-attached"),
+            pytest.param(timedelta(hours=1), None, False, True, False, id="owner-online"),
+        ],
+    )
+    def test_grace_period_suspends_only_what_the_scheduler_would(
+        self,
+        idle_for: timedelta,
+        limit: str | None,
+        console: bool,
+        owner_online: bool,
+        suspended: bool,
+    ):
         """
-        _grace_period_suspend() should call suspend when no new connection arrived.
+        No reconnect: the environment is suspended if it is due under the normal
+        suspension rules, and left to the scheduler otherwise.
 
-        We patch:
-        - asyncio.sleep → immediate (no real wait)
-        - EnvironmentService.get_lifecycle_manager (the method resolves the
-          lifecycle manager through the singleton accessor)
-        - A fake DB session that returns a fake "running" environment
-
-        Because Session and EnvironmentService are imported inside the
-        method body (local imports), we patch them at their source module
-        paths.
+        The method imports its collaborators locally, so they are patched at
+        their source. asyncio.sleep returns at once.
         """
         tracker = _make_tracker()
-        env_id = uuid.uuid4()
-
-        # No connections in dict — env will be cold when the task fires
-        assert not tracker.is_sync_warm(env_id)
-
-        suspend_calls: list = []
-
-        # Build a fake environment object
-        fake_env = MagicMock()
-        fake_env.id = env_id
-        fake_env.status = "running"
-
-        # Build a fake DB session context manager
-        fake_db = MagicMock()
-        fake_db.get.return_value = fake_env
-        fake_db.__enter__ = MagicMock(return_value=fake_db)
-        fake_db.__exit__ = MagicMock(return_value=False)
-
-        # Fake Session constructor returns fake_db context manager
-        fake_session_cls = MagicMock(return_value=fake_db)
-
-        # Fake lifecycle manager with async suspend
-        mock_lm = MagicMock()
-
-        async def _mock_suspend(db_session, environment):
-            suspend_calls.append(environment.id)
-
-        mock_lm.suspend_environment = _mock_suspend
-        mock_get_lm = MagicMock(return_value=mock_lm)
-
-        async def _run():
-            with (
-                patch("asyncio.sleep", return_value=None),
-                # Patch sqlmodel.Session where it's used in the method.
-                # The method does "from sqlmodel import Session" locally, so
-                # patching sqlmodel.Session intercepts that import.
-                patch("sqlmodel.Session", fake_session_cls),
-                # The method imports EnvironmentService locally and calls
-                # get_lifecycle_manager(); patching the classmethod on the
-                # class object intercepts that call.
-                patch(
-                    "app.services.environments.environment_service.EnvironmentService.get_lifecycle_manager",
-                    mock_get_lm,
-                ),
-            ):
-                await tracker._grace_period_suspend(env_id)
-
-        asyncio.run(_run())
-
-        assert len(suspend_calls) == 1, (
-            f"Expected suspend called once when env is cold and grace elapsed, "
-            f"got {len(suspend_calls)} calls: {suspend_calls}"
+        env = AgentEnvironment(
+            agent_id=uuid.uuid4(),
+            status="running",
+            is_active=True,
+            last_activity_at=datetime.now(UTC).replace(tzinfo=None) - idle_for,
         )
-        assert suspend_calls[0] == env_id
+        agent = Agent(id=env.agent_id, owner_id=uuid.uuid4(), inactivity_period_limit=limit)
+        db = MagicMock()
+        db.__enter__.return_value = db
+        db.get.side_effect = lambda model, _id: {Agent: agent, AgentEnvironment: env}[model]
+        lifecycle = MagicMock(suspend_environment=AsyncMock())
+        services = "app.services.environments"
+
+        with (
+            patch("asyncio.sleep", return_value=None),
+            patch("sqlmodel.Session", return_value=db),
+            patch(
+                f"{services}.environment_service.EnvironmentService.get_lifecycle_manager",
+                return_value=lifecycle,
+            ),
+            patch(
+                f"{services}.env_console_activity_tracker.env_console_activity_tracker"
+                ".is_console_warm",
+                return_value=console,
+            ),
+            patch(
+                f"{services}.environment_suspension_scheduler.event_service.is_user_online",
+                return_value=owner_online,
+            ),
+        ):
+            asyncio.run(tracker._grace_period_suspend(env.id))
+
+        if suspended:
+            lifecycle.suspend_environment.assert_awaited_once_with(
+                db_session=db, environment=env
+            )
+        else:
+            lifecycle.suspend_environment.assert_not_awaited()

@@ -233,6 +233,8 @@ class DesktopAuthService:
     def verify_active_or_raise(
         session: Session,
         external_client_id: str | None,
+        *,
+        record_use: bool = True,
     ) -> DesktopOAuthClient:
         """Verify a desktop-issued JWT's ``external_client_id`` claim.
 
@@ -241,6 +243,7 @@ class DesktopAuthService:
         ``last_used_at`` (throttled — see
         ``DESKTOP_LAST_USED_THROTTLE_SECONDS``) so the Settings UI's
         "last active" timestamp stays current without a write per request.
+        ``record_use=False`` skips the stamp.
 
         Called by ``get_current_user`` whenever a JWT carries
         ``client_kind="desktop"``.  Returns the active client row so
@@ -265,6 +268,8 @@ class DesktopAuthService:
             raise DesktopAuthError(
                 "revoked", "Desktop session has been revoked"
             )
+        if not record_use:
+            return desktop_client
 
         now = datetime.now(UTC)
         last_used = desktop_client.last_used_at

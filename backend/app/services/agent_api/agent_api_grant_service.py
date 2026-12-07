@@ -583,13 +583,15 @@ class AgentApiGrantService:
         session: Session,
         producer_agent_id: uuid.UUID,
         owner_user_id: uuid.UUID,
+        *,
+        raise_on_error: bool = False,
     ) -> list[str]:
         """Resolve the caller's effective scopes LIVE for the proxy.
 
         Returns ``effective_scopes`` (personal ∪ active-group scopes), or an
         empty list when the caller holds neither (the producer then decides
-        what an unscoped caller may do). Never raises; a lookup failure
-        degrades to no scopes.
+        what an unscoped caller may do). Unless ``raise_on_error`` is set it
+        never raises; a lookup failure degrades to no scopes.
         """
         # Broad-except swallow is safe here: this read runs at the proxy AFTER the
         # last commit on this session (update_last_activity) and before only the
@@ -599,6 +601,8 @@ class AgentApiGrantService:
                 session, producer_agent_id, owner_user_id
             )
         except Exception:
+            if raise_on_error:
+                raise
             logger.exception(
                 "agent_api grant lookup failed for producer %s user %s; "
                 "treating as no scopes",
@@ -623,6 +627,8 @@ class AgentApiGrantService:
         producer: Agent,
         token: AgentApiToken | None,
         caller_user_id: uuid.UUID | None,
+        *,
+        raise_on_error: bool = False,
     ) -> list[str]:
         """The single resolver for "which scopes does this call hold".
 
@@ -632,7 +638,8 @@ class AgentApiGrantService:
         present. Connection scopes apply ALWAYS for a connection token, also
         with identity off and for anonymous callers: the producer owner set
         them deliberately. Used by the consumer proxy and the CLI C2 row; any
-        future scope gate must call this. Never raises.
+        future scope gate must call this. Never raises, unless
+        ``raise_on_error`` asks for a failed grant lookup to surface.
         """
         scopes: list[str] = []
         if caller_user_id is not None and AgentApiService.resolve_identity_enabled(
@@ -640,7 +647,7 @@ class AgentApiGrantService:
         ):
             scopes = list(
                 AgentApiGrantService.resolve_scopes_for_caller(
-                    session, producer.id, caller_user_id
+                    session, producer.id, caller_user_id, raise_on_error=raise_on_error
                 )
             )
         seen = set(scopes)

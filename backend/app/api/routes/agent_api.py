@@ -20,8 +20,14 @@ import uuid
 
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import JSONResponse, Response, StreamingResponse
+from sqlmodel import Session
 
-from app.api.deps import CurrentUser, SessionDep
+from app.api.deps import (
+    CurrentTokenClaims,
+    CurrentUser,
+    SessionDep,
+    recheck_user_claims,
+)
 from app.models import (
     AgentApiAccessGrantCreate,
     AgentApiAccessGrantPublic,
@@ -220,6 +226,7 @@ async def proxy_agent_api(
     request: Request,
     session: SessionDep,
     current_user: CurrentUser,
+    token_claims: CurrentTokenClaims,
 ):
     """
     Full HTTP passthrough to the producer's API child (owner testing).
@@ -260,10 +267,19 @@ async def proxy_agent_api(
         logger.error("agent_api owner proxy failed for agent %s path %s: %s", agent_id, path, e)
         raise HTTPException(status_code=502, detail=f"Agent API proxy error: {e}")
 
+    def still_allowed(db: Session) -> bool:
+        user = recheck_user_claims(db, token_claims)
+        return user is not None and AgentApiService.owner_still_allowed(
+            db, agent_id, user
+        )
+
     return StreamingResponse(
-        stream,
+        AgentApiService.keep_alive_while_streaming(
+            environment.id, stream, still_allowed
+        ),
         status_code=status_code,
-        headers=resp_headers,
+        # Disable nginx buffering, so live event streams arrive as they are sent
+        headers={**resp_headers, "X-Accel-Buffering": "no"},
     )
 
 

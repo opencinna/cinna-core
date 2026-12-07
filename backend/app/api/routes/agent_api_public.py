@@ -31,6 +31,7 @@ from fastapi import APIRouter, HTTPException, Request
 from fastapi.encoders import jsonable_encoder
 from fastapi.responses import JSONResponse, StreamingResponse
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
+from sqlmodel import Session
 
 from app.api.deps import SessionDep
 from app.models import Agent, AgentApiToken, AgentApiTokenKind, User
@@ -393,11 +394,12 @@ async def consumer_proxy(
         #  * `token` is read fresh by validate_token per request: a scope change
         #    applies from the next call.
         resolved_user_id = caller_headers.get(CALLER_USER_ID_HEADER)
+        caller_user_id = uuid.UUID(resolved_user_id) if resolved_user_id else None
         caller_scopes = AgentApiGrantService.effective_scopes_for_call(
             session,
             agent,
             token,
-            uuid.UUID(resolved_user_id) if resolved_user_id else None,
+            caller_user_id,
         )
         if caller_scopes:
             caller_headers[CALLER_SCOPES_HEADER] = " ".join(caller_scopes)
@@ -460,8 +462,21 @@ async def consumer_proxy(
         logger.error("agent_api consumer proxy failed for agent %s path %s: %s", agent_id, path, e)
         raise HTTPException(status_code=502, detail=f"Agent API proxy error: {e}")
 
+    def still_allowed(db: Session) -> bool:
+        return AgentApiService.consumer_still_allowed(
+            db,
+            agent_id=agent_id,
+            token_value=creds.credentials if creds else "",
+            caller_user_id=caller_user_id,
+            method=request.method,
+            path=path,
+        )
+
     return StreamingResponse(
-        stream,
+        AgentApiService.keep_alive_while_streaming(
+            environment.id, stream, still_allowed
+        ),
         status_code=status_code,
-        headers=resp_headers,
+        # Disable nginx buffering, so live event streams arrive as they are sent
+        headers={**resp_headers, "X-Accel-Buffering": "no"},
     )
