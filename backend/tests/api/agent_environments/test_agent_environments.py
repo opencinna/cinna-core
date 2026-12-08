@@ -11,13 +11,17 @@ Five scenario-based tests covering the full surface:
 
 import uuid
 
+from unittest.mock import AsyncMock, patch
+
 from datetime import UTC, datetime, timedelta
 
+import pytest
 from fastapi.testclient import TestClient
 from sqlmodel import Session
 
 from app.core.config import settings
 from app.models import AgentEnvironment
+from app.services.environments import bring_up_lock, environment_service
 from tests.utils.agent import create_agent_via_api
 from tests.utils.background_tasks import drain_tasks
 from tests.utils.environment import (
@@ -26,6 +30,7 @@ from tests.utils.environment import (
     delete_environment,
     get_environment,
     list_environments,
+    set_environment_status,
     update_environment,
 )
 from tests.utils.user import create_random_user, user_authentication_headers
@@ -472,3 +477,393 @@ def test_manual_start_restart_rebuild_refresh_last_activity(
         env = get_environment(client, superuser_token_headers, env_id)
         assert env["status"] == "running", f"{action} left status {env['status']}"
         assert _last_activity_age(db, env_id) < timedelta(minutes=2), action
+
+
+def test_delete_keeps_the_environment_when_its_container_survives(
+    client: TestClient,
+    superuser_token_headers: dict[str, str],
+    patch_environment_adapter,
+) -> None:
+    """
+    1. The container cannot be removed → 503, row kept as ``error``, folder kept,
+       still the agent's active environment
+    2. The agent's delete still goes through and leaves the folder
+    3. The discard it left to the background fails too and is repeated until
+       Docker is back
+    """
+    lm = patch_environment_adapter
+    agent = create_agent_via_api(client, superuser_token_headers)
+    drain_tasks()
+    env = list_environments(client, superuser_token_headers, agent["id"])["data"][0]
+    folder = lm.instances_dir / env["id"]
+    assert folder.exists()
+
+    # ── Phase 1: environment delete fails and keeps everything ────────────
+    docker_is_down = AsyncMock(side_effect=RuntimeError("Docker is down"))
+    with patch.object(lm._test_adapter, "delete", docker_is_down):
+        r = client.delete(f"{_BASE}/{env['id']}", headers=superuser_token_headers)
+        assert r.status_code == 503, r.text
+        assert "Docker is down" in r.json()["detail"]
+        kept = get_environment(client, superuser_token_headers, env["id"])
+        assert kept["status"] == "error"
+        assert folder.exists()
+        owner = client.get(
+            f"{settings.API_V1_STR}/agents/{agent['id']}", headers=superuser_token_headers
+        )
+        assert owner.json()["active_environment_id"] == env["id"]
+
+        # ── Phase 2: agent delete continues ───────────────────────────────
+        r = client.delete(
+            f"{settings.API_V1_STR}/agents/{agent['id']}", headers=superuser_token_headers
+        )
+        assert r.status_code == 200, r.text
+    r = client.get(f"{_BASE}/{env['id']}", headers=superuser_token_headers)
+    assert r.status_code == 404
+    assert folder.exists()
+
+    # ── Phase 3: Docker comes back after two more attempts ────────────────
+    flaky = AsyncMock(side_effect=[RuntimeError("down"), RuntimeError("down"), True])
+    with (
+        patch.object(lm._test_adapter, "delete", flaky),
+        patch.object(environment_service, "DISCARD_RETRY_DELAYS_SECONDS", (0, 0)),
+    ):
+        drain_tasks()
+    assert flaky.await_count == 3
+    assert not folder.exists()
+
+
+def test_discard_gives_up_with_an_error_naming_the_container(
+    client: TestClient,
+    superuser_token_headers: dict[str, str],
+    patch_environment_adapter,
+) -> None:
+    lm = patch_environment_adapter
+    agent = create_agent_via_api(client, superuser_token_headers)
+    drain_tasks()
+    env_id = list_environments(client, superuser_token_headers, agent["id"])["data"][0]["id"]
+
+    docker_is_down = AsyncMock(side_effect=RuntimeError("Docker is down"))
+    with (
+        patch.object(lm._test_adapter, "delete", docker_is_down),
+        patch.object(environment_service, "DISCARD_RETRY_DELAYS_SECONDS", (0, 0)),
+        patch.object(environment_service.logger, "error") as log_error,
+    ):
+        r = client.delete(
+            f"{settings.API_V1_STR}/agents/{agent['id']}", headers=superuser_token_headers
+        )
+        assert r.status_code == 200, r.text
+        drain_tasks()
+    assert docker_is_down.await_count == 4  # agent delete, discard, two retries
+    log_error.assert_called_once()
+    assert env_id in str(log_error.call_args)
+
+
+def test_rebuild_end_states(
+    client: TestClient,
+    superuser_token_headers: dict[str, str],
+    patch_environment_adapter,
+    db: Session,
+) -> None:
+    """A rebuild restores the state it found; ``suspended`` does not become ``stopped``."""
+    adapter = patch_environment_adapter._test_adapter
+    agent = create_agent_via_api(client, superuser_token_headers)
+    drain_tasks()
+    env_id = list_environments(client, superuser_token_headers, agent["id"])["data"][0]["id"]
+
+    for before, after in (
+        ("running", "running"),
+        ("suspended", "suspended"),
+        ("error", "stopped"),
+        ("stopped", "stopped"),
+    ):
+        adapter._status = "running" if before == "running" else "stopped"
+        set_environment_status(db, env_id, before)
+        starts = adapter.start_calls
+        r = client.post(f"{_BASE}/{env_id}/rebuild", headers=superuser_token_headers)
+        assert r.status_code == 200, r.text
+        assert get_environment(client, superuser_token_headers, env_id)["status"] == after
+        assert adapter.start_calls - starts == (before == "running")
+
+
+def test_user_operations_on_an_environment_being_created(
+    client: TestClient,
+    superuser_token_headers: dict[str, str],
+) -> None:
+    """Everything but delete answers 409 and changes nothing."""
+    agent = create_agent_via_api(client, superuser_token_headers)
+    drain_tasks()
+    env_id = list_environments(client, superuser_token_headers, agent["id"])["data"][0]["id"]
+
+    creating = {uuid.UUID(env_id): bring_up_lock.Holder("create")}
+    with patch.dict(bring_up_lock._held, creating):
+        for action in ("stop", "suspend", "restart", "rebuild"):
+            r = client.post(f"{_BASE}/{env_id}/{action}", headers=superuser_token_headers)
+            assert r.status_code == 409, f"{action}: {r.text}"
+            assert (
+                get_environment(client, superuser_token_headers, env_id)["status"]
+                == "running"
+            )
+        delete_environment(client, superuser_token_headers, env_id)
+    r = client.get(f"{_BASE}/{env_id}", headers=superuser_token_headers)
+    assert r.status_code == 404
+
+
+def test_agent_deleted_during_a_bundle_update_leaves_no_container(
+    client: TestClient,
+    superuser_token_headers: dict[str, str],
+    patch_environment_adapter,
+) -> None:
+    """
+    1. An update holds the environment; the agent's delete does not wait it out
+    2. Once the update is over, the background discard removes the rest
+    """
+    lm = patch_environment_adapter
+    agent = create_agent_via_api(client, superuser_token_headers)
+    drain_tasks()
+    env_id = list_environments(client, superuser_token_headers, agent["id"])["data"][0]["id"]
+    folder = lm.instances_dir / env_id
+
+    delete = AsyncMock()
+    updating = {uuid.UUID(env_id): bring_up_lock.Holder("update")}
+    with patch.object(lm._test_adapter, "delete", delete):
+        with (
+            patch.dict(bring_up_lock._held, updating),
+            patch.object(bring_up_lock, "UNCANCELLABLE_WAIT_TIMEOUT_SECONDS", 0.01),
+        ):
+            r = client.delete(
+                f"{settings.API_V1_STR}/agents/{agent['id']}",
+                headers=superuser_token_headers,
+            )
+            assert r.status_code == 200, r.text
+            delete.assert_not_awaited()
+            assert folder.exists()
+
+        drain_tasks()
+        delete.assert_awaited_once()
+    assert not folder.exists()
+
+
+def test_activate_stops_the_old_environment_then_copies_under_the_new_ones_lock(
+    client: TestClient,
+    superuser_token_headers: dict[str, str],
+    patch_environment_adapter,
+) -> None:
+    """Also: never two environment locks at once."""
+    lm = patch_environment_adapter
+    headers = superuser_token_headers
+    agent = create_agent_via_api(client, headers)
+    drain_tasks()
+    old_id = list_environments(client, headers, agent["id"])["data"][0]["id"]
+    new_id = create_environment(client, headers, agent["id"])["id"]
+    drain_tasks()
+
+    steps: list[tuple] = []
+
+    def record(step: str) -> None:
+        held = {str(env_id): h.kind for env_id, h in bring_up_lock._held.items()}
+        steps.append((step, held, get_environment(client, headers, old_id)["status"]))
+
+    async def copy(source_env, target_env) -> bool:
+        assert (str(source_env.id), str(target_env.id)) == (old_id, new_id)
+        record("copy")
+        return True
+
+    async def stop() -> bool:
+        record("stop")
+        return True
+
+    with (
+        patch.object(lm, "copy_workspace_between_environments", copy),
+        patch.object(lm._test_adapter, "stop", stop),
+    ):
+        r = client.post(
+            f"{settings.API_V1_STR}/agents/{agent['id']}/environments/{new_id}/activate",
+            headers=headers,
+        )
+        assert r.status_code == 200, r.text
+        drain_tasks()
+
+    assert steps == [
+        ("stop", {old_id: "stop"}, "stopped"),
+        ("copy", {new_id: "start"}, "stopped"),
+    ]
+    old, new = (get_environment(client, headers, i) for i in (old_id, new_id))
+    assert (old["status"], old["is_active"]) == ("stopped", False)
+    assert (new["status"], new["is_active"]) == ("running", True)
+
+
+def _agent_with_two_environments(client: TestClient, headers: dict) -> tuple[str, str, str]:
+    """Returns (agent, active environment, other environment)."""
+    agent = create_agent_via_api(client, headers)
+    drain_tasks()
+    active_id = list_environments(client, headers, agent["id"])["data"][0]["id"]
+    other_id = create_environment(client, headers, agent["id"])["id"]
+    drain_tasks()
+    return agent["id"], active_id, other_id
+
+
+@pytest.mark.parametrize("started_again", [False, True])
+def test_stop_of_the_target_while_activate_stops_another_environment(
+    client: TestClient,
+    superuser_token_headers: dict[str, str],
+    patch_environment_adapter,
+    started_again: bool,
+) -> None:
+    """
+    1. Activate stops the old environment; meanwhile the user stops the new one:
+       it is not started
+    2. It is the active one all the same, with the old one's workspace
+    3. Started again by the user before that copy: the copy gets its own bring-up
+    """
+    lm, headers = patch_environment_adapter, superuser_token_headers
+    adapter = lm._test_adapter
+    agent_id, old_id, new_id = _agent_with_two_environments(client, headers)
+    steps: list[str] = []
+
+    async def stop() -> bool:
+        steps.append("stop")
+        if steps == ["stop"]:
+            assert bring_up_lock.holder_kind(uuid.UUID(old_id)) == "stop"
+            for action in ["stop"] + ["start"] * started_again:
+                r = client.post(f"{_BASE}/{new_id}/{action}", headers=headers)
+                assert r.status_code == 200, r.text
+        return True
+
+    async def start() -> bool:
+        steps.append("start")
+        return True
+
+    async def copy(source_env, target_env) -> bool:
+        assert (str(source_env.id), str(target_env.id)) == (old_id, new_id)
+        assert list(bring_up_lock._held) == [target_env.id]
+        steps.append("copy")
+        return True
+
+    activate_environment(client, headers, agent_id, new_id)
+    with (
+        patch.object(lm, "copy_workspace_between_environments", copy),
+        patch.object(adapter, "stop", stop),
+        patch.object(adapter, "start", start),
+    ):
+        drain_tasks()
+
+    old, new = (get_environment(client, headers, i) for i in (old_id, new_id))
+    if started_again:
+        assert steps == ["stop", "stop", "start", "copy", "start"]
+        assert (new["status"], new["is_active"]) == ("running", True)
+    else:
+        assert steps == ["stop", "stop", "copy"]
+        assert (new["status"], new["is_active"]) == ("stopped", True)
+    assert (old["status"], old["is_active"]) == ("stopped", False)
+
+
+def test_activate_copies_a_workspace_only_for_a_switch(
+    client: TestClient,
+    superuser_token_headers: dict[str, str],
+    patch_environment_adapter,
+    db: Session,
+) -> None:
+    """
+    1. Waking the active environment (webapp, Agent API) copies nothing over it
+    2. A switch that fails to start is still copied when it is repeated
+    3. So is the way back, though the old environment never lost its flag
+    """
+    lm, headers = patch_environment_adapter, superuser_token_headers
+    agent_id, old_id, new_id = _agent_with_two_environments(client, headers)
+    copies: list[tuple[str, str]] = []
+
+    async def copy(source_env, target_env) -> bool:
+        copies.append((str(source_env.id), str(target_env.id)))
+        return True
+
+    def activate(env_id: str) -> str:
+        activate_environment(client, headers, agent_id, env_id)
+        drain_tasks()
+        return get_environment(client, headers, env_id)["status"]
+
+    with patch.object(lm, "copy_workspace_between_environments", copy):
+        # ── Phase 1: wake ─────────────────────────────────────────────────
+        set_environment_status(db, old_id, "suspended")
+        assert activate(old_id) == "running"
+        assert copies == []
+
+        # ── Phase 2: failed switch, repeated ──────────────────────────────
+        set_environment_status(db, old_id, "suspended")
+        broken = AsyncMock(side_effect=RuntimeError("no space left"))
+        with patch.object(lm._test_adapter, "start", broken):
+            assert activate(new_id) == "error"
+            assert activate(new_id) == "error"
+        assert copies == [(old_id, new_id)] * 2
+
+        # ── Phase 3: back to the old one ──────────────────────────────────
+        assert get_environment(client, headers, old_id)["is_active"] is True
+        assert activate(old_id) == "running"
+    assert copies[2:] == [(new_id, old_id)]
+
+
+def test_activation_that_fails_after_the_start_keeps_the_running_status(
+    client: TestClient,
+    superuser_token_headers: dict[str, str],
+) -> None:
+    """Only the ``starting`` written by the request itself may become ``error``."""
+    headers = superuser_token_headers
+    agent = create_agent_via_api(client, headers)
+    drain_tasks()
+    env_id = list_environments(client, headers, agent["id"])["data"][0]["id"]
+    service = "app.services.environments.environment_service.EnvironmentService"
+
+    for failing, expected in (("get_lifecycle_manager", "error"), (None, "running")):
+        r = client.post(
+            f"{settings.API_V1_STR}/agents/{agent['id']}/environments/{env_id}/activate",
+            headers=headers,
+        )
+        assert r.status_code == 200, r.text
+        if failing:
+            with patch(f"{service}.{failing}", side_effect=RuntimeError("boom")):
+                drain_tasks()
+        else:
+            # The second listing is the one that updates the active flags.
+            with patch(
+                f"{service}.list_agent_environments", side_effect=[[], RuntimeError("boom")]
+            ):
+                drain_tasks()
+        assert get_environment(client, headers, env_id)["status"] == expected
+
+
+def test_creation_holds_the_lock_and_reuses_a_start_that_waited_for_it(
+    client: TestClient,
+    superuser_token_headers: dict[str, str],
+    patch_environment_adapter,
+) -> None:
+    """
+    1. The template copy runs under the ``create`` lock
+    2. Another request starts the environment before the build's own auto-start:
+       the container starts once, and the environment still becomes the active one
+    """
+    lm = patch_environment_adapter
+    headers = superuser_token_headers
+    agent = create_agent_via_api(client, headers)
+    env_id = list_environments(client, headers, agent["id"])["data"][0]["id"]
+    real_copy, real_start = lm._copy_template, lm.start_environment
+    kinds: list = []
+
+    async def copy_template(*args) -> None:
+        kinds.append(bring_up_lock.holder_kind(uuid.UUID(env_id)))
+        await real_copy(*args)
+
+    async def start(*args, **kwargs) -> bool:
+        kinds.append(bring_up_lock.holder_kind(uuid.UUID(env_id)))
+        await real_start(*args)
+        return await real_start(*args, **kwargs)
+
+    starts = lm._test_adapter.start_calls
+    with (
+        patch.object(lm, "_copy_template", copy_template),
+        patch.object(lm, "start_environment", start),
+    ):
+        drain_tasks()
+
+    assert kinds == ["create", None]
+    assert lm._test_adapter.start_calls == starts + 1
+    env = get_environment(client, headers, env_id)
+    assert (env["status"], env["is_active"]) == ("running", True)

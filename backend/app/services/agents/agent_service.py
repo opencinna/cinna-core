@@ -8,7 +8,11 @@ from sqlmodel import Session, func, select
 from app.models import Agent, AgentCreate, AgentPublic, AgentUpdate, User, SessionCreate, AgentHandoverConfig, AgentEnvironment, Session as ChatSession, AgentSdkConfig, InputTaskCreate
 from app.models.environments.environment import AgentEnvironmentCreate
 from app.services.environments.environment_service import EnvironmentService
-from app.services.environments.env_audit import actor_from_user, env_action_default
+from app.services.environments.env_audit import (
+    actor_from_user,
+    bind_env_action_context,
+    env_action_default,
+)
 from app.services.environments.env_audit.catalog import (
     TRIGGER_AGENT_CREATE,
     TRIGGER_AGENT_DELETE,
@@ -19,6 +23,7 @@ from app.services.tasks.input_task_service import InputTaskService
 from app.agents.skills_generator import generate_a2a_skills
 from app.core.config import settings
 from app.core.db import engine
+from app.utils import create_task_with_error_logging
 
 logger = logging.getLogger(__name__)
 
@@ -768,16 +773,29 @@ class AgentService:
 
         # Delete each environment (this properly cleans up Docker resources)
         # delete_environment() will automatically clear active_environment_id if needed
+        leftover_env_ids: list[UUID] = []
         with env_action_default(trigger=TRIGGER_AGENT_DELETE):
-            for env in environments:
+            for env_id in [env.id for env in environments]:
                 try:
-                    await EnvironmentService.delete_environment(session, env.id)
+                    await EnvironmentService.delete_environment(session, env_id)
                 except Exception as e:
-                    logger.warning(f"Failed to delete environment {env.id}: {e}")
+                    logger.warning(f"Failed to delete environment {env_id}: {e}")
+                    leftover_env_ids.append(env_id)
 
         # Delete agent (DB cascades will handle any remaining records)
         session.delete(agent)
         session.commit()
+
+        # Busy with a bundle update, or Docker failed. The row is gone now; the
+        # container and the folder are removed once the environment is free.
+        with env_action_default(trigger=TRIGGER_AGENT_DELETE):
+            for env_id in leftover_env_ids:
+                create_task_with_error_logging(
+                    bind_env_action_context(
+                        EnvironmentService.discard_deleted_environment(env_id)
+                    ),
+                    "discard_deleted_environment",
+                )
 
         await AgentApiKeyService.resync_issued_key_credentials(
             session, issued_key_credential_ids

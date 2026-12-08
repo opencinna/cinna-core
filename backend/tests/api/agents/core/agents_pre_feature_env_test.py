@@ -36,8 +36,11 @@ Test seam:
 """
 import uuid
 from typing import Any
+from unittest.mock import patch
 
+import pytest
 from fastapi.testclient import TestClient
+from sqlmodel import Session
 
 from app.core.config import settings
 from tests.stubs.environment_adapter_stub import EnvironmentTestAdapter
@@ -51,6 +54,7 @@ from tests.utils.llm_plugin import (
     list_agent_plugins,
     seed_marketplace_plugin,
 )
+from tests.utils.session import create_session_via_api, force_session_interaction_claim
 
 API = settings.API_V1_STR
 
@@ -466,6 +470,47 @@ def test_installing_into_a_suspended_environment_wakes_it_first(
     assert get_environment(client, superuser_token_headers, old_env_id)[
         "status"
     ] == "suspended", "a permanent failure must not leave the container awake"
+
+
+@pytest.mark.parametrize("used_by", ["other_wake", "session"])
+def test_environment_in_use_is_not_put_back_to_sleep(
+    client: TestClient,
+    superuser_token_headers: dict[str, str],
+    patch_environment_adapter,
+    db: Session,
+    used_by: str,
+) -> None:
+    """
+    A suspended pre-feature container stays awake after the failed sync when
+    another request brought it up (``other_wake``) or a session streams on it.
+    """
+    headers = superuser_token_headers
+    lm = patch_environment_adapter
+    marketplace = create_marketplace(client, headers)
+    plugin = seed_marketplace_plugin(client, headers, marketplace["id"], name="reporting")
+    adapter = _install_adapter(lm)
+    agent = create_agent_via_api(client, headers, name="Old-In-Use")
+    drain_tasks()
+    env_id = get_agent(client, headers, agent["id"])["active_environment_id"]
+    session = create_session_via_api(client, headers, agent["id"])
+    _suspend(client, headers, env_id)
+    adapter.unsupported_endpoints = {PLUGINS_ROUTE}
+    real_wake = lm.wake_environment
+
+    async def wake(*args, **kwargs) -> bool:
+        if used_by == "other_wake":
+            assert await real_wake(*args, **kwargs) is True
+        else:
+            force_session_interaction_claim(
+                db, session["id"], interaction_status="running"
+            )
+        return await real_wake(*args, **kwargs)
+
+    with patch.object(lm, "wake_environment", wake):
+        resp = install_agent_plugin(client, headers, agent["id"], plugin["id"])
+
+    assert resp["unsupported_syncs"] == 1, resp
+    assert get_environment(client, headers, env_id)["status"] == "running"
 
 
 # ── Guards ─────────────────────────────────────────────────────────────────

@@ -126,6 +126,9 @@ CREATE_SESSION_TARGETS_AGENT = CREATE_SESSION_TARGETS_BASE + [
 BACKGROUND_TASK_TARGETS_BASE = [
     "app.services.events.event_service.create_task_with_error_logging",
     "app.services.environments.environment_service.create_task_with_error_logging",
+    # Agent delete hands an environment it could not delete (busy, Docker down)
+    # to a background discard.
+    "app.services.agents.agent_service.create_task_with_error_logging",
     # Status-repair Pass B spawns the re-entered drain fire-and-forget, exactly
     # as ``handle_environment_activated`` does. Collected rather than scheduled
     # so a test that drives the pass decides for itself whether the delivery

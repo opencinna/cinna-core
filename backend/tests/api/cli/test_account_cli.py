@@ -3261,7 +3261,7 @@ def test_account_rebuild_env_gating_and_was_running(
 
     rebuilt: list[str] = []
 
-    async def _stub_rebuild(db_session, environment, agent):
+    async def _stub_rebuild(db_session, environment, agent, **_kwargs):
         # Mirrors the real lifecycle contract rather than hardcoding an answer:
         # ``rebuild_environment`` returns the ``was_running`` value it read and
         # branched on, and it reads it from the container's LIVE status. Taking

@@ -403,6 +403,7 @@ def test_credential_propagation_through_environment_rebuild(
 
     # Rebuild each affected environment (simulates the UI batch rebuild flow)
     rebuild_calls_before = len(adapter.rebuild_calls)
+    starts_before = adapter.start_calls
     for affected_env in affected["environments"]:
         r = client.post(
             f"/api/v1/environments/{affected_env['environment_id']}/rebuild",
@@ -418,5 +419,4 @@ def test_credential_propagation_through_environment_rebuild(
 
     # --- Step 7: Verify adapter received the rebuild call ---
     assert len(adapter.rebuild_calls) >= rebuild_calls_before + 1
-    rebuild_info = adapter.rebuild_calls[-1]
-    assert rebuild_info["was_running"] is True
+    assert adapter.start_calls > starts_before  # it was running, so it came back up

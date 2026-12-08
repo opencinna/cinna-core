@@ -662,4 +662,6 @@ class AdminEnvironmentService:
         """
         with env_action_context(**(audit_fields or {})):
             with create_session() as bg_session:
-                await EnvironmentService.rebuild_environment(bg_session, env_id)
+                await EnvironmentService.rebuild_environment(
+                    bg_session, env_id, on_busy="wait"
+                )

@@ -20,7 +20,10 @@ import uuid
 from contextlib import contextmanager
 from unittest.mock import AsyncMock, MagicMock, patch
 
+import pytest
+
 from app.models import AgentEnvironment
+from app.services.environments import bring_up_lock as lock_module
 from app.services.environments.environment_lifecycle import EnvironmentLifecycleManager
 from app.services.environments.template_image_service import template_image_service
 from tests.stubs.environment_adapter_stub import EnvironmentTestAdapter
@@ -171,3 +174,49 @@ class TestActivateReplacesCoreOnANewImage:
         mgr._replace_core.assert_awaited_once()
         mgr._setup_new_container.assert_awaited_once()
         assert env.status == "running"
+
+
+class TestCancelDoesNotSplitImageAndCore:
+    """The new tag is stamped before the core is replaced: a cancel lands after both."""
+
+    @pytest.mark.parametrize(
+        ("status", "operation"),
+        [
+            ("stopped", "start_environment"),
+            ("suspended", "activate_suspended_environment"),
+            ("stopped", "rebuild_environment"),
+        ],
+    )
+    def test_stop_during_the_core_replacement(self, tmp_path, status, operation):
+        mgr, env = _manager(tmp_path), _environment(status, OLD_TAG)
+        (mgr.templates_dir / "app_core_base" / "core").mkdir(parents=True)
+        adapter = mgr.get_adapter(env)
+        replaced = []
+
+        async def main():
+            replacing = asyncio.Event()
+
+            async def replace_core(*_args):
+                holder = lock_module._held[env.id]
+                replacing.set()
+                while not holder.cancel_requested:
+                    await asyncio.sleep(0)
+                for _ in range(20):  # time for a wrongly delivered cancel to show
+                    await asyncio.sleep(0)
+                replaced.append(env.current_image_tag)
+
+            mgr._replace_core = replace_core  # type: ignore[method-assign]
+            job = asyncio.create_task(
+                getattr(mgr, operation)(MagicMock(), env, _agent())
+            )
+            await replacing.wait()
+            await mgr.stop_environment(MagicMock(), env, on_busy="cancel")
+            with pytest.raises(lock_module.BringUpCancelled):
+                await job
+
+        with _image(NEW_TAG), patch.object(lock_module, "_POLL_INTERVAL_SECONDS", 0.01):
+            asyncio.run(asyncio.wait_for(main(), 10))
+
+        assert replaced == [NEW_TAG]
+        assert adapter.start_calls == 0
+        assert env.status == "stopped"

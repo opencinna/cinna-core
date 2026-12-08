@@ -48,6 +48,12 @@ repaired row is a no-op because the row is no longer transitional; the
 timestamp is what additionally makes the write safe against a row that was
 re-claimed while we were probing it, since a fresh operation can legitimately
 re-assert the very same transitional status (see ``_Claim``).
+
+The whole repair of a row holds the environment's lock, so no lifecycle
+operation starts in the middle of it. A lock that is taken is never waited for
+(the sweep runs on one shared connection): its holder is alive and will settle
+the row. Only past the escalation time is a holder presumed stuck and the row
+repaired without the lock.
 """
 import logging
 from datetime import UTC, datetime, timedelta
@@ -74,6 +80,7 @@ from app.services.environments.admin_environment_service import (
     _TRANSITIONAL_STATUSES,
 )
 from app.services.environments.adapters.base import EnvironmentAdapter
+from app.services.environments.bring_up_lock import EnvironmentBusy, bring_up_lock
 from app.services.environments.environment_lifecycle import _set_status
 from app.services.environments.environment_service import EnvironmentService
 from app.services.environments.template_image_service import template_image_service
@@ -352,15 +359,10 @@ async def _repair_to_running(
     # Status only, not the full claim token: the sync above commits progress
     # messages of its own, so ``status_changed_at`` has legitimately moved and
     # comparing it here would reject every repair. The claim token was checked
-    # immediately before this call, which is what closes the window that
-    # matters — the multi-second probe. The residual window is a user clicking
-    # Activate *during* the sync, and it is not merely a redundant status write:
-    # that activation is a container restart, and the drain this function is
-    # about to trigger would then be racing it — messages replayed into an
-    # environment whose container is going down and coming back. Bounded rather
-    # than eliminated, because the activation ends in the same terminal state
-    # (status "running", ENVIRONMENT_ACTIVATED emitted) and re-drains the same
-    # sessions itself, so the outcome converges even when the timing is ugly.
+    # immediately before this call, and lifecycle operations wait for our lock.
+    # A user clicking Activate *during* the sync still writes "starting" at once;
+    # the activation itself comes after us and ends in the same terminal state
+    # (status "running", ENVIRONMENT_ACTIVATED emitted), re-draining the sessions.
     if environment.status != claim.status:
         logger.debug(
             "Status repair: environment %s moved to %r during repair — skipping",
@@ -605,7 +607,15 @@ async def repair_environments(ctx: RepairContext) -> int:
     repaired = 0
     for claim in claims:
         try:
-            if await _repair_environment(ctx, claim, now):
+            try:
+                async with bring_up_lock(claim.env_id, "repair", on_busy="skip"):
+                    done = await _repair_environment(ctx, claim, now)
+            except EnvironmentBusy as busy:
+                if now - claim.changed_at < _escalation_time(claim.status):
+                    logger.debug("Status repair: %s — leaving it alone", busy)
+                    continue
+                done = await _repair_environment(ctx, claim, now)
+            if done:
                 repaired += 1
         except Exception as exc:
             # Per-row isolation, for the same reason the sweep isolates passes:

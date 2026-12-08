@@ -54,7 +54,8 @@ column as "am I claiming, or releasing, this row" — never as "did the session
 change".
 
 **Auto-resend is bounded on purpose, and the bound is on the message.**
-Re-entering the drain for a session whose environment is up is the same delivery
+Re-entering the drain for a session whose environment is up (or can simply be
+started) is the same delivery
 ``ENVIRONMENT_ACTIVATED`` would have made, a few minutes late — that is the
 settled decision (plan §5.1). Doing it for an hours-old message is a different
 act: surprise-executing a stale instruction against an agent is worse than a
@@ -136,6 +137,9 @@ _RESEND_MAX_AGE_FACTOR = 2
 # ``hidden_for_callers``), and a repair-bookkeeping column is not worth a
 # migration.
 _RESENT_EPISODE_KEY = "status_repair_resent_for"
+
+#: Where ``initiate_stream`` can deliver: at once, or after starting it.
+_DELIVERABLE_ENV_STATUSES = ("running", "stopped", "suspended")
 
 _REPAIR_REASON = "reconciled by status repair"
 
@@ -462,7 +466,11 @@ def _resend_is_due(plan: _Plan, claim: _Claim, now: datetime) -> bool:
 
     Three conditions, each of which is a different question:
 
-    1. the environment is actually up, so there is something to deliver *to*;
+    1. the environment is up, or ``stopped`` / ``suspended``: the drain then
+       starts it, as for any new message. Its bring-up was cancelled together
+       with the task that ran it. Not against the user's will: their stop or
+       suspend sets the sessions parked before it idle, so they are no
+       candidates here;
     2. the oldest pending message is recent enough that delivering it now is a
        late delivery and not a surprise (plan §5.1) — and there is a pending
        message at all;
@@ -471,7 +479,7 @@ def _resend_is_due(plan: _Plan, claim: _Claim, now: datetime) -> bool:
     Fail any of them and the caller clears the row to idle instead, which leaves
     the messages ``pending`` and recoverable and — unlike a resend — converges.
     """
-    if plan.env_status != "running":
+    if plan.env_status not in _DELIVERABLE_ENV_STATUSES:
         return False
     if plan.oldest_pending_at is None:
         return False
@@ -550,7 +558,7 @@ async def _repair_session(
         return True
 
     # B.2. The environment decides, and so does the age of the message itself.
-    # Up + recent + not already retried → re-enter the drain the lost
+    # Up or startable + recent + not already retried → re-enter the drain the lost
     # ENVIRONMENT_ACTIVATED would have started. Anything else → clearing to idle
     # leaves the messages ``pending`` and recoverable.
     oldest_pending_at = plan.oldest_pending_at
@@ -562,11 +570,12 @@ async def _repair_session(
         ctx.note_session_in_motion(claim.session_id)
         logger.info(
             "Status repair: session %s parked at %r for %s with its "
-            "environment running and its oldest pending message from %s — "
+            "environment %s and its oldest pending message from %s — "
             "re-entering the drain (once for this episode)",
             claim.session_id,
             claim.interaction_status,
             plan.age,
+            plan.env_status,
             plan.oldest_pending_at,
         )
         return True

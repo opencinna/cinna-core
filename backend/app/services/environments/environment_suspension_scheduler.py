@@ -1,5 +1,6 @@
 import logging
 import asyncio
+from functools import partial
 from datetime import datetime, timedelta, UTC
 from apscheduler.schedulers.background import BackgroundScheduler
 from sqlmodel import Session, select
@@ -7,6 +8,7 @@ from sqlmodel import Session, select
 from app.core.db import engine
 from app.models.environments.environment import AgentEnvironment
 from app.models.agents.agent import Agent
+from app.services.environments.bring_up_lock import EnvironmentBusy
 from app.services.environments.environment_service import EnvironmentService
 from app.services.events.event_service import event_service
 from app.models.events.event import EventType
@@ -35,7 +37,9 @@ INACTIVITY_LIMITS = {
 }
 
 
-def is_due_for_suspension(agent: Agent, env: AgentEnvironment) -> bool:
+def is_due_for_suspension(
+    session: Session, agent: Agent, env: AgentEnvironment
+) -> bool:
     """Whether a running environment is idle enough to be suspended now.
 
     The one eligibility rule for every automatic suspension. The caller checks
@@ -82,6 +86,13 @@ def is_due_for_suspension(agent: Agent, env: AgentEnvironment) -> bool:
             f"user is online and environment is active"
         )
         return False
+
+    # Streaming, or waiting for this environment. Not all of that is activity on
+    # the row: a bundle update's restart is not, though it may release messages.
+    from app.services.sessions.session_service import SessionService
+    if SessionService.has_active_session(session, env.id):
+        logger.debug(f"Skipping environment {env.id}: a session is using it")
+        return False
     return True
 
 
@@ -93,6 +104,7 @@ def run_suspension_check():
     1. Status is 'running'
     2. last_activity_at is older than 10 minutes (or None)
     3. User is offline (not connected via WebSocket) OR environment is not active
+    4. No chat session streams on it or waits for it
     """
     try:
         # Run async check in event loop
@@ -105,20 +117,26 @@ async def _check_and_suspend_environments():
     """Async implementation of suspension check."""
     with Session(engine) as session:
         # Get all running environments
-        statement = select(AgentEnvironment).where(AgentEnvironment.status == "running")
-        running_envs = session.exec(statement).all()
+        statement = select(AgentEnvironment.id).where(AgentEnvironment.status == "running")
+        running_env_ids = session.exec(statement).all()
 
-        if not running_envs:
+        if not running_env_ids:
             logger.debug("No running environments to check for suspension")
             return
 
-        logger.info(f"Checking {len(running_envs)} running environments for suspension")
+        logger.info(f"Checking {len(running_env_ids)} running environments for suspension")
 
         lifecycle_manager = EnvironmentService.get_lifecycle_manager()
 
         suspended_count = 0
-        for env in running_envs:
+        for env_id in running_env_ids:
             try:
+                # Earlier environments in this tick can take minutes (update,
+                # container stop): read the row as it is now.
+                env = session.get(AgentEnvironment, env_id, populate_existing=True)
+                if env is None or env.status != "running":
+                    continue
+
                 # Get agent to check owner
                 agent = session.get(Agent, env.agent_id)
                 if not agent:
@@ -126,7 +144,7 @@ async def _check_and_suspend_environments():
                     continue
 
                 # Suspend if needed
-                if is_due_for_suspension(agent, env):
+                if is_due_for_suspension(session, agent, env):
                     logger.info(
                         f"Suspending environment {env.id} due to inactivity "
                         f"(last_activity: {env.last_activity_at}, "
@@ -147,10 +165,18 @@ async def _check_and_suspend_environments():
                                 actor_type=ACTOR_SCHEDULER,
                                 trigger=TRIGGER_BUNDLE_AUTO_UPDATE,
                             ):
-                                await InstallService.apply_update(session, agent)
+                                await InstallService.apply_update(
+                                    session, agent, on_busy="skip"
+                                )
                             logger.info(
                                 "Auto-applied bundle update for install %s before suspension",
                                 agent.id,
+                            )
+                        except EnvironmentBusy as e:
+                            # Stays pending; the auto-update sweep picks it up.
+                            logger.debug(
+                                "Skipping bundle update for install %s: %s",
+                                agent.id, e,
                             )
                         except Exception as e:
                             logger.error(
@@ -162,7 +188,16 @@ async def _check_and_suspend_environments():
                     with env_action_context(
                         actor_type=ACTOR_SCHEDULER, trigger=TRIGGER_SUSPENSION_IDLE
                     ):
-                        await lifecycle_manager.suspend_environment(session, env)
+                        # The update above can take minutes, and a request can
+                        # arrive at any time: decided again under the lock.
+                        suspended = await lifecycle_manager.suspend_environment(
+                            session,
+                            env,
+                            still_due=partial(is_due_for_suspension, session, agent),
+                        )
+                    if not suspended:
+                        logger.debug(f"Environment {env_id} is no longer due for suspension")
+                        continue
 
                     # Emit suspension event
                     await event_service.emit_event(
@@ -179,8 +214,11 @@ async def _check_and_suspend_environments():
 
                     suspended_count += 1
 
+            except EnvironmentBusy as e:
+                logger.debug(f"Skipping suspension: {e}")
+                continue
             except Exception as e:
-                logger.error(f"Failed to suspend environment {env.id}: {e}", exc_info=True)
+                logger.error(f"Failed to suspend environment {env_id}: {e}", exc_info=True)
                 continue
 
         if suspended_count > 0:

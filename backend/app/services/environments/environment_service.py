@@ -3,6 +3,8 @@ from datetime import UTC, datetime
 import random
 import asyncio
 import logging
+from collections.abc import Iterator
+from contextlib import contextmanager, suppress
 from typing import Any
 from sqlmodel import Session, select
 from sqlalchemy import or_
@@ -22,8 +24,17 @@ from .env_audit import bind_env_action_context, env_action_context
 from .env_audit.catalog import ACTION_DELETE, ACTOR_SYSTEM, TRIGGER_BUILD_DISCARD
 from .env_audit.operation import audited_operation
 from datetime import timedelta
-from .bring_up_lock import BringUpWaitTimeout
+from .bring_up_lock import (
+    BringUpCancelled,
+    BringUpWaitTimeout,
+    EnvironmentBusy,
+    OnBusy,
+    bring_up_lock,
+    holder_kind,
+    queued_bring_up,
+)
 from .environment_lifecycle import (
+    ContainerRemovalError,
     EnvironmentLifecycleManager,
     _set_status,
     _touch_progress,
@@ -60,6 +71,10 @@ logger = logging.getLogger(__name__)
 # clock far in the future cannot force env to always win (mirrors App Sync's
 # clock-skew clamp).
 _PROMPT_CLOCK_SKEW_CEILING = timedelta(hours=24)
+
+#: Pauses before the repeated attempts to remove the container of an environment
+#: whose row is gone. Enough for a restart of the Docker daemon.
+DISCARD_RETRY_DELAYS_SECONDS = (5, 30, 120, 600)
 
 
 class ReconcileResult:
@@ -104,6 +119,15 @@ class EnvironmentPermissionDeniedError(AgentEnvironmentError):
 class EnvironmentCredentialError(AgentEnvironmentError):
     def __init__(self, message: str):
         super().__init__(message, status_code=400)
+
+
+@contextmanager
+def _busy_as_conflict() -> Iterator[None]:
+    """Answer 409 when another lifecycle operation is in the way or took over."""
+    try:
+        yield
+    except (EnvironmentBusy, BringUpWaitTimeout, BringUpCancelled) as e:
+        raise AgentEnvironmentError(str(e), status_code=409) from e
 
 
 def _validate_sdk_credential_compatibility(sdk_id: str, credential: AICredential) -> None:
@@ -298,12 +322,58 @@ class EnvironmentService:
                 actor_label=None,
                 trigger=TRIGGER_BUILD_DISCARD,
             ):
-                await EnvironmentService.get_lifecycle_manager().discard_instance(env_id)
+                await EnvironmentService.discard_deleted_environment(
+                    env_id, on_busy="wait"
+                )
         except Exception as e:
-            logger.warning(
+            logger.error(
                 "Failed to clean up environment %s deleted during its build: %s",
                 env_id, e,
             )
+
+    @staticmethod
+    async def discard_deleted_environment(
+        env_id: UUID, *, on_busy: OnBusy = "cancel"
+    ) -> None:
+        """Remove what is left of an environment whose row is gone.
+
+        Background work after an agent or account was deleted: waits for an
+        operation in progress. Never raises; a failed attempt is repeated in a
+        task of its own, so it does not hold up the caller's other clean-up.
+        The retries do not survive a backend restart.
+        """
+        try:
+            await EnvironmentService.get_lifecycle_manager().discard_instance(
+                env_id, on_busy=on_busy
+            )
+        except Exception as e:
+            logger.warning(
+                "Failed to remove deleted environment %s, will retry: %s", env_id, e
+            )
+            create_task_with_error_logging(
+                bind_env_action_context(
+                    EnvironmentService._retry_discard(env_id, on_busy)
+                ),
+                f"retry_discard_{env_id}",
+            )
+
+    @staticmethod
+    async def _retry_discard(env_id: UUID, on_busy: OnBusy) -> None:
+        error: Exception | None = None
+        for delay in DISCARD_RETRY_DELAYS_SECONDS:
+            await asyncio.sleep(delay)
+            try:
+                await EnvironmentService.get_lifecycle_manager().discard_instance(
+                    env_id, on_busy=on_busy
+                )
+                return
+            except Exception as e:
+                error = e
+        logger.error(
+            "Gave up removing deleted environment %s; container agent-%s and "
+            "its instance folder may have to be removed by hand: %s",
+            env_id, env_id, error,
+        )
 
     @staticmethod
     async def _build_environment(
@@ -327,55 +397,64 @@ class EnvironmentService:
 
                 # Run creation process
                 lifecycle_manager = EnvironmentService.get_lifecycle_manager()
-                await lifecycle_manager.create_environment_instance(
-                    session, environment, agent,
-                    anthropic_api_key=credential_bag.get("anthropic_api_key"),
-                    minimax_api_key=credential_bag.get("minimax_api_key"),
-                    openai_compatible_api_key=credential_bag.get("openai_compatible_api_key"),
-                    openai_compatible_base_url=credential_bag.get("openai_compatible_base_url"),
-                    openai_compatible_model=credential_bag.get("openai_compatible_model"),
-                    openai_api_key=credential_bag.get("openai_api_key"),
-                    google_api_key=credential_bag.get("google_api_key"),
-                )
-
-                # Copy workspace from source environment if provided. The
-                # source-env path is still used for blue-green rebuild flows
-                # and admin "duplicate environment" paths.
-                if source_environment_id:
-                    from app.services.environments.workspace_copy import copy_env_to_env
-
-                    logger.info(f"Copying workspace from {source_environment_id} to {env_id}")
-                    copy_env_to_env(source_environment_id, env_id)
-
-                # Seed the workspace from a bundle revision snapshot if provided.
-                # This MUST run inside the build — after ``create_environment_instance``
-                # has materialised the instance dir from the template, and BEFORE
-                # ``start_environment`` boots the container. Seeding here (instead
-                # of in the foreground at the InstallService call site) is what
-                # closes the historical race where the synchronous seed either
-                # found no instance dir yet (no-op) or was clobbered by the async
-                # template materialisation — shipping installs with empty
-                # bundle-owned dirs (e.g. ``scripts/``).
-                if bundle_snapshot_path:
-                    from pathlib import Path
-
-                    from app.services.environments.workspace_copy import (
-                        seed_workspace_from_bundle_snapshot,
+                async with lifecycle_manager.exclusive(session, environment, "create"):
+                    await lifecycle_manager.create_environment_instance(
+                        session, environment, agent,
+                        anthropic_api_key=credential_bag.get("anthropic_api_key"),
+                        minimax_api_key=credential_bag.get("minimax_api_key"),
+                        openai_compatible_api_key=credential_bag.get("openai_compatible_api_key"),
+                        openai_compatible_base_url=credential_bag.get("openai_compatible_base_url"),
+                        openai_compatible_model=credential_bag.get("openai_compatible_model"),
+                        openai_api_key=credential_bag.get("openai_api_key"),
+                        google_api_key=credential_bag.get("google_api_key"),
                     )
 
-                    logger.info(
-                        "Seeding workspace for env %s from bundle snapshot %s",
-                        env_id,
-                        bundle_snapshot_path,
-                    )
-                    seed_workspace_from_bundle_snapshot(
-                        Path(bundle_snapshot_path), env_id
-                    )
+                    # Copy workspace from source environment if provided. The
+                    # source-env path is still used for blue-green rebuild flows
+                    # and admin "duplicate environment" paths.
+                    if source_environment_id:
+                        from app.services.environments.workspace_copy import copy_env_to_env
+
+                        logger.info(f"Copying workspace from {source_environment_id} to {env_id}")
+                        copy_env_to_env(source_environment_id, env_id)
+
+                    # Seed the workspace from a bundle revision snapshot if provided.
+                    # This MUST run inside the build — after ``create_environment_instance``
+                    # has materialised the instance dir from the template, and BEFORE
+                    # ``start_environment`` boots the container. Seeding here (instead
+                    # of in the foreground at the InstallService call site) is what
+                    # closes the historical race where the synchronous seed either
+                    # found no instance dir yet (no-op) or was clobbered by the async
+                    # template materialisation — shipping installs with empty
+                    # bundle-owned dirs (e.g. ``scripts/``).
+                    if bundle_snapshot_path:
+                        from pathlib import Path
+
+                        from app.services.environments.workspace_copy import (
+                            seed_workspace_from_bundle_snapshot,
+                        )
+
+                        logger.info(
+                            "Seeding workspace for env %s from bundle snapshot %s",
+                            env_id,
+                            bundle_snapshot_path,
+                        )
+                        seed_workspace_from_bundle_snapshot(
+                            Path(bundle_snapshot_path), env_id
+                        )
 
                 # Auto-start if requested (typically for default agent environments)
-                if auto_start and environment.status == "stopped":
-                    # Start the environment
-                    await lifecycle_manager.start_environment(session, environment, agent)
+                if auto_start:
+                    # Start the environment, unless a request that waited for the
+                    # creation already has
+                    try:
+                        await lifecycle_manager.start_environment(
+                            session, environment, agent, reuse_if_running=True
+                        )
+                    except BringUpCancelled as e:
+                        # It is still the agent's environment, unless deleted.
+                        if e.by == "delete":
+                            raise
 
                     # Set as active environment
                     environment.is_active = True
@@ -483,11 +562,14 @@ class EnvironmentService:
         Background task to activate environment.
         Uses its own database session to avoid conflicts.
 
+        The start is queued on the target first, so a stop of the target during
+        step 1 is not undone by step 2.
+
         Steps:
-        1. Copy workspace from pre-resolved source env (if provided)
-        2. Stop all other running environments
-        3. Start target environment
-        4. Update is_active flags
+        1. Stop all other running environments
+        2. Copy workspace from pre-resolved source env (if provided) and start
+           the target environment, under the target's lock
+        3. Update is_active flags
 
         Args:
             agent_id: Agent ID
@@ -518,69 +600,69 @@ class EnvironmentService:
                     else None
                 )
 
-                # Copy workspace from source to target (if found)
-                if source_env:
-                    logger.info(f"Copying workspace from environment {source_env.id} to {target_env.id}")
-                    # Stamp before the copy, not just for the UI: this is a full
-                    # host-side workspace copy and it runs BEFORE the lifecycle's
-                    # own first progress write ("Checking container state..."),
-                    # so a large workspace can cross the status-repair threshold
-                    # for "starting" without the row ever showing a sign of life
-                    # — and get reaped mid-activation.
-                    #
-                    # It shifts the window; it does not close it. This is one
-                    # stamp, not a heartbeat: nothing writes again until the copy
-                    # returns, so a copy that itself outruns the threshold is
-                    # still reapable. What the stamp buys is that the clock starts
-                    # at the copy rather than at whatever wrote last before it.
-                    _touch_progress(
-                        target_env, "Copying workspace from the previous environment..."
-                    )
-                    session.add(target_env)
-                    session.commit()
-                    try:
-                        await lifecycle_manager.copy_workspace_between_environments(
-                            source_env, target_env
+                missing_copy = False
+                with queued_bring_up(env_id) as queued:
+                    # Stop the other environments first, one lock at a time and before
+                    # the target's: two opposite activations would deadlock. One that
+                    # is being stopped or updated is waited for, as it may be the copy
+                    # source. A bring-up is not: switching away from a slow one must
+                    # not take as long as that one.
+                    for other_id in [env.id for env in all_envs if env.id != env_id]:
+                        other = session.get(
+                            AgentEnvironment, other_id, populate_existing=True
                         )
-                    except Exception as e:
-                        logger.warning(f"Failed to copy workspace between environments: {e}")
-                        # Continue with activation even if copy fails
+                        if other is None or (
+                            other.status != "running"
+                            and holder_kind(other_id) not in ("stop", "suspend", "update")
+                        ):
+                            continue
+                        if not queued.dismissed_by:
+                            # A heartbeat for the status repair: nothing else writes
+                            # the target's row until its own start.
+                            _touch_progress(target_env, "Stopping other environments...")
+                            session.add(target_env)
+                            session.commit()
+                        try:
+                            if await lifecycle_manager.stop_environment(
+                                session, other, only_if_running=True
+                            ):
+                                other.is_active = False
+                                session.add(other)
+                        except Exception as e:
+                            # Log but continue
+                            logger.warning(f"Failed to stop environment {other_id}: {e}")
 
-                # Stop all other environments first
-                envs_to_stop = [
-                    env
-                    for env in all_envs
-                    if env.id != env_id and env.status == "running"
-                ]
-                if envs_to_stop:
-                    # Same reason as the copy above: each adapter.stop() is a
-                    # container shutdown, and the whole loop still precedes the
-                    # lifecycle's own first progress write.
-                    _touch_progress(target_env, "Stopping other environments...")
-                    session.add(target_env)
-                    session.commit()
-
-                for env in envs_to_stop:
+                    # Start target environment (this updates status internally).
+                    # A copied workspace needs its own bring-up (setup check);
+                    # otherwise a concurrent one that got there first is enough.
                     try:
-                        await lifecycle_manager.stop_environment(session, env)
-                        env.is_active = False
-                        session.add(env)
-                    except Exception as e:
-                        # Log but continue
-                        logger.warning(f"Failed to stop environment {env.id}: {e}")
+                        await lifecycle_manager.start_environment(
+                            session,
+                            target_env,
+                            agent,
+                            reuse_if_running=source_env is None,
+                            copy_workspace_from=source_env,
+                            queued=queued,
+                        )
+                    except BringUpCancelled as e:
+                        # A user's stop or rebuild does not undo the choice of the
+                        # active environment.
+                        if e.by == "delete":
+                            raise
+                        logger.info(f"Activation of environment {env_id}: {e}")
+                        # The copy belongs to that choice, not to the start. A start
+                        # that was already running had made it.
+                        missing_copy = e.queued and source_env is not None
 
-                # Start target environment (this updates status internally).
-                # A copied workspace needs its own bring-up (setup check);
-                # otherwise a concurrent one that got there first is enough.
-                await lifecycle_manager.start_environment(
-                    session,
-                    target_env,
-                    agent,
-                    reuse_if_running=source_env is None,
-                )
+                if missing_copy:
+                    await lifecycle_manager.take_over_workspace(
+                        session, target_env, agent, source_env
+                    )
 
-                # Update is_active flags for all environments
-                for env in all_envs:
+                # Update is_active flags for all environments that still exist
+                for env in EnvironmentService.list_agent_environments(
+                    session, agent_id
+                ):
                     env.is_active = (env.id == env_id)
                     env.updated_at = datetime.now(UTC)
                     session.add(env)
@@ -591,24 +673,28 @@ class EnvironmentService:
 
                 session.commit()
 
-            except BringUpWaitTimeout as e:
-                # The other bring-up owns the row; "error" here would overwrite
+            except (BringUpWaitTimeout, BringUpCancelled) as e:
+                # The other operation owns the row; "error" here would overwrite
                 # its status. If it is dead, the status repair sweep settles it.
                 logger.error(f"Activation of environment {env_id} gave up: {e}")
 
             except Exception as e:
-                # Error is already logged in start_environment
-                # Update target environment status to error if not already done
-                with create_session() as error_session:
-                    target_env = error_session.get(AgentEnvironment, env_id)
-                    if target_env and target_env.status != "error":
-                        _set_status(
-                            target_env,
-                            "error",
-                            f"Failed to activate environment: {str(e)}",
-                        )
-                        error_session.add(target_env)
-                        error_session.commit()
+                logger.error(f"Activation of environment {env_id} failed: {e}")
+                session.rollback()
+                # A failed start has written its own status. Only the "starting"
+                # of the request is ours to settle, and only if nobody is at work.
+                with suppress(EnvironmentBusy):
+                    async with bring_up_lock(env_id, "repair", on_busy="skip"):
+                        with create_session() as error_session:
+                            target_env = error_session.get(AgentEnvironment, env_id)
+                            if target_env and target_env.status == "starting":
+                                _set_status(
+                                    target_env,
+                                    "error",
+                                    f"Failed to activate environment: {str(e)}",
+                                )
+                                error_session.add(target_env)
+                                error_session.commit()
 
     @staticmethod
     def _resolve_credentials(
@@ -1102,47 +1188,69 @@ class EnvironmentService:
         """
         Delete environment.
 
-        Steps:
-        1. Clear agent's active_environment_id if this is the active environment
-        2. Stop container if running
-        3. Delete Docker instance (remove directory, cleanup network)
+        Cancels a running bring-up or rebuild. Steps, under the environment's lock:
+        1. Stop container if running
+        2. Delete Docker instance (remove directory, cleanup network)
+        3. Clear agent's active_environment_id if this is the active environment
+           (not before: a failed delete must leave it as it was)
         4. Delete DB record
+
+        Raises:
+            AgentEnvironmentError: 409 when another operation is in the way; 503
+                when the container may still exist (the row then stays, as
+                ``error``, so the delete can be repeated).
         """
         environment = session.get(AgentEnvironment, env_id)
         if not environment:
             return False
 
-        # Clear agent's active_environment_id if this is the active environment
-        # This prevents FK constraint violations
         agent = session.get(Agent, environment.agent_id)
-        if agent and agent.active_environment_id == env_id:
-            agent.active_environment_id = None
-            session.add(agent)
-            session.commit()
-
         lifecycle_manager = EnvironmentService.get_lifecycle_manager()
 
         # One audited "delete" operation: the stop and the instance delete are
         # its steps, and the root (no FK) outlives the row deleted below.
-        async with audited_operation(environment, agent, ACTION_DELETE):
-            # Stop container if running
-            if environment.status == "running":
+        with _busy_as_conflict():
+            async with (
+                lifecycle_manager.exclusive(
+                    session, environment, "delete", on_busy="cancel"
+                ),
+                audited_operation(environment, agent, ACTION_DELETE),
+            ):
+                # Stop container if running
+                if environment.status == "running":
+                    try:
+                        await lifecycle_manager._stop_environment_locked(
+                            session, environment
+                        )
+                    except Exception as e:
+                        # Log error but continue with deletion
+                        logger.warning(f"Failed to stop environment: {e}")
+
+                # Delete Docker instance (directory, volumes, networks, etc.)
                 try:
-                    await lifecycle_manager.stop_environment(session, environment)
+                    await lifecycle_manager._delete_environment_instance_locked(
+                        environment
+                    )
+                except ContainerRemovalError as e:
+                    _set_status(environment, "error", str(e))
+                    session.add(environment)
+                    session.commit()
+                    raise AgentEnvironmentError(str(e), status_code=503) from e
                 except Exception as e:
-                    # Log error but continue with deletion
-                    logger.warning(f"Failed to stop environment: {e}")
+                    # Log error but continue with DB deletion
+                    logger.warning(f"Failed to delete environment instance: {e}")
 
-            # Delete Docker instance (directory, volumes, networks, etc.)
-            try:
-                await lifecycle_manager.delete_environment_instance(environment)
-            except Exception as e:
-                # Log error but continue with DB deletion
-                logger.warning(f"Failed to delete environment instance: {e}")
+                # The FK from the agent blocks the row delete.
+                if agent is not None:
+                    session.refresh(agent)
+                    if agent.active_environment_id == env_id:
+                        agent.active_environment_id = None
+                        session.add(agent)
+                        session.commit()
 
-            # Delete DB record
-            session.delete(environment)
-            session.commit()
+                # Delete DB record
+                session.delete(environment)
+                session.commit()
         return True
 
     @staticmethod
@@ -1182,11 +1290,18 @@ class EnvironmentService:
         # view of the agent. The HTTP handler flips ``agent.active_environment_id``
         # to ``env_id`` immediately after we return, which would race the
         # background task's lookup and lose the previous env as a copy source.
-        all_envs = EnvironmentService.list_agent_environments(session, agent_id)
-        source_env = EnvironmentService._find_source_environment_for_workspace_copy(
-            session, agent_id, env_id, all_envs
-        )
-        source_env_id = source_env.id if source_env else None
+        source_env_id = None
+        # Waking the environment in use (webapp, Agent API) is not a switch: a copy
+        # would overwrite its workspace. Both must agree, as a failed switch leaves
+        # them apart: the new environment is then not ``is_active`` yet, and the
+        # old one may still be although the new one has been used since.
+        in_use = target_env.is_active and agent.active_environment_id in (None, env_id)
+        if not in_use:
+            all_envs = EnvironmentService.list_agent_environments(session, agent_id)
+            source_env = EnvironmentService._find_source_environment_for_workspace_copy(
+                session, agent_id, env_id, all_envs
+            )
+            source_env_id = source_env.id if source_env else None
 
         # Update target environment status immediately
         _set_status(target_env, "starting", "Preparing to activate environment...")
@@ -1237,6 +1352,28 @@ class EnvironmentService:
     # === Lifecycle Operations ===
 
     @staticmethod
+    async def _emit_status_changed(
+        session: Session, environment: AgentEnvironment
+    ) -> None:
+        """Tell the UI about a user's stop or suspend (it may have shown a start)."""
+        from app.models.events.event import EventType
+        from app.services.events.event_service import event_service
+
+        agent = session.get(Agent, environment.agent_id)
+        if agent is None:
+            return
+        await event_service.emit_event(
+            event_type=EventType.ENVIRONMENT_STATUS_CHANGED,
+            model_id=environment.id,
+            user_id=agent.owner_id,
+            meta={
+                "environment_id": str(environment.id),
+                "agent_id": str(agent.id),
+                "status": environment.status,
+            },
+        )
+
+    @staticmethod
     async def start_environment(session: Session, env_id: UUID) -> AgentEnvironment:
         """Start environment container"""
         environment = session.get(AgentEnvironment, env_id)
@@ -1248,22 +1385,27 @@ class EnvironmentService:
             raise AgentNotFoundError(f"Agent {environment.agent_id} not found")
 
         lifecycle_manager = EnvironmentService.get_lifecycle_manager()
-        await lifecycle_manager.start_environment(session, environment, agent)
+        with _busy_as_conflict():
+            await lifecycle_manager.start_environment(session, environment, agent)
 
         EnvironmentService._bump_activity_after_manual_op(session, environment)
         return environment
 
     @staticmethod
     async def stop_environment(session: Session, env_id: UUID) -> AgentEnvironment:
-        """Stop environment container"""
+        """Stop environment container; cancels a running bring-up or rebuild."""
         environment = session.get(AgentEnvironment, env_id)
         if not environment:
             raise EnvironmentNotFoundError(f"Environment {env_id} not found")
 
         lifecycle_manager = EnvironmentService.get_lifecycle_manager()
-        await lifecycle_manager.stop_environment(session, environment)
+        with _busy_as_conflict():
+            await lifecycle_manager.stop_environment(
+                session, environment, on_busy="cancel"
+            )
 
         session.refresh(environment)
+        await EnvironmentService._emit_status_changed(session, environment)
         return environment
 
     @staticmethod
@@ -1272,21 +1414,30 @@ class EnvironmentService:
         Suspend environment container to save resources.
 
         This stops the container but keeps the status as 'suspended' instead of 'stopped',
-        indicating it can be quickly reactivated when needed.
+        indicating it can be quickly reactivated when needed. Cancels a running
+        bring-up or rebuild.
         """
         environment = session.get(AgentEnvironment, env_id)
         if not environment:
             raise EnvironmentNotFoundError(f"Environment {env_id} not found")
 
         lifecycle_manager = EnvironmentService.get_lifecycle_manager()
-        await lifecycle_manager.suspend_environment(session, environment)
+        with _busy_as_conflict():
+            await lifecycle_manager.suspend_environment(session, environment)
 
         session.refresh(environment)
+        await EnvironmentService._emit_status_changed(session, environment)
         return environment
 
     @staticmethod
-    async def restart_environment(session: Session, env_id: UUID) -> AgentEnvironment:
-        """Restart environment container"""
+    async def restart_environment(
+        session: Session, env_id: UUID, *, only_if_running: bool = False
+    ) -> AgentEnvironment:
+        """Restart environment container; cancels a running bring-up.
+
+        ``only_if_running`` is for automatic restarts: wait for any operation in
+        progress, then leave an environment that is no longer running alone.
+        """
         environment = session.get(AgentEnvironment, env_id)
         if not environment:
             raise EnvironmentNotFoundError(f"Environment {env_id} not found")
@@ -1296,14 +1447,21 @@ class EnvironmentService:
             raise AgentNotFoundError(f"Agent {environment.agent_id} not found")
 
         lifecycle_manager = EnvironmentService.get_lifecycle_manager()
-        await lifecycle_manager.restart_environment(session, environment, agent)
+        with _busy_as_conflict():
+            await lifecycle_manager.restart_environment(
+                session,
+                environment,
+                agent,
+                only_if_running=only_if_running,
+                on_busy="wait" if only_if_running else "cancel",
+            )
 
         EnvironmentService._bump_activity_after_manual_op(session, environment)
         return environment
 
     @staticmethod
     async def rebuild_environment(
-        session: Session, env_id: UUID
+        session: Session, env_id: UUID, *, on_busy: OnBusy = "cancel"
     ) -> tuple[AgentEnvironment, bool]:
         """
         Rebuild environment with updated core files while preserving workspace.
@@ -1315,6 +1473,9 @@ class EnvironmentService:
         - Rebuilds Docker image
         - Starts container if it was running before
         - Preserves workspace data (scripts, files, docs, credentials, databases)
+
+        The owner's rebuild cancels a running bring-up; the admin console passes
+        ``on_busy="wait"``.
 
         Returns the refreshed environment and the ``was_running`` flag the
         rebuild acted on, so a caller that has to explain the outcome does not
@@ -1331,9 +1492,10 @@ class EnvironmentService:
             raise AgentNotFoundError(f"Agent {environment.agent_id} not found")
 
         lifecycle_manager = EnvironmentService.get_lifecycle_manager()
-        outcome = await lifecycle_manager.rebuild_environment(
-            session, environment, agent
-        )
+        with _busy_as_conflict():
+            outcome = await lifecycle_manager.rebuild_environment(
+                session, environment, agent, on_busy=on_busy
+            )
 
         # Only a rebuild that left the env running counts as use; a rebuild of
         # a stopped env stays stopped and the status guard skips the bump.

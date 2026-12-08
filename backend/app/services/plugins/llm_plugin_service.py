@@ -3802,6 +3802,7 @@ class LLMPluginService:
         def _prefixed(msg: str) -> str:
             return f"{message_prefix} {msg}" if message_prefix else msg
         from app.services.environments.environment_service import EnvironmentService
+        from app.services.sessions.session_service import SessionService
         from sqlalchemy import or_
 
         from app.services.environments.adapters.base import EndpointUnsupportedError
@@ -3872,6 +3873,7 @@ class LLMPluginService:
         # Sync to each environment
         for env in environments:
             was_suspended = env.status == "suspended"
+            woken_by_us = False
             try:
                 # Activate suspended environments first
                 if was_suspended:
@@ -3883,13 +3885,14 @@ class LLMPluginService:
                         # call mutates and commits ``env`` in place (status and
                         # the rotated auth token that ``get_adapter`` reads).
                         with env_action_default(**audit_defaults):
-                            await lifecycle_manager.activate_suspended_environment(
+                            woken_by_us = await lifecycle_manager.wake_environment(
                                 db_session=session,
                                 environment=env,
                                 agent=agent,
                                 emit_events=True,
                             )
                         session.refresh(env)
+                        woken_at = env.last_activity_at
                     except Exception as activate_error:
                         logger.error(f"Failed to activate environment {env.id}: {activate_error}")
                         environments_synced.append(EnvironmentSyncStatus(
@@ -3947,10 +3950,21 @@ class LLMPluginService:
                 # anyone toggles a link on a pre-feature agent. The error branch
                 # deliberately does not do this: a transport failure may well be
                 # transient and the next attempt benefits from a warm container.
-                if was_suspended:
+                if woken_by_us:
                     try:
                         with env_action_default(**audit_defaults):
-                            await lifecycle_manager.suspend_environment(session, env)
+                            # Skipped if it is busy, in use, or was used since
+                            # our wake.
+                            await lifecycle_manager.suspend_environment(
+                                session,
+                                env,
+                                still_due=lambda row, at=woken_at: (
+                                    row.last_activity_at == at
+                                    and not SessionService.has_active_session(
+                                        session, row.id
+                                    )
+                                ),
+                            )
                     except Exception as suspend_error:  # never mask the sync result
                         logger.warning(
                             f"Could not re-suspend environment {env.id} after an "

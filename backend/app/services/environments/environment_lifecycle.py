@@ -10,8 +10,8 @@ from uuid import UUID
 from sqlmodel import Session, select
 from sqlalchemy.exc import InvalidRequestError
 from sqlalchemy.orm.attributes import flag_modified
-from collections.abc import AsyncIterator, Awaitable, Callable
-from typing import NamedTuple, Optional
+from collections.abc import AsyncIterator, Awaitable, Callable, Coroutine
+from typing import Any, NamedTuple, Optional
 from datetime import UTC, datetime, timedelta
 
 from app.models.environments.environment import (
@@ -27,7 +27,18 @@ from app.core import security
 from app.utils import detect_anthropic_credential_type
 from .adapters.base import EnvironmentAdapter, EnvInitConfig
 from .adapters.docker_adapter import DockerEnvironmentAdapter
-from .bring_up_lock import bring_up_lock
+from .bring_up_lock import (
+    ENDING_KINDS,
+    BringUpCancelled,
+    EnvironmentBusy,
+    Holder,
+    HolderKind,
+    OnBusy,
+    bring_up_lock,
+    no_cancel,
+    run_cancellable,
+    run_to_end,
+)
 from .sdk_constants import (
     CREDENTIAL_TYPE_TO_BAG_KEY,
     SDK_TO_CREDENTIAL_TYPE,
@@ -84,9 +95,10 @@ class RebuildOutcome(NamedTuple):
     field here and must never be one — it would carry no information.
     """
 
-    #: Whether the container was running when the rebuild started. The rebuild
-    #: restores the state it found, so this is what separates "rebuilt and left
-    #: stopped, as it was" from "should have come back up and did not".
+    #: Whether the container was running when the rebuild started, or was being
+    #: brought up until the rebuild cancelled that. The rebuild restores the state
+    #: it found, so this is what separates "rebuilt and left stopped, as it was"
+    #: from "should have come back up and did not".
     was_running: bool
 
 
@@ -222,6 +234,10 @@ OPENCODE_AGENTS_MD_FILENAME = "AGENTS.md"
 OPENCODE_SKILLS_ROOT = "/root/.claude/skills"
 
 
+class ContainerRemovalError(RuntimeError):
+    """The container is still there, or Docker could not say that it is gone."""
+
+
 class EnvironmentLifecycleManager:
     """
     Manages environment lifecycle using Docker terminology:
@@ -238,11 +254,17 @@ class EnvironmentLifecycleManager:
     - suspend_environment: Stop container to save resources (STOP with status=suspended)
     - activate_suspended_environment: Restart suspended container (UP), sync data only
     - rebuild_environment: Update infrastructure (DOWN + build + UP), full setup
-    - delete_environment_instance: Remove all resources (DOWN + cleanup)
+    - _delete_environment_instance_locked: Remove all resources (DOWN + cleanup)
 
     Data Sync Strategy:
     - DYNAMIC DATA (synced every UP): prompts, credentials, plugins, handover config
     - CONTAINER SETUP (only for NEW containers): custom packages, system files
+
+    Layers per operation (see ``bring_up_lock`` for who takes the lock):
+    - ``x()``: public entry point; takes the environment's lock. Only a user's own
+      request may pass ``on_busy="cancel"``
+    - ``_x_locked()``: audited; for callers inside an ``exclusive`` block
+    - ``_x_unaudited()``: the body
     """
 
     def __init__(self):
@@ -553,10 +575,13 @@ class EnvironmentLifecycleManager:
         from app.services.credentials.credentials_service import CredentialsService
         # Refreshes expiring OAuth tokens first; a refresh failure never raises
         # (and never enters critical state) — only set_credentials below can.
-        credentials_data = await CredentialsService.prepare_fresh_credentials_for_environment(
-            session=db_session,
-            agent_id=agent.id
-        )
+        # Not cancellable: a provider that rotates refresh tokens may already have
+        # issued one that is not stored yet.
+        with no_cancel(environment.id):
+            credentials_data = await CredentialsService.prepare_fresh_credentials_for_environment(
+                session=db_session,
+                agent_id=agent.id
+            )
         try:
             await adapter.set_credentials(credentials_data)
         except Exception as e:
@@ -1328,24 +1353,43 @@ class EnvironmentLifecycleManager:
         logger.debug(f"New container setup completed for environment {environment.id}")
 
     @asynccontextmanager
-    async def _exclusive_bring_up(
-        self, db_session: Session, environment: AgentEnvironment
-    ) -> AsyncIterator[None]:
-        """Serialize start and wake of one environment (see ``bring_up_lock``).
+    async def exclusive(
+        self,
+        db_session: Session,
+        environment: AgentEnvironment,
+        kind: HolderKind,
+        on_busy: OnBusy = "wait",
+        *,
+        queued: Holder | None = None,
+    ) -> AsyncIterator[Holder | None]:
+        """Hold the environment's lock (see ``bring_up_lock``) with a fresh row.
 
         Inside the block ``environment`` shows the row as the previous holder
         left it (status, rotated auth token). The caller's pending changes are
-        committed first, so the wait holds no open transaction; a bring-up
-        commits them with its first status write anyway.
+        committed first, so the wait holds no open transaction. Yields the
+        holder (None only for a delete during the creation).
 
-        Nothing awaited inside a bring-up may start or wake the same
-        environment: the lock is not re-entrant. Event handlers are safe, they
-        run as separate tasks.
+        A user's stop, suspend or delete (``on_busy="cancel"``) also sets the chat
+        sessions idle that were waiting for a bring-up when it was requested,
+        unless they got another message since. Their messages stay pending and
+        go out with the next one. Sessions parked later stay parked: after the
+        block, a stop or suspend calls ``resume_parked_sessions``.
+
+        The lock is not re-entrant: nothing awaited inside the block may call a
+        public lifecycle method for the same environment; use the
+        ``_..._locked`` ones. Event handlers are safe, they run as separate
+        tasks.
         """
+        from app.services.sessions.session_service import SessionService
+
         env_id = environment.id
         db_session.add(environment)
+        parked: dict[UUID, int] = {}
+        if on_busy == "cancel" and kind in ENDING_KINDS:
+            # Read now: a message sent later waits for a bring-up after this one.
+            parked = SessionService.parked_sessions(db_session, env_id)
         db_session.commit()
-        async with bring_up_lock(env_id):
+        async with bring_up_lock(env_id, kind, on_busy, queued=queued) as held:
             try:
                 db_session.refresh(environment)
             except InvalidRequestError as e:
@@ -1354,30 +1398,141 @@ class EnvironmentLifecycleManager:
                 )
 
                 raise EnvironmentNotFoundError(
-                    f"Environment {env_id} was deleted before it could be started"
+                    f"Environment {env_id} was deleted meanwhile"
                 ) from e
-            yield
+            if parked:
+                await SessionService.unpark_sessions(db_session, parked)
+            yield held
 
-    async def _is_already_up(self, environment: AgentEnvironment) -> bool:
-        """Whether the row says ``running`` and the container has not gone away.
-
-        Stop does not take the bring-up lock: it can kill the container mid-sync,
-        and the bring-up, whose sync errors are swallowed, still writes
-        ``running``. ``get_status()`` returns "stopped" only for an exited or
-        missing container; a Docker error or a failed health check does not
-        justify another bring-up.
-        """
-        return (
-            environment.status == "running"
-            and await self.get_adapter(environment).get_status() != "stopped"
-        )
-
-    async def _reuse_running_environment(
+    async def _run_bring_up[T](
         self,
         db_session: Session,
         environment: AgentEnvironment,
         agent: Agent,
-        emit_events: bool = True,
+        holder: Holder,
+        operation: Coroutine[Any, Any, T],
+        *,
+        emit_failure: bool = False,
+    ) -> T:
+        """Run a start, wake, restart or rebuild so that a user can cancel it.
+
+        However (and however often) it is cancelled, the row is settled before
+        the lock is released.
+        """
+        was_critical = bool(environment.critical_state)
+        try:
+            return await run_cancellable(holder, operation)
+        except (asyncio.CancelledError, BringUpCancelled):
+            try:
+                await run_to_end(
+                    self._settle_cancelled(
+                        db_session,
+                        environment,
+                        agent,
+                        cancelled_by=holder.cancelled_by,
+                        was_critical=was_critical,
+                        emit_failure=emit_failure,
+                    )
+                )
+            except Exception:
+                logger.exception("Could not settle a cancelled environment operation")
+            raise
+
+    async def _settle_cancelled(
+        self,
+        db_session: Session,
+        environment: AgentEnvironment,
+        agent: Agent,
+        *,
+        cancelled_by: HolderKind | None,
+        was_critical: bool,
+        emit_failure: bool,
+    ) -> None:
+        """Leave no transitional status behind a cancelled bring-up or rebuild.
+
+        ``stopped``, not ``error``: the next message then starts the environment
+        again. With no canceller to take over (``cancelled_by`` None) the
+        container is stopped too, otherwise it would run unnoticed: the idle
+        check looks at ``running`` rows only.
+        """
+        db_session.rollback()
+        try:
+            db_session.refresh(environment)
+        except InvalidRequestError:
+            return  # deleted meanwhile
+
+        if environment.critical_state and not was_critical:
+            await self._clear_critical_state(
+                db_session,
+                environment,
+                agent,
+                summary="Setup was cancelled; critical state cleared",
+            )
+        if environment.status in ("starting", "activating", "rebuilding"):
+            operation = "Rebuild" if environment.status == "rebuilding" else "Start"
+            _set_status(environment, "stopped", f"{operation} cancelled")
+            db_session.add(environment)
+            db_session.commit()
+
+        if emit_failure and cancelled_by not in ("rebuild", "restart"):
+            from app.services.events.event_service import event_service
+            from app.models.events.event import EventType
+
+            await event_service.emit_event(
+                event_type=EventType.ENVIRONMENT_ACTIVATION_FAILED,
+                model_id=environment.id,
+                user_id=agent.owner_id,
+                meta={
+                    "environment_id": str(environment.id),
+                    "agent_id": str(agent.id),
+                    "error": "Environment start was cancelled",
+                },
+            )
+
+        if cancelled_by is None and environment.status == "stopped":
+            try:
+                # No shorter limit than compose's own: the next start must not
+                # meet a container that is still being stopped.
+                await self.get_adapter(environment).stop()
+            except Exception as e:
+                logger.warning(
+                    f"Could not stop the container of environment {environment.id} "
+                    f"after its bring-up was cancelled: {e!r}"
+                )
+
+    async def _is_already_up(self, environment: AgentEnvironment) -> bool:
+        """Whether the row says ``running`` and the container has not gone away.
+
+        The row alone is not enough: the container can crash.
+        ``get_status()`` returns "stopped" only for an exited or missing
+        container; a Docker error (``get_adapter`` also talks to Docker) or a
+        failed health check does not justify another bring-up.
+        """
+        if environment.status != "running":
+            return False
+        try:
+            return await self.get_adapter(environment).get_status() != "stopped"
+        except Exception as e:
+            logger.warning(
+                f"Could not check the container of environment {environment.id}, "
+                f"assuming it is up: {e}"
+            )
+            return True
+
+    @staticmethod
+    def _record_use(db_session: Session, environment: AgentEnvironment) -> None:
+        """Count a bring-up request as activity.
+
+        Call it while holding the lock: an automatic suspend re-checks the
+        activity under the same lock, so it cannot suspend an environment
+        between its bring-up and the first request to it.
+        """
+        environment.last_activity_at = datetime.now(UTC)
+        db_session.add(environment)
+        db_session.commit()
+
+    async def _announce_reuse(
+        self, environment: AgentEnvironment, agent: Agent, emit_events: bool = True
     ) -> bool:
         """Finish a bring-up request that found the environment running.
 
@@ -1390,12 +1545,6 @@ class EnvironmentLifecycleManager:
         in ``process_pending_messages`` serializes it.
         """
         logger.info(f"Environment {environment.id} is already running; skipping bring-up")
-        # A plain start does not count as activity; the idle check must not
-        # suspend the environment under this caller.
-        environment.last_activity_at = datetime.now(UTC)
-        db_session.add(environment)
-        db_session.commit()
-
         if emit_events:
             from app.services.events.event_service import event_service
             from app.models.events.event import EventType
@@ -1418,24 +1567,100 @@ class EnvironmentLifecycleManager:
         agent: Agent,
         *,
         reuse_if_running: bool = False,
+        copy_workspace_from: AgentEnvironment | None = None,
+        queued: Holder | None = None,
     ) -> bool:
         """Start the environment (audited ``start``; see the impl).
 
-        Waits for any other start or wake of the same environment.
+        Waits for any other holder of the environment's lock. Counts as
+        activity; ``_start_environment_locked`` does not.
 
         Args:
             reuse_if_running: For callers that only need a running environment:
                 when another bring-up has already made it ``running`` (and the
-                container is still there), return True without a second one. Leave False when starting in order
-                to apply changes (restart, bundle update, git source).
+                container is still there), return True without a second one.
+                Leave False when starting in order to apply changes.
+            copy_workspace_from: Replace the workspace with this environment's
+                before starting, under the same lock. Its own lock is not taken.
+                A failed copy does not stop the start.
+            queued: The request of an enclosing ``queued_bring_up``.
+
+        Raises:
+            BringUpCancelled: a user's stop, suspend, restart, rebuild or delete
+                cancelled it.
         """
-        async with self._exclusive_bring_up(db_session, environment):
-            if not (reuse_if_running and await self._is_already_up(environment)):
-                async with audited_operation(environment, agent, ACTION_START):
-                    return await self._start_environment_unaudited(
-                        db_session, environment, agent
-                    )
-        return await self._reuse_running_environment(db_session, environment, agent)
+        async with self.exclusive(
+            db_session, environment, "start", queued=queued
+        ) as holder:
+            reused = reuse_if_running and await self._is_already_up(environment)
+            started = reused or await self._run_bring_up(
+                db_session,
+                environment,
+                agent,
+                holder,
+                self._start_environment_locked(
+                    db_session, environment, agent, copy_workspace_from
+                ),
+            )
+            self._record_use(db_session, environment)
+        if reused:
+            return await self._announce_reuse(environment, agent)
+        return started
+
+    async def _start_environment_locked(
+        self,
+        db_session: Session,
+        environment: AgentEnvironment,
+        agent: Agent,
+        copy_workspace_from: AgentEnvironment | None = None,
+    ) -> bool:
+        """``start_environment`` for a caller that holds the lock."""
+        if copy_workspace_from is not None:
+            # A cancel cannot stop the copying thread; the next operation must
+            # not meet it.
+            with no_cancel(environment.id):
+                _set_status(
+                    environment,
+                    "starting",
+                    "Copying workspace from the previous environment...",
+                )
+                db_session.add(environment)
+                db_session.commit()
+                await self._copy_workspace_best_effort(copy_workspace_from, environment)
+        async with audited_operation(environment, agent, ACTION_START):
+            return await self._start_environment_unaudited(
+                db_session, environment, agent
+            )
+
+    async def _copy_workspace_best_effort(
+        self, source: AgentEnvironment, target: AgentEnvironment
+    ) -> None:
+        try:
+            await self.copy_workspace_between_environments(source, target)
+        except Exception as e:
+            logger.warning(f"Failed to copy workspace between environments: {e}")
+
+    async def take_over_workspace(
+        self,
+        db_session: Session,
+        environment: AgentEnvironment,
+        agent: Agent,
+        source: AgentEnvironment,
+    ) -> None:
+        """Copy the workspace for a switch whose start was dismissed while queued.
+
+        The environment is the active one all the same, so it needs the
+        workspace. It is not started, unless somebody else has started it since:
+        then again, for the setup check. A user's operation does not cancel it.
+        """
+        async with self.exclusive(db_session, environment, "update"):
+            if environment.status == "running":
+                await self._start_environment_locked(
+                    db_session, environment, agent, source
+                )
+            else:
+                # A cancel cannot stop the copying thread.
+                await run_to_end(self._copy_workspace_best_effort(source, environment))
 
     async def _start_environment_unaudited(
         self,
@@ -1508,27 +1733,30 @@ class EnvironmentLifecycleManager:
                 )
                 image_changed = True
             template_dir = self.templates_dir / environment.env_name
-            # Always: the compose template is not part of the image hash, so a
-            # compose-only change (e.g. a new env var) must still reach the env.
-            await self._overwrite_infra_files(template_dir, instance_dir)
+            # One piece for a cancel: the image tag is stamped before the core it
+            # needs is replaced.
+            with no_cancel(environment.id):
+                # Always: the compose template is not part of the image hash, so a
+                # compose-only change (e.g. a new env var) must still reach the env.
+                await self._overwrite_infra_files(template_dir, instance_dir)
 
-            self._update_environment_config(db_session, instance_dir, environment, agent, image_tag=image_tag)
-            db_session.add(environment)  # Save updated config with new auth token
-            db_session.commit()
-
-            if image_changed:
-                # Record the new image's baked versions now, so a bring-up that
-                # fails below still shows what the env is on (live wins later).
-                await self._record_image_manifest(
-                    db_session, environment, image_tag, image_changed=True
-                )
-                # A new image needs the core (and generated configs) it was
-                # built for; the container is recreated, so set it up as new.
-                _touch_progress(environment, "Template image changed; replacing core files...")
-                db_session.add(environment)
+                self._update_environment_config(db_session, instance_dir, environment, agent, image_tag=image_tag)
+                db_session.add(environment)  # Save updated config with new auth token
                 db_session.commit()
-                await self._replace_core(db_session, environment, agent, instance_dir, template_dir)
-                container_existed = False
+
+                if image_changed:
+                    # Record the new image's baked versions now, so a bring-up that
+                    # fails below still shows what the env is on (live wins later).
+                    await self._record_image_manifest(
+                        db_session, environment, image_tag, image_changed=True
+                    )
+                    # A new image needs the core (and generated configs) it was
+                    # built for; the container is recreated, so set it up as new.
+                    _touch_progress(environment, "Template image changed; replacing core files...")
+                    db_session.add(environment)
+                    db_session.commit()
+                    await self._replace_core(db_session, environment, agent, instance_dir, template_dir)
+                    container_existed = False
 
             # Get adapter
             adapter = self.get_adapter(environment)
@@ -1635,12 +1863,56 @@ class EnvironmentLifecycleManager:
         self,
         db_session: Session,
         environment: AgentEnvironment,
+        *,
+        only_if_running: bool = False,
+        on_busy: OnBusy = "wait",
+    ) -> bool:
+        """Stop the environment (audited ``stop``; see the impl).
+
+        Args:
+            only_if_running: Leave an environment alone that is not ``running``
+                once the lock is ours.
+            on_busy: ``cancel`` for a user's own stop: it cancels a running
+                bring-up or rebuild instead of waiting for it.
+
+        Returns:
+            True if stopped, False if ``only_if_running`` found nothing to do.
+        """
+        env_id = environment.id
+        async with self.exclusive(db_session, environment, "stop", on_busy):
+            if only_if_running and environment.status != "running":
+                return False
+            stopped = await self._stop_environment_locked(db_session, environment)
+        if on_busy == "cancel":
+            self._resume_sessions_parked_meanwhile(db_session, env_id)
+        return stopped
+
+    @staticmethod
+    def _resume_sessions_parked_meanwhile(db_session: Session, env_id: UUID) -> None:
+        """Bring the environment up again for messages sent during a user's stop.
+
+        They were parked behind the bring-up that the stop cancelled, so nothing
+        else delivers them. Call it after the lock is released.
+        """
+        from app.services.sessions.session_service import SessionService
+
+        SessionService.resume_parked_sessions(db_session, env_id)
+
+    async def _stop_environment_locked(
+        self,
+        db_session: Session,
+        environment: AgentEnvironment,
         update_status: bool = True
     ) -> bool:
-        """Stop the environment (audited ``stop``; see the impl)."""
+        """``stop_environment`` for a caller that holds the lock.
+
+        Once begun it runs to its end, even if the calling task is cancelled.
+        """
         async with audited_operation(environment, None, ACTION_STOP):
-            return await self._stop_environment_unaudited(
-                db_session, environment, update_status=update_status
+            return await run_to_end(
+                self._stop_environment_unaudited(
+                    db_session, environment, update_status=update_status
+                )
             )
 
     async def _stop_environment_unaudited(
@@ -1659,9 +1931,12 @@ class EnvironmentLifecycleManager:
         Args:
             db_session: Database session
             environment: Environment instance
-            update_status: When True (default) persist ``status="stopped"`` after
-                the container stops. The rebuild path passes ``False`` so the
-                in-progress ``"rebuilding"`` status is not clobbered — otherwise a
+            update_status: When True (default) persist ``status="stopped"``
+                before the container stops: until it exits it still answers
+                health checks, so a request that read ``running`` would be sent
+                to a dying container. Not written again afterwards, so it cannot
+                overwrite the status of a later operation. The rebuild path
+                passes ``False`` so the in-progress ``"rebuilding"`` status is not clobbered — otherwise a
                 status poll landing during the rebuild window would flip the UI to
                 "stopped" until the env comes back online. The error path still
                 stamps ``"error"`` regardless of this flag.
@@ -1671,13 +1946,13 @@ class EnvironmentLifecycleManager:
         """
         try:
             logger.info(f"Stopping environment {environment.id}")
-            adapter = self.get_adapter(environment)
-            await adapter.stop()
-
             if update_status:
                 _set_status(environment, "stopped", "Environment stopped")
                 db_session.add(environment)
                 db_session.commit()
+
+            adapter = self.get_adapter(environment)
+            await adapter.stop()
 
             logger.info(f"Environment {environment.id} stopped successfully")
             return True
@@ -1693,11 +1968,52 @@ class EnvironmentLifecycleManager:
     async def suspend_environment(
         self,
         db_session: Session,
+        environment: AgentEnvironment,
+        *,
+        still_due: Callable[[AgentEnvironment], bool] | None = None,
+    ) -> bool:
+        """Suspend the environment (audited ``suspend``; see the impl).
+
+        Args:
+            still_due: Required for every automatic suspend. The suspend then
+                never waits for the environment's lock, and happens only if the
+                refreshed row is ``running`` and ``still_due`` accepts it.
+                Without it this is a user's own suspend, which cancels a running
+                bring-up or rebuild.
+
+        Returns:
+            True if suspended, False if it was no longer due (nothing written,
+            no audit row).
+
+        Raises:
+            EnvironmentBusy: another operation holds the environment (for a
+                user's suspend: one that cannot be cancelled).
+        """
+        on_busy: OnBusy = "cancel" if still_due is None else "skip"
+        env_id = environment.id
+        async with self.exclusive(db_session, environment, "suspend", on_busy):
+            if still_due is not None and (
+                environment.status != "running" or not still_due(environment)
+            ):
+                return False
+            suspended = await self._suspend_environment_locked(db_session, environment)
+        if still_due is None:
+            self._resume_sessions_parked_meanwhile(db_session, env_id)
+        return suspended
+
+    async def _suspend_environment_locked(
+        self,
+        db_session: Session,
         environment: AgentEnvironment
     ) -> bool:
-        """Suspend the environment (audited ``suspend``; see the impl)."""
+        """``suspend_environment`` for a caller that holds the lock.
+
+        Once begun it runs to its end, even if the calling task is cancelled.
+        """
         async with audited_operation(environment, None, ACTION_SUSPEND):
-            return await self._suspend_environment_unaudited(db_session, environment)
+            return await run_to_end(
+                self._suspend_environment_unaudited(db_session, environment)
+            )
 
     async def _suspend_environment_unaudited(
         self,
@@ -1713,6 +2029,9 @@ class EnvironmentLifecycleManager:
         indicating it will be automatically reactivated when needed.
         The container can be quickly restarted without rebuilding.
 
+        The status is written before the container stops and not again after it,
+        for the reasons given in ``_stop_environment_unaudited``.
+
         Args:
             db_session: Database session
             environment: Environment instance
@@ -1722,12 +2041,12 @@ class EnvironmentLifecycleManager:
         """
         try:
             logger.info(f"Suspending environment {environment.id}")
-            adapter = self.get_adapter(environment)
-            await adapter.stop()
-
             _set_status(environment, "suspended", "Environment suspended due to inactivity")
             db_session.add(environment)
             db_session.commit()
+
+            adapter = self.get_adapter(environment)
+            await adapter.stop()
 
             logger.info(f"Environment {environment.id} suspended successfully")
             return True
@@ -1750,19 +2069,57 @@ class EnvironmentLifecycleManager:
     ) -> bool:
         """Wake a suspended environment (audited ``wake``; see the impl).
 
-        Waits for any other start or wake of the same environment, and returns
-        True without a second bring-up when it is ``running`` by then and its
-        container is still there.
+        Waits for any other holder of the environment's lock, and returns True
+        without a second bring-up when it is ``running`` by then and its
+        container is still there. Can be cancelled like ``start_environment``.
         """
-        async with self._exclusive_bring_up(db_session, environment):
-            if not await self._is_already_up(environment):
-                async with audited_operation(environment, agent, ACTION_WAKE):
-                    return await self._activate_suspended_environment_unaudited(
-                        db_session, environment, agent, emit_events=emit_events
-                    )
-        return await self._reuse_running_environment(
+        await self.wake_environment(
             db_session, environment, agent, emit_events=emit_events
         )
+        return True
+
+    async def wake_environment(
+        self,
+        db_session: Session,
+        environment: AgentEnvironment,
+        agent: Agent,
+        emit_events: bool = True
+    ) -> bool:
+        """``activate_suspended_environment`` that tells who did it.
+
+        Returns:
+            True if this call brought the environment up, False if another
+            request already had.
+        """
+        async with self.exclusive(db_session, environment, "wake") as holder:
+            if not await self._is_already_up(environment):
+                await self._run_bring_up(
+                    db_session,
+                    environment,
+                    agent,
+                    holder,
+                    self._activate_suspended_environment_locked(
+                        db_session, environment, agent, emit_events=emit_events
+                    ),
+                    emit_failure=emit_events,
+                )
+                return True
+            self._record_use(db_session, environment)
+        await self._announce_reuse(environment, agent, emit_events=emit_events)
+        return False
+
+    async def _activate_suspended_environment_locked(
+        self,
+        db_session: Session,
+        environment: AgentEnvironment,
+        agent: Agent,
+        emit_events: bool = True
+    ) -> bool:
+        """``activate_suspended_environment`` for a caller that holds the lock."""
+        async with audited_operation(environment, agent, ACTION_WAKE):
+            return await self._activate_suspended_environment_unaudited(
+                db_session, environment, agent, emit_events=emit_events
+            )
 
     async def _activate_suspended_environment_unaudited(
         self,
@@ -1834,25 +2191,28 @@ class EnvironmentLifecycleManager:
                 )
                 image_changed = True
             template_dir = self.templates_dir / environment.env_name
-            # Always: the compose template is not part of the image hash, so a
-            # compose-only change (e.g. a new env var) must still reach the env.
-            await self._overwrite_infra_files(template_dir, instance_dir)
+            # One piece for a cancel: the image tag is stamped before the core it
+            # needs is replaced.
+            with no_cancel(environment.id):
+                # Always: the compose template is not part of the image hash, so a
+                # compose-only change (e.g. a new env var) must still reach the env.
+                await self._overwrite_infra_files(template_dir, instance_dir)
 
-            self._update_environment_config(db_session, instance_dir, environment, agent, image_tag=image_tag)
-            db_session.add(environment)
-            db_session.commit()
-
-            if image_changed:
-                # Same as start: record the new image's baked versions first.
-                await self._record_image_manifest(
-                    db_session, environment, image_tag, image_changed=True
-                )
-                # Same as start: image and core move together. The container
-                # is recreated, so it needs the new-container setup below.
-                _touch_progress(environment, "Template image changed; replacing core files...")
+                self._update_environment_config(db_session, instance_dir, environment, agent, image_tag=image_tag)
                 db_session.add(environment)
                 db_session.commit()
-                await self._replace_core(db_session, environment, agent, instance_dir, template_dir)
+
+                if image_changed:
+                    # Same as start: record the new image's baked versions first.
+                    await self._record_image_manifest(
+                        db_session, environment, image_tag, image_changed=True
+                    )
+                    # Same as start: image and core move together. The container
+                    # is recreated, so it needs the new-container setup below.
+                    _touch_progress(environment, "Template image changed; replacing core files...")
+                    db_session.add(environment)
+                    db_session.commit()
+                    await self._replace_core(db_session, environment, agent, instance_dir, template_dir)
 
             # Get adapter
             adapter = self.get_adapter(environment)
@@ -1965,13 +2325,55 @@ class EnvironmentLifecycleManager:
         self,
         db_session: Session,
         environment: AgentEnvironment,
-        agent: Agent
+        agent: Agent,
+        *,
+        reuse_if_running: bool = False,
+        only_if_running: bool = False,
+        on_busy: OnBusy = "wait",
     ) -> bool:
-        """Restart environment: stop + start, recorded as steps of one op."""
+        """Restart environment: stop + start, recorded as steps of one op.
+
+        Holds the environment's lock across both, and decides on the row as
+        refreshed under it. Can be cancelled like ``start_environment``.
+
+        Args:
+            reuse_if_running: Error recovery: when another request has already
+                brought the environment up, use that instead of restarting it.
+            only_if_running: Restart to apply changes: an environment that is
+                no longer ``running`` picks them up on its next start.
+            on_busy: ``cancel`` for a user's own restart.
+
+        Returns:
+            True if the environment was restarted or reused, False if
+            ``only_if_running`` found nothing to do.
+        """
+        async with self.exclusive(db_session, environment, "restart", on_busy) as holder:
+            if only_if_running and environment.status != "running":
+                return False
+            reused = reuse_if_running and await self._is_already_up(environment)
+            if not reused:
+                await self._run_bring_up(
+                    db_session,
+                    environment,
+                    agent,
+                    holder,
+                    self._restart_environment_locked(db_session, environment, agent),
+                )
+            self._record_use(db_session, environment)
+        if reused:
+            return await self._announce_reuse(environment, agent)
+        return True
+
+    async def _restart_environment_locked(
+        self,
+        db_session: Session,
+        environment: AgentEnvironment,
+        agent: Agent,
+    ) -> None:
+        """``restart_environment`` for a caller that holds the lock."""
         async with audited_operation(environment, agent, ACTION_RESTART):
-            await self.stop_environment(db_session, environment)
-            await self.start_environment(db_session, environment, agent)
-            return True
+            await self._stop_environment_locked(db_session, environment)
+            await self._start_environment_locked(db_session, environment, agent)
 
     async def _overwrite_infra_files(self, template_dir: Path, instance_dir: Path) -> None:
         """Copy infra files (docker-compose.template.yml) from the template and
@@ -1998,8 +2400,6 @@ class EnvironmentLifecycleManager:
         agent: Agent,
         instance_dir: Path,
         template_dir: Path,
-        *,
-        start_container: bool = False,
     ) -> None:
         """Replace the instance's ``/app/core`` from ``app_core_base`` and
         regenerate the SDK files that live inside it.
@@ -2010,23 +2410,22 @@ class EnvironmentLifecycleManager:
         (a new image under an old core would run the wrong engine adapter).
 
         The adapter removes the container (``docker compose down``, volumes
-        kept), so the caller must treat the next ``up`` as a NEW container.
-        ``start_container`` is the rebuild's ``was_running``; start/activate
-        pass False and bring the container up themselves.
+        kept), so the caller must treat the next ``up`` as a NEW container and
+        run it itself.
         """
         adapter = self.get_adapter(environment)
         template_core_dir = self.templates_dir / APP_CORE_BASE_DIR_NAME / "core"
         if not template_core_dir.exists():
             raise FileNotFoundError(f"Shared app_core_base directory not found: {template_core_dir}")
 
-        # Adapter does: down, update core files, optionally up. The image is
+        # Adapter does: down, update core files. The image is
         # built by TemplateImageService and infra files are overwritten by the
         # caller (before compose regeneration), so pass an empty list here.
         await adapter.rebuild(
             template_dir=template_dir,
             template_core_dir=template_core_dir,
             rebuild_overwrite_files=[],
-            was_running=start_container
+            was_running=False
         )
         await self._stamp_core_version(environment, template_core_dir)
         # The replaced core carries the `cinna` task tools (see create),
@@ -2291,17 +2690,59 @@ class EnvironmentLifecycleManager:
         self,
         db_session: Session,
         environment: AgentEnvironment,
-        agent: Agent
+        agent: Agent,
+        *,
+        on_busy: OnBusy = "wait",
     ) -> RebuildOutcome:
-        """Rebuild the environment (audited ``rebuild``; see the impl)."""
+        """Rebuild the environment (audited ``rebuild``; see the impl).
+
+        Can be cancelled like ``start_environment``.
+
+        Args:
+            on_busy: ``cancel`` for a user's own rebuild: it cancels a running
+                bring-up, and then starts the container, as that was wanted.
+        """
+        env_id = environment.id
+        async with self.exclusive(db_session, environment, "rebuild", on_busy) as holder:
+            outcome = await self._run_bring_up(
+                db_session,
+                environment,
+                agent,
+                holder,
+                self._rebuild_environment_locked(
+                    db_session, environment, agent, bring_up=holder.interrupted
+                ),
+            )
+            if outcome.was_running:
+                self._record_use(db_session, environment)
+        if not outcome.was_running:
+            # Nothing else starts it for the sessions that arrived meanwhile.
+            from app.services.sessions.session_service import SessionService
+
+            SessionService.resume_parked_sessions(db_session, env_id)
+        return outcome
+
+    async def _rebuild_environment_locked(
+        self,
+        db_session: Session,
+        environment: AgentEnvironment,
+        agent: Agent,
+        *,
+        bring_up: bool = False,
+    ) -> RebuildOutcome:
+        """``rebuild_environment`` for a caller that holds the lock."""
         async with audited_operation(environment, agent, ACTION_REBUILD):
-            return await self._rebuild_environment_unaudited(db_session, environment, agent)
+            return await self._rebuild_environment_unaudited(
+                db_session, environment, agent, bring_up=bring_up
+            )
 
     async def _rebuild_environment_unaudited(
         self,
         db_session: Session,
         environment: AgentEnvironment,
-        agent: Agent
+        agent: Agent,
+        *,
+        bring_up: bool = False,
     ) -> RebuildOutcome:
         """
         Rebuild environment with updated core files while preserving workspace.
@@ -2318,10 +2759,15 @@ class EnvironmentLifecycleManager:
         7. Setup new container (install packages, etc.)
         8. Syncs dynamic data (prompts and credentials)
 
+        A container that is not started again leaves a ``suspended`` environment
+        ``suspended``, any other ``stopped``.
+
         Args:
             db_session: Database session
             environment: Environment instance
             agent: Agent instance
+            bring_up: Start the container even if it is not running now; counts
+                as ``was_running``
 
         Returns:
             A :class:`RebuildOutcome` carrying ``was_running``. It is handed out
@@ -2335,7 +2781,8 @@ class EnvironmentLifecycleManager:
         try:
             # Check current status
             current_status = await self.get_status(environment)
-            was_running = current_status == "running"
+            was_running = bring_up or current_status == "running"
+            idle_status = "suspended" if environment.status == "suspended" else "stopped"
 
             logger.info(f"Rebuilding environment {environment.id} (was_running={was_running})")
 
@@ -2364,11 +2811,11 @@ class EnvironmentLifecycleManager:
             )
 
             # Stop if running. Keep the persisted status as "rebuilding" — passing
-            # update_status=False prevents stop_environment from committing
+            # update_status=False prevents the stop from committing
             # "stopped", which a status poll could otherwise catch and surface in
             # the UI mid-rebuild (the status flips to "stopped" then back online).
             if was_running:
-                await self.stop_environment(
+                await self._stop_environment_locked(
                     db_session, environment, update_status=False
                 )
                 # Re-assert the in-progress status: adapter.stop() can take many
@@ -2397,41 +2844,48 @@ class EnvironmentLifecycleManager:
             image_tag = await template_image_service.ensure_template_image(environment.env_name)
             logger.info(f"Template image ready for rebuild: {image_tag}")
 
-            # Overwrite infra files from template (docker-compose.template.yml) and clean up
-            # legacy build files (Dockerfile/pyproject.toml/uv.lock) that are no longer used.
-            # This must happen BEFORE _update_environment_config so compose regeneration reads
-            # the updated template.
-            await self._overwrite_infra_files(template_dir, instance_dir)
+            # One piece for a cancel, as in start.
+            with no_cancel(environment.id):
+                # Overwrite infra files from template (docker-compose.template.yml) and clean up
+                # legacy build files (Dockerfile/pyproject.toml/uv.lock) that are no longer used.
+                # This must happen BEFORE _update_environment_config so compose regeneration reads
+                # the updated template.
+                await self._overwrite_infra_files(template_dir, instance_dir)
 
-            # Update configuration files (generates new auth token, docker-compose.yml, .env)
-            _touch_progress(environment, "Updating configuration files...")
-            db_session.add(environment)
-            db_session.commit()
+                # Update configuration files (generates new auth token, docker-compose.yml, .env)
+                _touch_progress(environment, "Updating configuration files...")
+                db_session.add(environment)
+                db_session.commit()
 
-            # Read before _update_environment_config stamps the new tag.
-            image_changed = image_tag != environment.current_image_tag
-            self._update_environment_config(db_session, instance_dir, environment, agent, image_tag=image_tag)
-            db_session.add(environment)  # Save updated config with new auth token
-            db_session.commit()
+                # Read before _update_environment_config stamps the new tag.
+                image_changed = image_tag != environment.current_image_tag
+                self._update_environment_config(db_session, instance_dir, environment, agent, image_tag=image_tag)
+                db_session.add(environment)  # Save updated config with new auth token
+                db_session.commit()
 
-            # Record the image's baked versions without a running env-core: a
-            # stopped env stays on this record; a running one is re-read live
-            # after the restart below.
-            await self._record_image_manifest(
-                db_session, environment, image_tag, image_changed=image_changed
-            )
+                # Record the image's baked versions without a running env-core: a
+                # stopped env stays on this record; a running one is re-read live
+                # after the restart below.
+                await self._record_image_manifest(
+                    db_session, environment, image_tag, image_changed=image_changed
+                )
 
-            # Update status
-            _touch_progress(environment, "Updating core files and recreating container...")
-            db_session.add(environment)
-            db_session.commit()
+                # Update status
+                _touch_progress(environment, "Updating core files...")
+                db_session.add(environment)
+                db_session.commit()
 
-            # Replace /app/core and regenerate the files that live in it
-            # (does: down, update core files, optionally up).
-            await self._replace_core(
-                db_session, environment, agent, instance_dir, template_dir,
-                start_container=was_running,
-            )
+                # Replace /app/core and regenerate the files that live in it
+                # (does: down, update core files).
+                await self._replace_core(
+                    db_session, environment, agent, instance_dir, template_dir
+                )
+
+            if was_running:
+                _touch_progress(environment, "Starting container...")
+                db_session.add(environment)
+                db_session.commit()
+                await self.get_adapter(environment).start()
 
             # Record successful rebuild timestamp (used by admin console)
             environment.last_build_at = datetime.now(UTC)
@@ -2487,7 +2941,7 @@ class EnvironmentLifecycleManager:
                 )
                 logger.info(f"Emitted ENVIRONMENT_ACTIVATED event for rebuilt environment {environment.id}")
             else:
-                _set_status(environment, "stopped", "Environment rebuilt successfully")
+                _set_status(environment, idle_status, "Environment rebuilt successfully")
                 db_session.add(environment)
                 db_session.commit()
 
@@ -2498,7 +2952,7 @@ class EnvironmentLifecycleManager:
                     meta={
                         "environment_id": str(environment.id),
                         "agent_id": str(agent.id),
-                        "status": "stopped",
+                        "status": idle_status,
                     }
                 )
 
@@ -2571,11 +3025,14 @@ class EnvironmentLifecycleManager:
         adapter = self.get_adapter(environment)
         return await adapter.get_logs(lines=lines, follow=False)
 
-    async def delete_environment_instance(
+    async def _delete_environment_instance_locked(
         self,
         environment: AgentEnvironment
     ) -> bool:
-        """Delete the environment instance (audited ``delete``; see the impl)."""
+        """Delete the environment instance (audited ``delete``; see the impl).
+
+        For a caller that holds the lock.
+        """
         async with audited_operation(environment, None, ACTION_DELETE):
             return await self._delete_environment_instance_unaudited(environment)
 
@@ -2598,6 +3055,10 @@ class EnvironmentLifecycleManager:
 
         Returns:
             True if deletion successful
+
+        Raises:
+            ContainerRemovalError: the container may still exist. The directory
+                and the port are kept.
         """
         # Delete container and all associated resources (docker-compose down -v)
         try:
@@ -2605,10 +3066,12 @@ class EnvironmentLifecycleManager:
             await capture_pre_removal_tail(
                 current_env_action().operation_id, adapter, environment.id
             )
-            await adapter.delete()
+            # To its end for the same reason as a stop: the daemon goes on anyway.
+            await run_to_end(adapter.delete())
         except Exception as e:
-            # Log error but continue with directory cleanup
-            logger.warning(f"Failed to delete container resources for {environment.id}: {e}")
+            raise ContainerRemovalError(
+                f"Container agent-{environment.id} could not be removed: {e}"
+            ) from e
 
         # Remove instance directory (run in thread pool to avoid blocking)
         instance_dir = self.instances_dir / str(environment.id)
@@ -2624,16 +3087,31 @@ class EnvironmentLifecycleManager:
 
         return True
 
-    async def discard_instance(self, env_id: UUID) -> None:
-        """Remove what a build left for an environment whose row is gone.
+    async def discard_instance(self, env_id: UUID, *, on_busy: OnBusy = "wait") -> None:
+        """Remove the container and folder of an environment whose row is gone.
 
         The row (and with it the env config) no longer exists, so the adapter
         is resolved from a transient stand-in carrying only the id; a
         placeholder port keeps ``get_adapter`` from allocating one.
+
+        For background work only, it can wait long. ``on_busy`` is ``cancel``
+        when the user deleted the agent or the account; a holder that cannot be
+        cancelled (an update) is then waited for as well, since it could still
+        start the container.
         """
         stand_in = AgentEnvironment(id=env_id, type="docker", config={"port": 0})
-        async with audited_operation(stand_in, None, ACTION_DISCARD):
-            await self.delete_environment_instance(stand_in)
+
+        async def discard(mode: OnBusy) -> None:
+            async with (
+                bring_up_lock(env_id, "delete", mode),
+                audited_operation(stand_in, None, ACTION_DISCARD),
+            ):
+                await self._delete_environment_instance_locked(stand_in)
+
+        try:
+            await discard(on_busy)
+        except EnvironmentBusy:
+            await discard("wait")
 
     # === Helper Methods ===
 

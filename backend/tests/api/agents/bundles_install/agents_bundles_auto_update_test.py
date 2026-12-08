@@ -37,10 +37,15 @@ in ``tests/utils/bundle.py`` poke these two columns directly, mirroring the
 documented DB-seam helpers already established in ``tests/utils/environment.py``
 (``set_environment_status``) for state the API cannot otherwise produce.
 """
+import uuid
+from unittest.mock import patch
+
+import pytest
 from fastapi.testclient import TestClient
 from sqlmodel import Session
 
 from app.core.config import settings
+from app.services.environments import bring_up_lock
 from tests.utils.agent import create_agent_via_api
 from tests.utils.background_tasks import drain_tasks
 from tests.utils.bundle import (
@@ -486,3 +491,70 @@ def test_check_updates_returns_release_notes_and_published_at(
     assert check_after["installed_revision_number"] == 2
     assert check_after["latest_release_notes"] == "Fixed the frobnicator"
     assert check_after["latest_published_at"] == check["latest_published_at"]
+
+
+# ── Environment lock ───────────────────────────────────────────────────────
+
+
+def test_sweep_skips_busy_env_without_marking_it_failed(
+    client: TestClient,
+    superuser_token_headers: dict[str, str],
+    db: Session,
+) -> None:
+    """
+    1. The install failed long ago (backoff over); its env is held by a wake when
+       revision 2 is published: skipped, still pending.
+    2. The env is free when revision 3 is published: applied at once, so the skip
+       did not start another backoff.
+    """
+    publisher, install, consumer_headers = _setup_consumer_install(
+        client, superuser_token_headers
+    )
+    install_id, env_id = install["id"], install["active_environment_id"]
+    set_update_mode(client, consumer_headers, install_id, "automatic")
+    set_environment_status(db, env_id, "suspended")
+    stamp_install_update_failure(
+        db, install_id, hours_ago=settings.BUNDLE_AUTO_UPDATE_RETRY_BACKOFF_HOURS + 1
+    )
+
+    # ── Phase 1: busy ─────────────────────────────────────────────────────
+    waking = {uuid.UUID(env_id): bring_up_lock.Holder("wake")}
+    with patch.dict(bring_up_lock._held, waking):
+        _publish(client, superuser_token_headers, publisher["id"], notes="v2")
+    skipped = _get_agent(client, consumer_headers, install_id)
+    assert skipped["installed_revision_number"] == 1
+    assert skipped["pending_update"] is True
+
+    # ── Phase 2: free ─────────────────────────────────────────────────────
+    _publish(client, superuser_token_headers, publisher["id"], notes="v3")
+    updated = _get_agent(client, consumer_headers, install_id)
+    assert updated["installed_revision_number"] == 3
+    assert updated["last_update_status"] == "synced"
+
+
+@pytest.mark.parametrize("status", ["running", "suspended"])
+def test_apply_update_replaces_the_workspace_under_the_lock(
+    client: TestClient,
+    superuser_token_headers: dict[str, str],
+    db: Session,
+    status: str,
+) -> None:
+    """Also for an env that is not running: a wake could start on half the files."""
+    publisher, install, consumer_headers = _setup_consumer_install(
+        client, superuser_token_headers
+    )
+    env_id = install["active_environment_id"]
+    _publish(client, superuser_token_headers, publisher["id"], notes="v2")
+    set_environment_status(db, env_id, status)
+    kinds: list = []
+
+    with patch(
+        "app.services.environments.workspace_copy.replace_bundle_content",
+        lambda _snapshot, copied_id: kinds.append(bring_up_lock.holder_kind(copied_id)),
+    ):
+        r = client.post(f"{API}/agents/{install['id']}/apply-update", headers=consumer_headers)
+    assert r.status_code == 200, r.text
+    assert r.json()["installed_revision_number"] == 2
+    assert kinds == ["update"]
+    assert bring_up_lock.holder_kind(uuid.UUID(env_id)) is None
+    assert get_environment(client, consumer_headers, env_id)["status"] == status

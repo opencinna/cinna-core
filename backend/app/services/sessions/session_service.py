@@ -2194,6 +2194,7 @@ class SessionService:
                 env_was_suspended = environment.status == "suspended"
 
                 # Start activation in background
+                from app.services.environments.bring_up_lock import BringUpCancelled
                 from app.services.environments.environment_service import EnvironmentService
 
                 async def _start_with_fresh_session():
@@ -2206,23 +2207,28 @@ class SessionService:
                             return False
 
                         lifecycle_manager = EnvironmentService.get_lifecycle_manager()
-                        with env_action_default(trigger=TRIGGER_SESSION_AUTOWAKE, actor_type=ACTOR_USER, actor_user_id=fresh_agent.owner_id):
-                            if env_was_suspended:
-                                # Use optimized activation for suspended environments
-                                return await lifecycle_manager.activate_suspended_environment(
-                                    db_session=fresh_db,
-                                    environment=fresh_env,
-                                    agent=fresh_agent,
-                                    emit_events=True
-                                )
-                            else:
-                                # Use full start for stopped environments
-                                return await lifecycle_manager.start_environment(
-                                    db_session=fresh_db,
-                                    environment=fresh_env,
-                                    agent=fresh_agent,
-                                    reuse_if_running=True,
-                                )
+                        try:
+                            with env_action_default(trigger=TRIGGER_SESSION_AUTOWAKE, actor_type=ACTOR_USER, actor_user_id=fresh_agent.owner_id):
+                                if env_was_suspended:
+                                    # Use optimized activation for suspended environments
+                                    return await lifecycle_manager.activate_suspended_environment(
+                                        db_session=fresh_db,
+                                        environment=fresh_env,
+                                        agent=fresh_agent,
+                                        emit_events=True
+                                    )
+                                else:
+                                    # Use full start for stopped environments
+                                    return await lifecycle_manager.start_environment(
+                                        db_session=fresh_db,
+                                        environment=fresh_env,
+                                        agent=fresh_agent,
+                                        reuse_if_running=True,
+                                    )
+                        except BringUpCancelled as e:
+                            # The operation that cancelled it also settles the parked sessions.
+                            logger.info(f"Start of environment {environment_id_for_activation}: {e}")
+                            return False
 
                 create_task_with_error_logging(
                     bind_env_action_context(_start_with_fresh_session()),
@@ -2247,6 +2253,12 @@ class SessionService:
 
                 # Expiring OAuth credentials are refreshed by
                 # SessionStreamProcessor._process_inner right before streaming.
+
+                # The session row shows the stream only once it has begun; until
+                # then this keeps an automatic suspend away.
+                environment.last_activity_at = datetime.now(UTC)
+                db.add(environment)
+                db.commit()
 
                 # Environment is ready - start streaming in background
                 # The actual streaming will be done by process_pending_messages
@@ -2589,12 +2601,15 @@ class SessionService:
 
             lifecycle_manager = EnvironmentService.get_lifecycle_manager()
 
-            # Restart the environment (stop + start) to recover from error state
+            # Restart the environment (stop + start) to recover from error state.
+            # Concurrent requests land here together: the first one restarts,
+            # the others wait for it and reuse the result.
             with env_action_default(trigger=TRIGGER_SESSION_AUTOWAKE, actor_type=ACTOR_USER, actor_user_id=agent.owner_id):
                 await lifecycle_manager.restart_environment(
                     db_session=db,
                     environment=environment,
-                    agent=agent
+                    agent=agent,
+                    reuse_if_running=True,
                 )
 
         # Refresh and verify
@@ -2725,38 +2740,103 @@ class SessionService:
 
             logger.info(f"Processing ENVIRONMENT_ACTIVATED event for environment {environment_id}")
 
-            # Find all sessions with pending messages for this environment
             with create_session() as db:
-                sessions_with_pending = db.exec(
-                    select(Session).where(
-                        Session.environment_id == UUID(environment_id),
-                        Session.interaction_status == "pending_stream"
-                    )
-                ).all()
-
-                session_ids = [session.id for session in sessions_with_pending]
-
-            logger.info(f"Found {len(session_ids)} sessions with pending_stream for environment {environment_id}")
-
-            # Process each session by calling initiate_stream
-            # NOTE: We call initiate_stream as a coroutine but don't await it directly
-            # because it creates background tasks. Awaiting would cause task cancellation.
-            for session_id in session_ids:
-                try:
-                    # Create a task for initiate_stream to prevent parent context cancellation
-                    create_task_with_error_logging(
-                        SessionService.initiate_stream(
-                            session_id=session_id,
-                            get_fresh_db_session=create_session
-                        ),
-                        task_name=f"initiate_stream_{session_id}"
-                    )
-                    logger.info(f"Initiated stream for session {session_id}")
-                except Exception as e:
-                    logger.error(f"Error initiating stream for session {session_id}: {e}", exc_info=True)
+                SessionService.resume_parked_sessions(db, UUID(environment_id))
 
         except Exception as e:
             logger.error(f"Error handling ENVIRONMENT_ACTIVATED event: {e}", exc_info=True)
+
+    @staticmethod
+    def parked_session_ids(db_session: DBSession, environment_id: UUID) -> list[UUID]:
+        """Sessions whose messages wait for this environment to come up."""
+        return list(
+            db_session.exec(
+                select(Session.id).where(
+                    Session.environment_id == environment_id,
+                    Session.interaction_status == "pending_stream",
+                )
+            ).all()
+        )
+
+    @staticmethod
+    def parked_sessions(
+        db_session: DBSession, environment_id: UUID
+    ) -> dict[UUID, int]:
+        """The parked sessions with their number of pending messages."""
+        rows = db_session.exec(
+            select(Session.id, Session.pending_messages_count).where(
+                Session.environment_id == environment_id,
+                Session.interaction_status == "pending_stream",
+            )
+        ).all()
+        return dict(rows)
+
+    @staticmethod
+    def has_active_session(db_session: DBSession, environment_id: UUID) -> bool:
+        """Whether a session streams on this environment or waits for it."""
+        return (
+            db_session.exec(
+                select(Session.id)
+                .where(
+                    Session.environment_id == environment_id,
+                    Session.interaction_status.in_(("running", "pending_stream")),
+                )
+                .limit(1)
+            ).first()
+            is not None
+        )
+
+    @staticmethod
+    def resume_parked_sessions(db_session: DBSession, environment_id: UUID) -> None:
+        """Process the pending messages of the environment's parked sessions.
+
+        ``initiate_stream`` starts the environment first if it is not running.
+        """
+        session_ids = SessionService.parked_session_ids(db_session, environment_id)
+        logger.info(f"Found {len(session_ids)} sessions with pending_stream for environment {environment_id}")
+
+        # NOTE: We call initiate_stream as a coroutine but don't await it directly
+        # because it creates background tasks. Awaiting would cause task cancellation.
+        for session_id in session_ids:
+            try:
+                # Create a task for initiate_stream to prevent parent context cancellation
+                create_task_with_error_logging(
+                    SessionService.initiate_stream(
+                        session_id=session_id,
+                        get_fresh_db_session=create_session
+                    ),
+                    task_name=f"initiate_stream_{session_id}"
+                )
+                logger.info(f"Initiated stream for session {session_id}")
+            except Exception as e:
+                logger.error(f"Error initiating stream for session {session_id}: {e}", exc_info=True)
+
+    @staticmethod
+    async def unpark_sessions(db_session: DBSession, parked: dict[UUID, int]) -> None:
+        """Set those of the sessions idle that are still parked, and tell the UI.
+
+        Their messages stay pending and go out with the session's next message.
+        ``parked`` is an earlier ``parked_sessions``; a session that got another
+        message since then stays parked.
+        """
+        sessions = db_session.exec(
+            select(Session).where(
+                Session.id.in_(parked),
+                Session.interaction_status == "pending_stream",
+            )
+        ).all()
+        unparked = []
+        for session in sessions:
+            if session.pending_messages_count > parked[session.id]:
+                continue
+            session.interaction_status = ""
+            session.streaming_started_at = None
+            session.updated_at = datetime.now(UTC)
+            db_session.add(session)
+            unparked.append((session.id, session.user_id))
+        db_session.commit()
+        for session_id, user_id in unparked:
+            await SessionService.emit_interaction_status_cleared(session_id, user_id)
 
     @staticmethod
     def set_session_metadata_flag(

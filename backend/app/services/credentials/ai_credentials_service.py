@@ -1542,13 +1542,16 @@ class AICredentialsService:
 
 async def _restart_environment_background(env_id: uuid.UUID) -> None:
     """Restart one environment on its own session so ``.env`` is regenerated
-    without a released AI credential (D10). Failures are logged, not raised."""
+    without a released AI credential (D10). Skipped if it is no longer running:
+    the next start regenerates ``.env`` anyway. Failures are logged, not raised."""
     from app.core.db import create_session
     from app.services.environments.environment_service import EnvironmentService
 
     try:
         with create_session() as bg_session:
-            await EnvironmentService.restart_environment(bg_session, env_id)
+            await EnvironmentService.restart_environment(
+                bg_session, env_id, only_if_running=True
+            )
     except Exception:
         logger.exception(
             "Restart after AI credential release failed for environment %s", env_id

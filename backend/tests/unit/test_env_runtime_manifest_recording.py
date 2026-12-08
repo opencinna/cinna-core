@@ -83,7 +83,7 @@ def _manager(tmp_path, adapter) -> EnvironmentLifecycleManager:
     mgr._setup_new_container = AsyncMock()  # type: ignore[method-assign]
     mgr._sync_dynamic_data = AsyncMock()  # type: ignore[method-assign]
     mgr._clear_critical_state = AsyncMock()  # type: ignore[method-assign]
-    mgr.stop_environment = AsyncMock(return_value=True)  # type: ignore[method-assign]
+    mgr._stop_environment_locked = AsyncMock(return_value=True)  # type: ignore[method-assign]
     return mgr
 
 

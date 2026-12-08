@@ -87,21 +87,14 @@ class UserDataCleanupService:
             TRIGGER_USER_CLEANUP,
         )
 
-        lifecycle = EnvironmentService.get_lifecycle_manager()
         for env_id in cleanup.environment_ids:
-            try:
-                with env_action_context(
-                    actor_type=ACTOR_SYSTEM,
-                    actor_user_id=None,
-                    actor_label=None,
-                    trigger=TRIGGER_USER_CLEANUP,
-                ):
-                    await lifecycle.discard_instance(env_id)
-            except Exception as e:
-                logger.warning(
-                    "Failed to remove environment %s of deleted user %s: %s",
-                    env_id, cleanup.user_id, e,
-                )
+            with env_action_context(
+                actor_type=ACTOR_SYSTEM,
+                actor_user_id=None,
+                actor_label=None,
+                trigger=TRIGGER_USER_CLEANUP,
+            ):
+                await EnvironmentService.discard_deleted_environment(env_id)
         user_dir = str(cleanup.user_id)
         await asyncio.to_thread(
             remove_data_subdir, settings.APP_DATA_STORAGE_DIR, user_dir, what="app-data"

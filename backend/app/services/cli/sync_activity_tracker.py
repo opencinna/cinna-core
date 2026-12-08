@@ -14,6 +14,7 @@ import asyncio
 import logging
 import uuid
 from datetime import UTC, datetime
+from functools import partial
 
 logger = logging.getLogger(__name__)
 
@@ -160,7 +161,8 @@ class SyncActivityTracker:
         Re-checks is_sync_warm before suspending — if a new connection arrived
         during the grace period, the suspend is skipped. An environment that is
         not due under the normal suspension rules (recent activity, always_on,
-        attached console, owner online) is left to the suspension scheduler.
+        attached console, owner online), or that another lifecycle operation is
+        working on, is left to the suspension scheduler.
         """
         try:
             await asyncio.sleep(SYNC_GRACE_PERIOD_SECONDS)
@@ -186,6 +188,7 @@ class SyncActivityTracker:
             from app.core.db import engine
             from app.models.agents.agent import Agent
             from app.models.environments.environment import AgentEnvironment
+            from app.services.environments.bring_up_lock import EnvironmentBusy
             from app.services.environments.environment_service import EnvironmentService
             from app.services.environments.environment_suspension_scheduler import (
                 is_due_for_suspension,
@@ -206,7 +209,7 @@ class SyncActivityTracker:
                     )
                     return
                 agent = db.get(Agent, env.agent_id)
-                if agent is None or not is_due_for_suspension(agent, env):
+                if agent is None or not is_due_for_suspension(db, agent, env):
                     logger.info(
                         f"SyncActivityTracker: env {environment_id} is not due for suspension, "
                         "leaving it to the scheduler"
@@ -225,10 +228,19 @@ class SyncActivityTracker:
                     actor_label=None,
                     trigger=TRIGGER_CLI_SYNC_IDLE,
                 ):
-                    await lifecycle_manager.suspend_environment(db_session=db, environment=env)
-                logger.info(
-                    f"SyncActivityTracker: env {environment_id} suspended after sync grace period"
-                )
+                    try:
+                        suspended = await lifecycle_manager.suspend_environment(
+                            db_session=db,
+                            environment=env,
+                            still_due=partial(is_due_for_suspension, db, agent),
+                        )
+                    except EnvironmentBusy as e:
+                        logger.debug(f"SyncActivityTracker: {e}, skipping suspend")
+                        return
+                if suspended:
+                    logger.info(
+                        f"SyncActivityTracker: env {environment_id} suspended after sync grace period"
+                    )
         except Exception as e:
             logger.error(
                 f"SyncActivityTracker: failed to suspend env {environment_id} after grace period: {e}",

@@ -3149,6 +3149,31 @@ class GitSourceService:
     ) -> None:
         """Apply a revision's snapshot onto the install's active env.
 
+        Waits for the environment's lock and holds it throughout, like
+        :meth:`InstallService.apply_update`.
+        """
+        async with InstallService.exclusive_active_environment(session, install) as env:
+            await GitSourceService._apply_revision_locked(
+                session,
+                install,
+                revision,
+                env,
+                bundle=bundle,
+                preserve_fields=preserve_fields,
+            )
+
+    @staticmethod
+    async def _apply_revision_locked(
+        session: Session,
+        install: Agent,
+        revision: AgentBundleRevision,
+        env: AgentEnvironment | None,
+        *,
+        bundle: AgentBundle,
+        preserve_fields: set[str] | None = None,
+    ) -> None:
+        """``_apply_revision_to_install`` for a caller that holds the lock of ``env``.
+
         Mirrors :meth:`InstallService.apply_update` (re-provision credentials →
         stop → ``replace_bundle_content`` → reset prompt-sync baselines → DB
         prompts from manifest → restart) but targets a specific git-imported
@@ -3178,10 +3203,6 @@ class GitSourceService:
         from app.services.environments.environment_service import EnvironmentService
         from app.services.environments.workspace_copy import replace_bundle_content
 
-        env = (
-            session.get(AgentEnvironment, install.active_environment_id)
-            if install.active_environment_id else None
-        )
         lifecycle = EnvironmentService.get_lifecycle_manager()
         was_running = env is not None and env.status == "running"
 
@@ -3194,7 +3215,7 @@ class GitSourceService:
         if was_running:
             try:
                 with env_action_default(trigger=TRIGGER_BUNDLE_GIT_APPLY):
-                    await lifecycle.stop_environment(session, env)
+                    await lifecycle._stop_environment_locked(session, env)
             except Exception as exc:  # noqa: BLE001
                 logger.warning(
                     "git pull: failed to stop env %s before update: %s — continuing",
@@ -3254,7 +3275,7 @@ class GitSourceService:
         if env is not None and was_running:
             try:
                 with env_action_default(trigger=TRIGGER_BUNDLE_GIT_APPLY):
-                    await lifecycle.start_environment(session, env, install)
+                    await lifecycle._start_environment_locked(session, env, install)
             except Exception as exc:  # noqa: BLE001
                 logger.warning(
                     "git pull: failed to restart env %s after update: %s",

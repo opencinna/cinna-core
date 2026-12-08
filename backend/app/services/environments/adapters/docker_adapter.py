@@ -233,33 +233,38 @@ class DockerEnvironmentAdapter(EnvironmentAdapter, LocalFilesAccessInterface):
         - Volumes
         - Networks
         - Orphaned containers
+
+        A successful ``down`` is not trusted: it misses a container that a killed
+        ``up`` is still creating. Raises when the container may still be there
+        after removing it by name.
         """
-        if not (self.env_dir / "docker-compose.yml").exists():
+        if (self.env_dir / "docker-compose.yml").exists():
+            try:
+                logger.info(f"Deleting container {self.container_name} and all resources")
+                # Use -v to remove volumes and --remove-orphans to clean up any orphaned containers
+                await self._run_compose_command(["down", "-v", "--remove-orphans"])
+            except Exception as e:
+                logger.warning(f"docker-compose down failed for {self.container_name}: {e}")
+        else:
             # The build never wrote the compose file (deleted mid-build, or a
             # half-removed instance dir): there is nothing for compose to take
-            # down. A container can still exist only in odd partial states, so
-            # remove it by name if it is there.
-            logger.info(
-                f"No docker-compose.yml for {self.container_name}; "
-                "removing the container by name if it exists"
-            )
-            try:
-                container = await asyncio.to_thread(self.get_container)
-                if container is not None:
-                    await asyncio.to_thread(container.remove, force=True, v=True)
-            except Exception as e:
-                logger.warning(f"Removing container {self.container_name} failed: {e}")
-            return True
+            # down, and a container exists only in odd partial states.
+            logger.info(f"No docker-compose.yml for {self.container_name}")
+        await asyncio.to_thread(self._force_remove_container)
+        logger.info(f"Container {self.container_name} deleted successfully")
+        return True
+
+    def _force_remove_container(self) -> None:
+        """Remove the container by name and check that it is gone. Blocking."""
+        container = self.get_container()
+        if container is None:
+            return
         try:
-            logger.info(f"Deleting container {self.container_name} and all resources")
-            # Use -v to remove volumes and --remove-orphans to clean up any orphaned containers
-            await self._run_compose_command(["down", "-v", "--remove-orphans"])
-            logger.info(f"Container {self.container_name} deleted successfully")
-            return True
+            container.remove(force=True, v=True)
         except Exception as e:
-            # Log error but don't fail - the container might already be gone
-            logger.warning(f"docker-compose down failed for {self.container_name}: {e}")
-            return True
+            logger.warning(f"Removing container {self.container_name} failed: {e}")
+        if self.get_container() is not None:
+            raise RuntimeError(f"Container {self.container_name} still exists")
 
     async def restart(self) -> bool:
         """Restart environment."""

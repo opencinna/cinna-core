@@ -78,15 +78,16 @@ The three workspace files sit at the top of `/app/workspace/` and are applied in
 5. Compose template overwritten from template dir; old core directory deleted, fresh core copied from shared `app_core_base`
 6. Knowledge base files synced from template (add/update only, no deletions)
 7. If was running: new container started with full setup (packages + dynamic data)
-8. Environment returns to previous state: `running` (with `ENVIRONMENT_ACTIVATED`) if it was running, otherwise `stopped`
+8. Environment returns to previous state: `running` (with `ENVIRONMENT_ACTIVATED`) if it was running, `suspended` stays `suspended`, otherwise `stopped`
+
+A rebuild you start while the environment is still starting cancels that start and ends with the environment running. If another rebuild is already running, the request is refused (409).
 
 ### 4. Environment Suspension (Automatic)
 
 1. Scheduler runs every 10 minutes, checks all `running` environments
 2. For each environment, checks against agent's configured inactivity threshold
 3. If inactive beyond threshold AND (user is offline OR environment is not the active one):
-   - Container stopped but NOT removed (`docker-compose stop`)
-   - Status set to `suspended`
+   - Status set to `suspended` first, then the container is stopped but NOT removed (`docker-compose stop`)
    - `ENVIRONMENT_SUSPENDED` WebSocket event sent to user
 
 ### 5. Environment Activation (From Suspended)
@@ -104,7 +105,7 @@ The three workspace files sit at the top of `/app/workspace/` and are applied in
 
 1. User clicks "Suspend" button on environment card
 2. Confirmation dialog shown
-3. Same process as automatic suspension
+3. Same process as automatic suspension, except that it cancels a start in progress instead of waiting for it (see [Concurrent Operations](#concurrent-operations))
 
 ### 7. Environment Health Monitoring (Automatic)
 
@@ -171,6 +172,7 @@ Each agent has a configurable inactivity threshold (agent-level setting, not per
 4. EITHER: user is offline (no active WebSocket) OR environment is not the active one for its agent
 5. `sync_active` is `false` — an active CLI sync WebSocket keeps the environment warm. When the last sync WebSocket disconnects, a grace period (default 5 minutes) starts; only after that elapses without a new connection or session does the environment become a suspension candidate. See [Cinna CLI Integration](../../application/cinna_cli_integration/cinna_cli_integration.md)
 6. No attached environment console — an open Logs or Terminal console marks the environment warm via `EnvConsoleActivityTracker.is_console_warm()`. Normal inactivity rules resume once the last console detaches. See [Agent Environment Console](./agent_env_console.md)
+7. No chat session is streaming on the environment or waiting for it to come up
 
 ### Activity Tracking
 
@@ -178,6 +180,7 @@ Each agent has a configurable inactivity threshold (agent-level setting, not per
 - User sends a message to the environment
 - User opens a session with the environment
 - The agent's [Agent API](../agent_api/agent_api.md) is called, and about once a minute while a response is still streaming data
+- User sends a message to an environment that is already running
 - Owner/admin start, restart and rebuild (when the environment ends `running`) stamp it to now (`EnvironmentService._bump_activity_after_manual_op`), so the idle check does not suspend a just-started environment
 - Frontend calls `POST /environments/{id}/usage-intent` REST endpoint (primary path — works even when WebSocket is disconnected); the `agent_usage_intent` WebSocket event is a legacy fallback that delegates to the same service function
 
@@ -213,9 +216,17 @@ Each agent has a configurable inactivity threshold (agent-level setting, not per
 
 Deleting an environment **detaches** its sessions (sets `session.environment_id = NULL`) rather than deleting them. On the next message the session auto-rebinds to the agent's current active environment — see [Detaching and Rebinding](../../application/agent_sessions/agent_sessions.md#detaching-and-rebinding) in the Agent Sessions docs.
 
-### Concurrent Starts
+### Concurrent Operations
 
-Starts and wakes of the same environment run one at a time. A request that only needs a running environment uses the one the first request brought up instead of starting it again.
+Only one lifecycle operation runs on an environment at a time: start, wake, stop, suspend, restart, rebuild, delete, creation, bundle update, git pull and status repair take turns. A request that only needs a running environment uses the one a first request brought up instead of starting it again.
+
+**Your own Stop, Suspend, Restart, Rebuild and Delete go first.** If the environment is still starting (or waking, restarting or rebuilding), they cancel that and take over; the cancelled start leaves the environment `stopped`, with no error shown. Messages sent meanwhile are not lost: after a Stop or Suspend they bring the environment up again. What the request does next:
+- Stop, Suspend and Delete also cancel start requests that were still queued, so nothing brings the environment back up behind them.
+- Restart and Rebuild leave queued starts waiting and serve them with their own result. A Rebuild that cancelled a start leaves the environment running.
+- The request is refused with **409** if the environment is being created, if a Restart or Rebuild meets a running rebuild, if a bundle update or git pull is in progress and does not end within about a minute, or if the cancelled operation does not unwind within about six minutes. Try again later. Delete during creation goes ahead, and the build cleans up after itself. A Reconfigure answered with 409 has already saved its settings.
+- Delete answers **503** when the container could not be removed. The environment then stays, as `error`, and is still the agent's active one; delete again once Docker works. Deleting an agent or account does not stop for this: the container is removed in the background, retried for about 10 minutes, then reported in the log.
+
+**Automatic work gives way.** The idle suspension, status repair, scheduled updates and similar jobs skip a busy environment and try again on their next run, and the idle suspension also skips one that has a start waiting or a chat in use. Work that must happen (a wake for a new message, a restart to apply changes) waits its turn, for up to two hours.
 
 ### Container Setup Logic
 

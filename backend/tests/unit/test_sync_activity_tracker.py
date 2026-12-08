@@ -14,16 +14,19 @@ Coverage:
   4. Heartbeat: only updates timestamp when warm=True; no-op when warm=False
   5. Grace period scheduling: calling unregister (last connection) schedules a task;
      re-registering before it fires cancels the task
-  6. Grace period elapsed: suspends only an environment the suspension scheduler would
+  6. Grace period elapsed: suspends only an environment the suspension scheduler would,
+     and skips one that another lifecycle operation holds
 """
 import asyncio
 import uuid
 from datetime import UTC, datetime, timedelta
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import ANY, AsyncMock, MagicMock, patch
 
 import pytest
 
 from app.models import Agent, AgentEnvironment
+from app.services.environments.bring_up_lock import bring_up_lock
+from app.services.environments.environment_lifecycle import EnvironmentLifecycleManager
 
 
 # ── Helpers ────────────────────────────────────────────────────────────────
@@ -321,7 +324,7 @@ class TestGracePeriodScheduling:
         db = MagicMock()
         db.__enter__.return_value = db
         db.get.side_effect = lambda model, _id: {Agent: agent, AgentEnvironment: env}[model]
-        lifecycle = MagicMock(suspend_environment=AsyncMock())
+        lifecycle = MagicMock(suspend_environment=AsyncMock(return_value=True))
         services = "app.services.environments"
 
         with (
@@ -340,12 +343,58 @@ class TestGracePeriodScheduling:
                 f"{services}.environment_suspension_scheduler.event_service.is_user_online",
                 return_value=owner_online,
             ),
+            patch(
+                "app.services.sessions.session_service.SessionService.has_active_session",
+                return_value=False,
+            ),
         ):
             asyncio.run(tracker._grace_period_suspend(env.id))
 
-        if suspended:
-            lifecycle.suspend_environment.assert_awaited_once_with(
-                db_session=db, environment=env
-            )
-        else:
-            lifecycle.suspend_environment.assert_not_awaited()
+            if suspended:
+                lifecycle.suspend_environment.assert_awaited_once_with(
+                    db_session=db, environment=env, still_due=ANY
+                )
+                # The lifecycle asks again under the lock: same rules, fresh row.
+                still_due = lifecycle.suspend_environment.await_args.kwargs["still_due"]
+                assert still_due(env) is True
+                env.last_activity_at = datetime.now(UTC).replace(tzinfo=None)
+                assert still_due(env) is False
+            else:
+                lifecycle.suspend_environment.assert_not_awaited()
+
+    def test_grace_period_leaves_a_busy_environment_alone(self, caplog):
+        """Another operation holds the environment: no wait, no write, no error log."""
+        tracker = _make_tracker()
+        env = AgentEnvironment(id=uuid.uuid4(), agent_id=uuid.uuid4(), status="running")
+        db = MagicMock()
+        db.__enter__.return_value = db
+        db.get.side_effect = lambda model, _id: env if model is AgentEnvironment else MagicMock()
+        manager = EnvironmentLifecycleManager()
+        manager.get_adapter = MagicMock()  # type: ignore[method-assign]
+
+        async def main():
+            async with bring_up_lock(env.id, "wake"):
+                await tracker._grace_period_suspend(env.id)
+
+        with (
+            patch("asyncio.sleep", AsyncMock()) as sleep,
+            patch("sqlmodel.Session", return_value=db),
+            patch(
+                "app.services.environments.environment_service.EnvironmentService"
+                ".get_lifecycle_manager",
+                return_value=manager,
+            ),
+            patch(
+                "app.services.environments.environment_suspension_scheduler"
+                ".is_due_for_suspension",
+                return_value=True,
+            ),
+            caplog.at_level("DEBUG", logger="app.services.cli.sync_activity_tracker"),
+        ):
+            asyncio.run(main())
+
+        sleep.assert_awaited_once()  # the grace period only; no polling for the lock
+        manager.get_adapter.assert_not_called()
+        assert env.status == "running"
+        assert "is busy (wake)" in caplog.text
+        assert not [r for r in caplog.records if r.levelname == "ERROR"]

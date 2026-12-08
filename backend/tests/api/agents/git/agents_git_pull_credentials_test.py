@@ -19,6 +19,10 @@ from unittest.mock import MagicMock, patch
 from fastapi.testclient import TestClient
 
 from app.core.config import settings
+from app.services.environments import bring_up_lock
+from tests.utils.agent import get_agent
+from tests.utils.background_tasks import drain_tasks
+from tests.utils.environment import get_environment
 from tests.utils.utils import random_lower_string
 
 API = settings.API_V1_STR
@@ -177,3 +181,32 @@ def test_git_pull_provisions_slot_for_new_credential_spec(
     r = _pull(client, headers, agent_id, v4, sha4)
     assert r.status_code == 200, r.text
     assert len(_credential_names(client, headers, agent_id)) == 3
+
+
+def test_git_pull_replaces_the_workspace_under_the_environment_lock(
+    client: TestClient,
+    superuser_token_headers: dict[str, str],
+    tmp_path: Path,
+) -> None:
+    """The environment was running, and runs again afterwards."""
+    headers = superuser_token_headers
+    bundle_id = f"io.test.git.pulllock.{random_lower_string()[:6]}"
+    v1 = _make_repo(tmp_path / "v1", bundle_id, [])
+    agent_id = _checkout(client, headers, v1, _SHA_V1)["agent"]["id"]
+    drain_tasks()
+    env_id = get_agent(client, headers, agent_id)["active_environment_id"]
+    assert get_environment(client, headers, env_id)["status"] == "running"
+    kinds: list = []
+
+    def replace(_snapshot, copied_id) -> None:
+        kinds.append(bring_up_lock.holder_kind(copied_id))
+
+    with patch("app.services.environments.workspace_copy.replace_bundle_content", replace):
+        # The workspace on disk is not what this test is about.
+        with patch(
+            "app.services.bundles.git_source_service.GitSourceService._assert_not_dirty"
+        ):
+            r = _pull(client, headers, agent_id, v1, _SHA_V2)
+    assert r.status_code == 200, r.text
+    assert kinds == ["update"]
+    assert get_environment(client, headers, env_id)["status"] == "running"

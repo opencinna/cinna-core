@@ -5,23 +5,34 @@ The scheduler's ``_check_environment_statuses()`` queries all environments
 with status=="running", calls health_check() and (conditionally) get_status()
 on each, and marks unhealthy + stopped environments as "error".
 
-Four scenario-based tests:
+Scenario-based tests:
   1. Healthy environments remain "running" and get last_health_check set
   2. Unhealthy environment with stopped container is marked "error"
   3. Unhealthy health check but container still running → no status change
   4. No running environments → function is a no-op
+  5. The environment moved on during the probe, or another lifecycle operation
+     holds it → no "error" written
 """
 import asyncio
+import uuid
 from datetime import datetime
 from unittest.mock import AsyncMock, patch
 
+import pytest
 from fastapi.testclient import TestClient
+from sqlmodel import Session
 
 from app.services.environments.adapters.base import HealthResponse
+from app.services.environments.bring_up_lock import bring_up_lock
 from app.services.environments.environment_status_scheduler import _check_environment_statuses
 from tests.utils.agent import create_agent_via_api
 from tests.utils.background_tasks import drain_tasks
-from tests.utils.environment import get_environment, list_environments
+from tests.utils.environment import (
+    age_environment_status_changed_at,
+    get_environment,
+    list_environments,
+    set_environment_status,
+)
 
 
 # ---------------------------------------------------------------------------
@@ -238,3 +249,75 @@ def test_no_running_environments_is_noop(
     assert fetched["status"] != "running"
     # No health check was performed, so last_health_check remains None
     assert fetched["last_health_check"] is None
+
+
+# ---------------------------------------------------------------------------
+# Scenario 5: the probe hit a lifecycle operation → its status is kept
+# ---------------------------------------------------------------------------
+
+@pytest.mark.parametrize(
+    ("moved_to", "held", "expected"),
+    [
+        pytest.param("suspended", False, "suspended", id="suspended-meanwhile"),
+        # Stopped and brought up again while the probe ran.
+        pytest.param("restarted", False, "running", id="restarted-meanwhile"),
+        pytest.param(None, True, "running", id="lock-held"),
+    ],
+)
+def test_no_error_written_over_a_lifecycle_operation(
+    client: TestClient,
+    superuser_token_headers: dict[str, str],
+    patch_environment_adapter,
+    db: Session,
+    moved_to: str | None,
+    held: bool,
+    expected: str,
+) -> None:
+    """
+    A container that another operation is stopping or starting looks crashed:
+      1.  Create agent → drain → env is "running"
+      2.  The probe reports unhealthy + stopped; while it runs, the row gets a
+          new status, or the environment's lock is held throughout
+      3.  Run _check_environment_statuses(): returns without waiting
+      4.  GET environment → the operation's status, no "unreachable" message
+    """
+    agent = create_agent_via_api(client, superuser_token_headers)
+    drain_tasks()
+    env = list_environments(client, superuser_token_headers, agent["id"])["data"][0]
+    env_id = env["id"]
+    assert env["status"] == "running"
+
+    lm = patch_environment_adapter
+    adapter = lm._test_adapter
+    adapter.health_check = AsyncMock(
+        return_value=HealthResponse(
+            status="unhealthy", uptime=0, message="gone", timestamp=datetime.now()
+        )
+    )
+
+    async def _get_status() -> str:
+        if moved_to == "restarted":
+            age_environment_status_changed_at(db, env_id, minutes_ago=0)
+        elif moved_to:
+            set_environment_status(db, env_id, moved_to)
+        return "stopped"
+
+    adapter.get_status = AsyncMock(side_effect=_get_status)
+
+    async def _run() -> None:
+        if held:
+            async with bring_up_lock(uuid.UUID(env_id), "wake"):
+                await asyncio.wait_for(_check_environment_statuses(), 10)
+        else:
+            await _check_environment_statuses()
+
+    with patch(
+        "app.services.environments.environment_service.EnvironmentService.get_lifecycle_manager",
+        return_value=lm,
+    ):
+        asyncio.run(_run())
+
+    adapter.get_status.assert_awaited()
+    fetched = get_environment(client, superuser_token_headers, env_id)
+    assert fetched["status"] == expected
+    assert "unreachable" not in (fetched["status_message"] or "").lower()

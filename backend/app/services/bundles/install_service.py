@@ -28,7 +28,8 @@ import asyncio
 import copy
 import logging
 import uuid
-from contextlib import contextmanager
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager, contextmanager
 from datetime import datetime, timedelta, UTC
 from pathlib import Path
 
@@ -64,6 +65,7 @@ from app.services.credentials.credential_provisioner import (
     ProvisionReport,
     PublisherBoundary,
 )
+from app.services.environments.bring_up_lock import EnvironmentBusy, OnBusy
 from app.services.environments.sdk_constants import DEFAULT_SDK
 from app.services.environments.env_audit import actor_from_user, env_action_default
 from app.services.environments.env_audit.catalog import (
@@ -971,26 +973,50 @@ class InstallService:
     # ── Apply update ───────────────────────────────────────────────
 
     @staticmethod
-    async def apply_update(
-        session: Session, install: Agent
-    ) -> Agent:
-        """Apply the bundle's latest revision to ``install``.
+    @asynccontextmanager
+    async def exclusive_active_environment(
+        session: Session, install: Agent, on_busy: OnBusy = "wait"
+    ) -> AsyncIterator[AgentEnvironment | None]:
+        """Hold the lock of the install's active environment for an update.
 
-        Steps:
-          1. Resolve bundle + latest revision; bail if already up-to-date.
-          2. Stop env (if running) — preserves a foreground stream from
-             being cut mid-flight; callers that hit this while streaming
-             should defer to the suspension scheduler.
-          3. Replace bundle folders from the snapshot (preserves
-             ``app-data/`` and ``credentials/``).
-          4. Sync prompts onto the install row + push them into env docs.
-          5. Update install bookkeeping fields and emit
-             ``INSTALL_UPDATE_APPLIED`` / ``INSTALL_UPDATE_FAILED``.
+        Yields the environment, None if the install has none. Commits first;
+        inside the block the environment and ``install`` are freshly read. If
+        the active environment was switched or deleted during the wait, goes on
+        with the new one (never holding two locks).
+
+        Use the lifecycle manager's ``_..._locked`` methods inside.
         """
+        from app.services.environments.environment_service import (
+            EnvironmentNotFoundError,
+            EnvironmentService,
+        )
+
+        lifecycle = EnvironmentService.get_lifecycle_manager()
+        while True:
+            env_id = install.active_environment_id
+            env = session.get(AgentEnvironment, env_id) if env_id else None
+            if env is None:
+                yield None
+                return
+            acquired = False
+            try:
+                async with lifecycle.exclusive(session, env, "update", on_busy):
+                    session.refresh(install)
+                    if install.active_environment_id == env_id:
+                        acquired = True
+                        yield env
+                        return
+            except EnvironmentNotFoundError:
+                if acquired:
+                    raise
+                session.refresh(install)
+
+    @staticmethod
+    def _resolve_update(
+        session: Session, install: Agent
+    ) -> tuple[AgentBundle, AgentBundleRevision] | None:
+        """The revision to apply, or None (pending flag cleared) if up to date."""
         from app.services.bundles.bundle_service import BundleService
-        from app.services.environments.environment_service import EnvironmentService
-        from app.services.environments.workspace_copy import replace_bundle_content
-        from app.services.events.event_service import event_service
 
         if not install.bundle_uuid:
             raise InstallError("Install is not linked to a published bundle")
@@ -1008,12 +1034,60 @@ class InstallService:
             install.pending_update_at = None
             session.add(install)
             session.commit()
-            return install
+            return None
+        return bundle, revision
 
-        env = (
-            session.get(AgentEnvironment, install.active_environment_id)
-            if install.active_environment_id else None
-        )
+    @staticmethod
+    async def apply_update(
+        session: Session, install: Agent, *, on_busy: OnBusy = "wait"
+    ) -> Agent:
+        """Apply the bundle's latest revision to ``install``.
+
+        Holds the active environment's lock from the stop to the restart, also
+        when the environment is not running: nobody may start it on a
+        half-replaced workspace. A user's own operation does not cancel it.
+
+        Args:
+            on_busy: ``skip`` for automatic updates: raise ``EnvironmentBusy``
+                and leave the update pending instead of waiting.
+        """
+        if InstallService._resolve_update(session, install) is None:
+            return install
+        async with InstallService.exclusive_active_environment(
+            session, install, on_busy
+        ) as env:
+            # Again: the wait can be long.
+            update = InstallService._resolve_update(session, install)
+            if update is None:
+                return install
+            return await InstallService._apply_update_locked(
+                session, install, env, *update
+            )
+
+    @staticmethod
+    async def _apply_update_locked(
+        session: Session,
+        install: Agent,
+        env: AgentEnvironment | None,
+        bundle: AgentBundle,
+        revision: AgentBundleRevision,
+    ) -> Agent:
+        """``apply_update`` for a caller that holds the lock of ``env``.
+
+        Steps:
+          1. Stop env (if running) — preserves a foreground stream from
+             being cut mid-flight; callers that hit this while streaming
+             should defer to the suspension scheduler.
+          2. Replace bundle folders from the snapshot (preserves
+             ``app-data/`` and ``credentials/``).
+          3. Sync prompts onto the install row + push them into env docs.
+          4. Update install bookkeeping fields and emit
+             ``INSTALL_UPDATE_APPLIED`` / ``INSTALL_UPDATE_FAILED``.
+        """
+        from app.services.environments.environment_service import EnvironmentService
+        from app.services.environments.workspace_copy import replace_bundle_content
+        from app.services.events.event_service import event_service
+
         lifecycle = EnvironmentService.get_lifecycle_manager()
 
         was_running = env is not None and env.status == "running"
@@ -1031,7 +1105,7 @@ class InstallService:
             if was_running:
                 try:
                     with env_action_default(trigger=TRIGGER_BUNDLE_UPDATE):
-                        await lifecycle.stop_environment(session, env)
+                        await lifecycle._stop_environment_locked(session, env)
                 except Exception as e:
                     logger.warning(
                         "Failed to stop env %s before update: %s — continuing",
@@ -1039,6 +1113,10 @@ class InstallService:
                     )
 
             if env is not None:
+                # No open transaction across the copy: a request that needs the
+                # provisioned rows (deleting the agent) would block the event
+                # loop that has to finish it.
+                session.commit()
                 # Full workspace tree copy — off the event loop. The publish
                 # fast path runs this sweep as a background task on the request
                 # loop, up to BUNDLE_AUTO_UPDATE_BATCH_LIMIT times in a row,
@@ -1141,7 +1219,11 @@ class InstallService:
             if env is not None and was_running:
                 try:
                     with env_action_default(trigger=TRIGGER_BUNDLE_UPDATE):
-                        await lifecycle.start_environment(session, env, install)
+                        # Not a use: an idle environment stays due for
+                        # suspension.
+                        await lifecycle._start_environment_locked(
+                            session, env, install
+                        )
                 except Exception as e:
                     logger.warning(
                         "Failed to restart env %s after update: %s",
@@ -1381,9 +1463,9 @@ class InstallService:
                 if env_id is not None:
                     # Re-read the env status under a row lock. The batch query
                     # and this apply are seconds apart and the env may have been
-                    # activated in between; this shrinks the activation race to
-                    # the workspace copy itself without introducing a new env
-                    # status value. ``skip_locked`` keeps a concurrent lifecycle
+                    # activated in between. A bring-up from here on either holds
+                    # the environment's lock (``apply_update`` then skips) or
+                    # waits for the update. ``skip_locked`` keeps a concurrent lifecycle
                     # transaction from blocking the whole batch (and, in the
                     # scheduler, from blocking it while holding the leader lock)
                     # — a row someone else has locked is one we should not touch
@@ -1427,7 +1509,21 @@ class InstallService:
                 session.add(install)
                 session.commit()
 
-                await InstallService.apply_update(session, install)
+                try:
+                    await InstallService.apply_update(
+                        session, install, on_busy="skip"
+                    )
+                except EnvironmentBusy as e:
+                    # Not an attempt: on an install that failed before, the new
+                    # stamp would start another backoff.
+                    install.last_update_attempt_at = last_update_attempt_at
+                    session.add(install)
+                    session.commit()
+                    skipped += 1
+                    logger.debug(
+                        "Skipping automatic update for install %s: %s", install_id, e
+                    )
+                    continue
                 applied += 1
                 logger.info(
                     "Bundle auto-update applied for install %s (bundle %s)",

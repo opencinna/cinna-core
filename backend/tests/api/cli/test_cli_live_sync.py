@@ -583,7 +583,7 @@ def test_suspension_scheduler_skips_sync_warm_env(
     # ── Phase 2 & 3: Run scheduler with is_sync_warm returning True ──────
     suspend_calls: list = []
 
-    async def _mock_suspend(db_session, environment):
+    async def _mock_suspend(db_session, environment, *, still_due):
         suspend_calls.append(str(environment.id))
 
     with (
