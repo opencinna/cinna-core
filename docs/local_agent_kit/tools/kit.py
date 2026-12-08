@@ -1620,32 +1620,40 @@ def validate_manifest(manifest: dict, report: Report) -> None:
                 report.warn(f"{MANIFEST_NAME}: `features.{key}` should be a boolean.")
 
 
+# The rules are cinna-cli's (`sync_scope.py`, `check_path` and `parse_section`):
+# whatever it rejects must be warned about here, or the author never learns that
+# the whole section is ignored. Version control folders never sync either.
 SYNC_NEVER_COMPONENTS = frozenset(
-    {"node_modules", ".venv", "__pycache__", ".cinna", ".mypy_cache", ".pytest_cache", ".DS_Store"}
+    {"node_modules", ".venv", "__pycache__", ".cinna", ".mypy_cache", ".pytest_cache", ".DS_Store",
+     ".git", ".svn", ".hg", ".bzr", "_darcs"}
 )
 
 
 def _sync_path_problem(path: object) -> str | None:
     """Why a `sync` path is unusable, or None. Warnings only: it then means defaults."""
-    if not isinstance(path, str) or not path:
-        return "must be a non-empty string"
+    if not isinstance(path, str) or not path.strip("/ "):
+        return "must be a non-empty path"
     if path.startswith("/") or re.match(r"^[A-Za-z]:", path):
         return "must be workspace-relative, with no leading `/`"
     if "\\" in path:
         return "must use `/`, not a backslash"
     if path.startswith("!"):
         return "must not start with `!`"
-    parts = [part for part in path.split("/") if part and part != "."]
-    if not parts:
-        return "must name a path inside the workspace"
-    if ".." in parts:
-        return "must not contain `..`"
+    if any(ord(char) < 32 for char in path):
+        return "must not contain control characters"
     if any(char in path for char in "*?[]{}"):
         return "must not contain glob characters"
-    if parts[0].casefold() == "credentials":
-        return "names a path that never syncs (`credentials/`)"
-    if any(part in SYNC_NEVER_COMPONENTS for part in parts):
-        return "names a path that never syncs"
+    parts = path.rstrip("/").split("/")
+    if ".." in parts:
+        return "must not contain `..`"
+    if "" in parts or "." in parts:
+        return "must not contain empty or `.` parts"
+    # Also case-folded: on a Mac, Credentials/ is credentials/.
+    for spelling in (parts, [part.casefold() for part in parts]):
+        if spelling[0] == "credentials":
+            return "names a path that never syncs (`credentials/`)"
+        if any(part in SYNC_NEVER_COMPONENTS for part in spelling):
+            return "names a path that never syncs"
     return None
 
 
@@ -1657,17 +1665,20 @@ def _validate_sync(sync: object, report: Report) -> None:
     if not isinstance(sync, dict):
         report.warn(f"{MANIFEST_NAME}: `sync` should be an object; the defaults apply.")
         return
-    for key in ("auto", "on_request"):
-        value = sync.get(key)
-        if value is None:
-            continue
+    ignored = "the whole `sync` section is then ignored and the defaults apply."
+    listed: dict[str, str] = {}
+    for key in ("on_request", "auto"):
+        value = sync.get(key, [])
+        # An explicit null is not a missing list.
         if not isinstance(value, list):
-            report.warn(f"{MANIFEST_NAME}: `sync.{key}` should be an array of paths.")
+            report.warn(f"{MANIFEST_NAME}: `sync.{key}` should be an array of paths; {ignored}")
             continue
         for path in value:
             problem = _sync_path_problem(path)
+            if problem is None and listed.setdefault(path.rstrip("/"), key) != key:
+                problem = "is listed in both `sync.on_request` and `sync.auto`"
             if problem:
-                report.warn(f"{MANIFEST_NAME}: `sync.{key}` entry {path!r} {problem}; the whole `sync` section is then ignored and the defaults apply.")
+                report.warn(f"{MANIFEST_NAME}: `sync.{key}` entry {path!r} {problem}; {ignored}")
 
 
 def _validate_runtime(runtime: object, report: Report) -> None:
@@ -3711,7 +3722,11 @@ def _validate_cloud_readiness(
     agent_dir: Path, manifest: dict, report: Report, cloud_ready: bool
 ) -> None:
     slug = manifest.get("slug")
-    if isinstance(slug, str) and slug != agent_dir.name:
+    # A synced cloud agent's folder is always `workspace`, beside the CLI's config.
+    cloud_workspace = (
+        agent_dir.name == "workspace" and (agent_dir.parent / ".cinna" / "config.json").is_file()
+    )
+    if isinstance(slug, str) and slug != agent_dir.name and not cloud_workspace:
         report.error(
             f"{MANIFEST_NAME}: `slug` is {slug!r} but the folder is named {agent_dir.name!r} — "
             "they must match."

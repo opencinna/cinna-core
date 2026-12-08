@@ -11,6 +11,7 @@ Run:
 import io
 import os
 import threading
+import time
 import zipfile
 from pathlib import Path
 
@@ -299,6 +300,20 @@ class TestStreamZip:
         assert info.compress_type == zipfile.ZIP_DEFLATED and info.compress_size < 1000
         assert info.date_time == (1980, 1, 1, 0, 0, 0)
         assert (info.external_attr >> 16) & 0o777 == 0o755
+
+    @pytest.mark.parametrize("zone", ["Asia/Tokyo", "America/New_York"])
+    def test_dates_are_utc_whatever_the_local_time_is(self, ws, monkeypatch, zone):
+        path = put(ws, "a")
+        os.utime(path, (1_800_000_000, 1_800_000_000))  # 2027-01-15 08:00:00 UTC
+        monkeypatch.setenv("TZ", zone)
+        time.tzset()
+        try:
+            data = b"".join(wa.stream_zip([wa.ZipSource(str(path), "a")]))
+        finally:
+            monkeypatch.undo()
+            time.tzset()
+        with zipfile.ZipFile(io.BytesIO(data)) as archive:
+            assert archive.getinfo("a").date_time == (2027, 1, 15, 8, 0, 0)
 
     def test_no_sources_is_an_empty_zip(self):
         assert unzip(b"".join(wa.stream_zip([]))) == {}

@@ -346,8 +346,9 @@ A cloud agent's workspace syncs with `cinna dev` in three classes:
   `files/`. It syncs live in both directions.
 - **On request.** `app-data/`, `logs/`, `databases/` and `uploads/`. They never
   sync live. You list and fetch them by command.
-- **Never.** `credentials/`, `node_modules/`, `.venv/`, caches and `.DS_Store`.
-  They are not cloned, synced or fetched, and no setting changes that.
+- **Never.** `credentials/`, `node_modules/`, `.venv/`, caches, `.DS_Store` and
+  version control folders such as `.git/`. They are not cloned, synced or fetched,
+  and no setting changes that.
 
 Without any setting, these defaults apply. To change them, add a `sync` section to
 `cinna-agent.json` at the agent root:
@@ -359,7 +360,8 @@ Without any setting, these defaults apply. To change them, add a `sync` section 
 }
 ```
 
-Paths are relative to the workspace, with no leading `/`, no `..` and no globs. A
+Paths are relative to the workspace, with no leading `/`, no `./`, `..` or `//` and
+no globs, and each is in one list only. A
 trailing `/` marks a folder. The most specific path wins. A missing or invalid
 section means the defaults, plus a warning from `kit.py validate`. A local agent
 ignores the section until it is published.

@@ -28,10 +28,16 @@ the schema allows unknown keys.
   published.
 - Some paths are never synced and cannot be listed: root `credentials/`, and
   `node_modules`, `.venv`, `__pycache__`, `.cinna`, `.mypy_cache`,
-  `.pytest_cache` and `.DS_Store` anywhere.
-- `kit.py validate` warns (never errors) on a wrong type, an absolute path, `..`,
-  a glob character, a backslash, a leading `!` or a "never" path. A bad entry
-  makes the whole `sync` section count as invalid, so the defaults apply.
+  `.pytest_cache`, `.DS_Store` and version control folders (`.git`, `.svn`,
+  `.hg`, `.bzr`, `_darcs`) anywhere, also in another letter case where that
+  lower-cases to the same name.
+- `kit.py validate` warns (never errors) on a wrong type (`null` for a list too),
+  a blank or absolute path, a drive letter, an empty, `.` or `..` part, a glob or
+  control character, a backslash, a leading `!`, a "never" path, or one path in
+  both lists. A bad entry makes the whole `sync` section count as invalid, so the
+  defaults apply.
+- `kit.py validate` no longer asks a synced cloud agent's folder to be named
+  after its slug: a folder called `workspace` beside `.cinna/config.json` passes.
 - Guide 11 explains what syncs and the commands `cinna sync ls`, `get`, `put`
   and `scope`. They need a cinna-cli newer than 0.8.1; if `cinna sync ls` is
   missing, use `cinna exec`.

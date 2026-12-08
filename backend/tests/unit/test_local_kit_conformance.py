@@ -117,6 +117,21 @@ def test_kit_py_satisfies_the_conformance_case(kit_module, case_file: Path) -> N
         assert path not in warnings, f"unexpected warning for {path}\n{detail}"
 
 
+SYNC_BAD_CASES = [
+    p for p in CASE_FILES if p.stem.startswith("sync-") and not p.stem.startswith("sync-valid")
+]
+
+
+@pytest.mark.parametrize("case_file", SYNC_BAD_CASES, ids=[p.stem for p in SYNC_BAD_CASES])
+def test_kit_py_warns_that_a_bad_sync_section_is_ignored(kit_module, case_file: Path) -> None:
+    # The cases pin only `errors: []`, as not every host checks `sync`. kit.py
+    # does, and must warn about whatever cinna-cli would drop the section for.
+    report = kit_module.Report()
+    kit_module.validate_manifest(json.loads(case_file.read_text(encoding="utf-8"))["manifest"], report)
+
+    assert any("defaults apply" in w for w in report.warnings), report.warnings
+
+
 CONTRACT_1_17_CASES = (
     "marketplace-plugins-valid",
     "marketplace-plugins-malformed",

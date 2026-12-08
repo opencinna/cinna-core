@@ -555,6 +555,36 @@ def test_validate_fails_when_slug_does_not_match_the_folder(scaffolded_agent: Pa
     assert any("slug" in error for error in payload["errors"])
 
 
+@pytest.mark.parametrize(
+    ("folder", "marker", "ok"),
+    [
+        ("workspace", ".cinna/config.json", True),
+        ("workspace", None, False),
+        ("workspace", ".cinna/account.json", False),
+        ("elsewhere", ".cinna/config.json", False),
+    ],
+    ids=["cloud-workspace", "no-config", "other-cinna-file", "other-folder-name"],
+)
+def test_validate_accepts_a_cloud_agents_workspace_folder(
+    scaffolded_agent: Path, tmp_path: Path, folder: str, marker: str | None, ok: bool
+) -> None:
+    """`cinna agent sync` names every cloud agent's folder `workspace`."""
+    agent_dir = tmp_path / "agent" / folder
+    agent_dir.parent.mkdir()
+    scaffolded_agent.rename(agent_dir)
+    if marker:
+        (agent_dir.parent / marker).parent.mkdir()
+        (agent_dir.parent / marker).write_text("{}\n", encoding="utf-8")
+
+    result = run_kit("validate", str(agent_dir), "--json")
+    errors = json.loads(result.stdout)["errors"]
+    if ok:
+        assert result.returncode == 0 and errors == [], errors
+    else:
+        assert result.returncode == 1
+        assert any("folder is named" in error for error in errors), errors
+
+
 def test_validate_fails_on_an_env_file_outside_credentials(scaffolded_agent: Path) -> None:
     (scaffolded_agent / "leaked.env").write_text("TOKEN=super-secret-value\n", encoding="utf-8")
     result = run_kit("validate", str(scaffolded_agent), "--json")

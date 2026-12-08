@@ -227,11 +227,14 @@ class WorkspaceFilesService:
         request to env-core off, which then keeps nothing.
         """
         watch = _EarlyAnswerWatch()
+        ended_early = False
 
         async def body() -> AsyncIterator[bytes]:
+            nonlocal ended_early
             sent = 0
             async for chunk in request.stream():
                 if watch.answered:
+                    ended_early = True
                     return
                 sent += len(chunk)
                 if sent > MAX_UPLOAD_BYTES:
@@ -250,8 +253,10 @@ class WorkspaceFilesService:
             content=body(),
             extensions={"trace": watch.trace},
         )
-        if watch.answered:
-            # The body was ended early, so env-core cannot have the whole file.
+        # Not ``watch.answered``: the connection is closed by now, and a closed
+        # socket counts as readable.
+        if ended_early:
+            # The body was cut short, so env-core cannot have the whole file.
             raise _unreachable("The environment answered before the upload ended")
         return written
 

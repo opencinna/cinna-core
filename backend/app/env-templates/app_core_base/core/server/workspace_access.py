@@ -453,7 +453,8 @@ def _open_regular(source: ZipSource) -> io.FileIO | None:
 
 
 def _zip_info(name: str, found: os.stat_result) -> zipfile.ZipInfo:
-    modified = time.localtime(found.st_mtime)[:6]
+    # UTC, not the container's local time: the CLI reads it as UTC.
+    modified = time.gmtime(found.st_mtime)[:6]
     # The zip format holds 1980 to 2107.
     modified = min(max(modified, (1980, 1, 1, 0, 0, 0)), (2107, 12, 31, 23, 59, 58))
     info = zipfile.ZipInfo(name, date_time=modified)

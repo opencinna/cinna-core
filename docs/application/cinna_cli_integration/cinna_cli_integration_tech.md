@@ -411,6 +411,7 @@ One matcher, in env-core `workspace_access.py` (`ExcludeMatcher`); the backend o
 - **Symlinks**: `entries`, `archive` and a clone with `exclude` leave them out; their `type` is only `file` or `dir`. A followed link would turn into a regular file that Mutagen then reports as a conflict. Mutagen syncs the link itself. A clone without `exclude` follows file links (old behaviour)
 - **Dot files**: `entries` and `archive` count them, because Mutagen syncs them. A clone never contains dot-named files or folders, nor `__pycache__`. Names that are not valid UTF-8 and `.mutagen-temporary-*` are never listed
 - **Empty folders**: a zip holds files only, so the clone and the archive have none
+- **File dates**: the clone and the archive write each entry's date in **UTC** (the zip format has no timezone, 2-second resolution, 1980 to 2107), so read them as UTC. An env-core below `1.1.0` writes the container's local time
 - **`credentials/`**: not listed, not archived, `403` as a path; the first clone includes it unless a pattern excludes it
 - **Upload names**: the temporary file is invisible to Mutagen, so a half-written upload never syncs. The final file appears at once. Owner is root, as for everything in the container
 - **Size guard**: pass the same `exclude` list to `entries` as to the sync, otherwise a folder's size includes `node_modules/` and `.venv/`, which never sync

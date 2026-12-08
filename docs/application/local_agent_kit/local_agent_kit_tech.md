@@ -769,12 +769,17 @@ and fetched (`cinna sync ls / get / put / scope`; guide 11 teaches it). The sche
 property is optional and keeps `additionalProperties: true`, so older tools accept it.
 
 Validation is **warnings only** (`_validate_sync`, paths `sync`, `sync.auto`,
-`sync.on_request`): a wrong type, an empty or non-string path, an absolute path,
-`..`, a glob character, a backslash, a leading `!`, or a never-synced path (root
-`credentials`, case-insensitive, or any component in `SYNC_NEVER_COMPONENTS`; `.`
-parts are dropped first). One bad entry means the whole section is ignored and the defaults apply, so
-a host must never refuse the folder over it. Conformance cases: `sync-valid`
-(no warnings) and `sync-malformed` (`errors: []` only: desktop's validator has no `sync` check, so no warnings are expected; `test_local_kit_tool.py` covers them).
+`sync.on_request`). One bad entry means the whole section is ignored and the
+defaults apply, so a host must never refuse the folder over it. The rules are
+cinna-cli's (`sync_scope.py`, `check_path` and `parse_section`): whatever the CLI
+throws the section away for must warn here, so change both together. Bad: a list
+that is not an array (`null` included), a blank or non-string path, an absolute
+path or drive letter, an empty, `.` or `..` part, a glob or control character, a
+backslash, a leading `!`, a never-synced path (root `credentials`, or any
+component in `SYNC_NEVER_COMPONENTS`, also compared case-folded), or one path in
+both lists. The `sync-*` conformance cases pin `errors: []`, plus no warnings for
+`sync-valid*`: desktop's validator has no `sync` check.
+`test_local_kit_conformance.py` asserts kit.py's warnings over the same files.
 
 Known gap: a v3 git export or bundle update snapshot lacks the root manifest, and
 `workspace_copy._prune_stale_bundle_content` deletes it from the cloud workspace,
@@ -1016,7 +1021,7 @@ constraint. Covers: the dot-restoration convention (and a repo-wide assertion
 that no other `.gitignore` exists under the kit), a fresh scaffold validates
 clean, `--json` machine-readable reports, `--fix` regenerating
 `workspace_requirements.txt`, every validation failure mode (empty workflow
-prompt, slug/folder mismatch, stray `.env` outside `credentials/`), the
+prompt, slug/folder mismatch (not checked for a synced cloud agent's `workspace/`, recognised by `.cinna/config.json` beside it), stray `.env` outside `credentials/`), the
 `--cloud-ready` gate promoting advice to errors, `export` excluding
 `credentials/` / `AGENTS.md` / `CLAUDE.md` / `.claude/` / `app-data/` / `.venv/`
 and never leaking a secret value into stdout, and `safe_extract` rejecting

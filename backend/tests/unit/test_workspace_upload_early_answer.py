@@ -1,12 +1,16 @@
-"""An upload to env-core over a real socket: refusals before its end, and breaks."""
+"""An upload to env-core over a real socket: success, early refusals and breaks."""
 import asyncio
 import json
 import uuid
 from unittest.mock import Mock
 
 import pytest
+import uvicorn
+from fastapi import FastAPI
 from starlette.requests import ClientDisconnect
 
+# sys.path to app_core_base is set by tests/unit/conftest.py
+from core.server import routes as env_routes
 from app.services.cli.workspace_files_service import (
     EnvCoreAccess,
     WorkspaceFilesError,
@@ -34,6 +38,51 @@ async def _put(handle, chunks):
             ),
             timeout=10,
         )
+
+
+@pytest.mark.parametrize(
+    "size", [0, 2, 5 * 1024 * 1024 + 1], ids=["empty", "small", "several-mb"]
+)
+def test_a_whole_upload_to_a_real_env_core_succeeds(size, tmp_path, monkeypatch):
+    """Env-core's own route behind uvicorn, as in a container."""
+    monkeypatch.setattr(env_routes.agent_env_service, "workspace_dir", tmp_path)
+    app = FastAPI()
+    app.include_router(env_routes.router)
+    app.dependency_overrides[env_routes.verify_auth_token] = lambda: None
+    content = (bytes(range(256)) * (size // 256 + 1))[:size]
+
+    async def chunks():
+        for start in range(0, size, len(CHUNK)):
+            yield content[start : start + len(CHUNK)]
+        yield b""  # as Starlette's ``Request.stream`` ends
+
+    async def scenario():
+        server = uvicorn.Server(
+            uvicorn.Config(app, host="127.0.0.1", port=0, log_level="warning")
+        )
+        serving = asyncio.create_task(server.serve())
+        try:
+            while not server.started:
+                assert not serving.done()
+                await asyncio.sleep(0.01)
+            port = server.servers[0].sockets[0].getsockname()[1]
+            request = Mock()
+            request.stream = chunks
+            return await WorkspaceFilesService.put_file(
+                EnvCoreAccess(f"http://127.0.0.1:{port}", {}),
+                Hold(uuid.uuid4(), "transfer"),
+                request,
+                path="a.bin",
+                overwrite=False,
+            )
+        finally:
+            server.should_exit = True
+            await serving
+
+    written = asyncio.run(asyncio.wait_for(scenario(), timeout=30))
+
+    assert (written.path, written.size) == ("a.bin", size)
+    assert (tmp_path / "a.bin").read_bytes() == content
 
 
 @pytest.mark.parametrize("hang_up", [False, True], ids=["keeps-open", "hangs-up"])
