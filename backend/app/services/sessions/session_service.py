@@ -2220,7 +2220,8 @@ class SessionService:
                                 return await lifecycle_manager.start_environment(
                                     db_session=fresh_db,
                                     environment=fresh_env,
-                                    agent=fresh_agent
+                                    agent=fresh_agent,
+                                    reuse_if_running=True,
                                 )
 
                 create_task_with_error_logging(
@@ -2495,7 +2496,8 @@ class SessionService:
                 await lifecycle_manager.start_environment(
                     db_session=db,
                     environment=environment,
-                    agent=agent
+                    agent=agent,
+                    reuse_if_running=True,
                 )
 
         # Refresh and verify

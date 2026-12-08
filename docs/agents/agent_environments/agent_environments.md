@@ -94,7 +94,7 @@ The three workspace files sit at the top of `/app/workspace/` and are applied in
 1. User opens a session or sends a message to a suspended environment
 2. `ENVIRONMENT_ACTIVATING` event emitted, status set to `activating`
 3. Configuration files regenerated (fresh auth token)
-4. Existing stopped container started (`docker-compose up`) - no rebuild
+4. Existing stopped container started (`docker-compose up`) - no rebuild. If the shared `agent-bridge` network was deleted and recreated meanwhile (`docker compose down` of the backend with no environment running), the container is recreated instead; see [Production Deployment](../../infrastructure/deployment.md)
 5. Same container id before and after `up`: re-run only when the setup fingerprint differs from the marker (one `cat` exec when unchanged). Container replaced by `up` (image or env-config change; the rotated token alone does not replace it): forced setup, reason `new_container`
 6. **Only sync** dynamic data (prompts and credentials)
 7. Status set to `running`, `ENVIRONMENT_ACTIVATED` event emitted
@@ -212,6 +212,10 @@ Each agent has a configurable inactivity threshold (agent-level setting, not per
 | **Delete** (DOWN -v) | `docker-compose down -v` | Removes container and volumes |
 
 Deleting an environment **detaches** its sessions (sets `session.environment_id = NULL`) rather than deleting them. On the next message the session auto-rebinds to the agent's current active environment — see [Detaching and Rebinding](../../application/agent_sessions/agent_sessions.md#detaching-and-rebinding) in the Agent Sessions docs.
+
+### Concurrent Starts
+
+Starts and wakes of the same environment run one at a time. A request that only needs a running environment uses the one the first request brought up instead of starting it again.
 
 ### Container Setup Logic
 

@@ -207,6 +207,7 @@ async def ensure_environment_running(
                     db_session=fresh_session,
                     environment=fresh_env,
                     agent=fresh_agent,
+                    reuse_if_running=True,
                 )
     elif status in ("activating", "starting"):
         # Another process has already triggered activation — just poll

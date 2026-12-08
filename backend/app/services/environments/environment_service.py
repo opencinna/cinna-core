@@ -22,6 +22,7 @@ from .env_audit import bind_env_action_context, env_action_context
 from .env_audit.catalog import ACTION_DELETE, ACTOR_SYSTEM, TRIGGER_BUILD_DISCARD
 from .env_audit.operation import audited_operation
 from datetime import timedelta
+from .bring_up_lock import BringUpWaitTimeout
 from .environment_lifecycle import (
     EnvironmentLifecycleManager,
     _set_status,
@@ -568,8 +569,15 @@ class EnvironmentService:
                         # Log but continue
                         logger.warning(f"Failed to stop environment {env.id}: {e}")
 
-                # Start target environment (this updates status internally)
-                await lifecycle_manager.start_environment(session, target_env, agent)
+                # Start target environment (this updates status internally).
+                # A copied workspace needs its own bring-up (setup check);
+                # otherwise a concurrent one that got there first is enough.
+                await lifecycle_manager.start_environment(
+                    session,
+                    target_env,
+                    agent,
+                    reuse_if_running=source_env is None,
+                )
 
                 # Update is_active flags for all environments
                 for env in all_envs:
@@ -582,6 +590,11 @@ class EnvironmentService:
                 session.add(agent)
 
                 session.commit()
+
+            except BringUpWaitTimeout as e:
+                # The other bring-up owns the row; "error" here would overwrite
+                # its status. If it is dead, the status repair sweep settles it.
+                logger.error(f"Activation of environment {env_id} gave up: {e}")
 
             except Exception as e:
                 # Error is already logged in start_environment

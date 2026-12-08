@@ -156,6 +156,7 @@ An optional mixin interface for adapters that can provide direct local filesyste
 - `activate_suspended_environment()` - UP operation optimized for existing containers; calls `ensure_template_image()` before compose regeneration
 - Start and activate always re-copy infra files (`_overwrite_infra_files`: `docker-compose.template.yml`, not part of the image hash, so compose-only changes such as the forwarded `BACKEND_URL=${BACKEND_URL:-http://backend:8000}` in general-env and python-env-advanced reach existing envs; the next start recreates the container once) and call `_replace_core` (then set the container up as new) when the image tag changed or the instance core lacks `app/core/agent_token.py` (`_core_outdated`), so a core replacement that failed after the tag was stamped is retried on the next start
 - `rebuild_environment()` - DOWN → UP with full setup; calls `ensure_template_image()` before compose regeneration; core replaced from shared `app_core_base` plus the platform protocol files (and `task_protocol_version` raised to 1 when the schema landed); no `docker-compose build` step. Holds `status="rebuilding"` for the whole operation: emits `ENVIRONMENT_STATUS_CHANGED{rebuilding}` up front, stops the old container via `stop_environment(update_status=False)` then re-asserts `rebuilding`, and only writes the terminal status (`running` + `ENVIRONMENT_ACTIVATED`, or `stopped`) at the end — preventing a mid-rebuild status poll from surfacing a transient `stopped`
+- Bring-up lock (`backend/app/services/environments/bring_up_lock.py`, `bring_up_lock(env_id)`): `start_environment()` and `activate_suspended_environment()` run inside `_exclusive_bring_up`, so starts and wakes of one environment are serialized. In-process (relies on the single backend worker); a thread-safe id set polled by waiters, so it works across threads and event loops. Not re-entrant: nothing awaited inside a bring-up may start or wake the same environment. `start_environment(reuse_if_running=True)` returns without a second bring-up when the row is `running` and `get_status()` is not "stopped" (`_is_already_up`) (for callers that only need it running, e.g. `ensure_environment_running`); leave it False when starting to apply changes (restart, bundle update, git source, copied workspace). Wake skips on the same check. Bring-ups must not run on a hand-made event loop that is simply closed: the abandoned task keeps the lock. A waiter that gets no turn within `BRING_UP_WAIT_TIMEOUT_SECONDS` gets `BringUpWaitTimeout` and writes no status. Stop, suspend, rebuild and delete are not serialized.
 - `delete_environment_instance()` - DOWN operation with volume cleanup
 - `_container_exists()` - Check if Docker container exists (stopped or running)
 - `_sync_dynamic_data()` - Sync prompts and credentials to running environment
@@ -190,7 +191,8 @@ Manages one shared Docker image per template, tagged by a content hash of the bu
 ### DockerEnvironmentAdapter (`backend/app/services/environments/adapters/docker_adapter.py`)
 
 - `initialize()` - Validates that `docker-compose.yml` exists in the instance directory; no longer runs `docker-compose build` (image is pre-built by `TemplateImageService`)
-- `start()` - UP operation (`docker-compose up -d`), wait for health check
+- `start()` - UP operation (`docker-compose up -d`), wait for health check. When `_has_stale_network()` finds a stopped container bound to a deleted `agent-bridge` id (main project `down`/`up` with no env running), it removes that container by id (no force) before `up`, which then creates a new one; see [Production Deployment](../../infrastructure/deployment.md)
+- Compose commands (`_run_compose_command`) are bounded by `COMPOSE_TIMEOUT_SECONDS`; the process is terminated on timeout and on cancellation.
 - `stop()` - STOP operation (`docker-compose stop`)
 - `rebuild()` - DOWN + optional UP; no `docker-compose build` step (image is pre-built by `TemplateImageService`)
 - `delete()` - DOWN with volumes (`docker-compose down -v --remove-orphans`); tolerates a missing `docker-compose.yml`
@@ -314,7 +316,7 @@ Each template has its own Dockerfile and docker-compose template. Both share the
 **docker-compose.template.yml** (`backend/app/env-templates/<template>/docker-compose.template.yml`): <!-- nocheck -->
 - No `build:` block — image is pre-built by `TemplateImageService` and referenced by tag
 - Volume mounts: `core:/app/core:ro` (read-only), `workspace:/app/workspace` (read-write)
-- Networks: `agent-bridge` (shared with backend), `agent-env-${ENV_ID}` (isolated)
+- Networks: only `agent-bridge` (external, owned by the main compose project and shared with the backend); no template defines a per-environment network
 - Variables substituted: `${ENV_ID}`, `${AGENT_ID}`, `${AGENT_PORT}`, `${TEMPLATE_IMAGE_TAG}`
 
 ### Rebuild Overwrite Files

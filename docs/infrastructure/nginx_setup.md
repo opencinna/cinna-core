@@ -5,6 +5,7 @@ one_liner: "Reverse-proxy setup: one unified production config routes every back
 primary_label: reference
 docs:
   data volumes: data_volumes.md
+  deployment: deployment.md
 ---
 # Nginx Setup
 

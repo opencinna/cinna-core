@@ -1,3 +1,4 @@
+import contextlib
 import json
 import os
 import re
@@ -39,6 +40,10 @@ from app.services.environments.workspace_setup import (
 )
 
 logger = logging.getLogger(__name__)
+
+# Every compose call works on a local image and one container (up, stop, down).
+COMPOSE_TIMEOUT_SECONDS = 300
+COMPOSE_TERMINATE_GRACE_SECONDS = 10
 
 # A setup fingerprint: sha256 hex, as written by compute_setup_fingerprint.
 _FINGERPRINT_RE = re.compile(r"^[0-9a-f]{64}$")
@@ -171,8 +176,13 @@ class DockerEnvironmentAdapter(EnvironmentAdapter, LocalFilesAccessInterface):
 
         This only starts the container and waits for health check.
         Package installation and other setup should be handled by the lifecycle manager.
+
+        A stopped container whose network was recreated can never start again,
+        so it is removed first and ``up`` creates a new one (see
+        ``_remove_container_with_stale_network``).
         """
         logger.info(f"Starting container {self.container_name} (env_id={self.env_id})")
+        await asyncio.to_thread(self._remove_container_with_stale_network)
         await self._run_compose_command(["up", "-d"])
         logger.info(f"Container {self.container_name} started, waiting for health check")
 
@@ -1413,6 +1423,11 @@ class DockerEnvironmentAdapter(EnvironmentAdapter, LocalFilesAccessInterface):
 
         Returns:
             Command output
+
+        Raises:
+            RuntimeError: No result within ``COMPOSE_TIMEOUT_SECONDS``.
+
+        The process is stopped on timeout and when the caller is cancelled.
         """
         cmd = ["docker-compose", "-f", str(self.env_dir / "docker-compose.yml")] + args
 
@@ -1425,7 +1440,20 @@ class DockerEnvironmentAdapter(EnvironmentAdapter, LocalFilesAccessInterface):
             stderr=asyncio.subprocess.PIPE
         )
 
-        stdout, stderr = await process.communicate()
+        try:
+            stdout, stderr = await asyncio.wait_for(
+                process.communicate(), COMPOSE_TIMEOUT_SECONDS
+            )
+        except TimeoutError as e:
+            logger.error(f"docker-compose {' '.join(args)} timed out for {self.container_name}")
+            await self._terminate_process(process)
+            raise RuntimeError(
+                f"docker-compose {' '.join(args)} did not finish within "
+                f"{COMPOSE_TIMEOUT_SECONDS} s. Try Rebuild on this environment."
+            ) from e
+        except asyncio.CancelledError:
+            await self._terminate_process(process)
+            raise
 
         if process.returncode != 0:
             stderr_text = stderr.decode()
@@ -1436,12 +1464,76 @@ class DockerEnvironmentAdapter(EnvironmentAdapter, LocalFilesAccessInterface):
         logger.debug(f"docker-compose {' '.join(args)} completed successfully")
         return stdout.decode()
 
+    @staticmethod
+    async def _terminate_process(process: asyncio.subprocess.Process) -> None:
+        """SIGTERM, then SIGKILL after the grace period (or at once if cancelled), and reap."""
+        if process.returncode is not None:
+            return
+        with contextlib.suppress(ProcessLookupError):
+            process.terminate()
+        try:
+            await asyncio.wait_for(process.wait(), COMPOSE_TERMINATE_GRACE_SECONDS)
+        except TimeoutError:
+            pass
+        finally:
+            if process.returncode is None:
+                with contextlib.suppress(ProcessLookupError):
+                    process.kill()
+        await process.wait()
+
     def get_container(self) -> Container | None:
         """Get Docker container object."""
         try:
             return self.docker_client.containers.get(self.container_name)
         except docker.errors.NotFound:
             return None
+
+    def _remove_container_with_stale_network(self) -> None:
+        """Remove the stopped container if its network was deleted and exists again under a new id.
+
+        Docker starts a container by the stored endpoint ``NetworkID``, so after
+        the main compose project is taken down and up again, plain ``up`` fails
+        with "network <id> not found". ``HostConfig.NetworkMode`` is not checked:
+        a never-started container can hold a dead id there and still start.
+
+        Removal is by the inspected id and without ``force``, not through
+        ``up --force-recreate``: a concurrent ``start()`` may already have
+        replaced the container, and its new one must survive.
+
+        Does nothing when the network is missing altogether (recreating cannot
+        help; compose reports it). Docker errors are logged, never raised.
+        Blocking.
+        """
+        try:
+            container = self.get_container()
+            if container is None or not self._has_stale_network(container):
+                return
+            container.remove()
+            logger.warning(
+                f"Container {self.container_name} references a Docker network that no longer exists; recreating it"
+            )
+        except docker.errors.NotFound:
+            logger.info(f"Container {self.container_name} with a stale network is already removed")
+        except Exception as e:
+            logger.warning(f"Could not check or remove {self.container_name} for a stale network: {e}")
+
+    def _has_stale_network(self, container: Container) -> bool:
+        """Whether a stopped container is bound to a deleted network whose name exists again. Blocking."""
+        if container.status not in ("created", "exited"):
+            return False
+        for name, endpoint in container.attrs["NetworkSettings"]["Networks"].items():
+            network_id = endpoint.get("NetworkID")
+            if network_id and not self._network_exists(network_id) and self._network_exists(name):
+                return True
+        return False
+
+    def _network_exists(self, id_or_name: str) -> bool:
+        """Whether Docker knows the network. Blocking."""
+        try:
+            self.docker_client.networks.get(id_or_name)
+            return True
+        except docker.errors.NotFound:
+            return False
 
     async def get_container_id(self) -> str | None:
         """Id of the container, or None when it is missing or Docker can't be asked."""

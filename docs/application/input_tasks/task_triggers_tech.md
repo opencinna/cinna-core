@@ -141,7 +141,7 @@ Scheduler method:
 **TaskTriggerScheduler** (`backend/app/services/tasks/task_trigger_scheduler.py`):
 - APScheduler BackgroundScheduler; interval=1 minute; max_instances=1 (prevents overlapping poll cycles)
 - Functions named `start_scheduler` / `shutdown_scheduler`; aliased on import in main.py to `start_task_trigger_scheduler` / `shutdown_task_trigger_scheduler`
-- Follows the pattern of `file_cleanup_scheduler.py` and `environment_suspension_scheduler.py`
+- The poll runs on the main application event loop (captured at `start_scheduler()`), like `agent_schedule_scheduler.py`; a tick is skipped while the previous poll is still running
 
 ## Frontend Components
 

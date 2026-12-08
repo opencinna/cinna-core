@@ -4,11 +4,13 @@ import hashlib
 import logging
 import time
 import asyncio
+from contextlib import asynccontextmanager
 from pathlib import Path
 from uuid import UUID
 from sqlmodel import Session, select
+from sqlalchemy.exc import InvalidRequestError
 from sqlalchemy.orm.attributes import flag_modified
-from collections.abc import Awaitable, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable
 from typing import NamedTuple, Optional
 from datetime import UTC, datetime, timedelta
 
@@ -25,6 +27,7 @@ from app.core import security
 from app.utils import detect_anthropic_credential_type
 from .adapters.base import EnvironmentAdapter, EnvInitConfig
 from .adapters.docker_adapter import DockerEnvironmentAdapter
+from .bring_up_lock import bring_up_lock
 from .sdk_constants import (
     CREDENTIAL_TYPE_TO_BAG_KEY,
     SDK_TO_CREDENTIAL_TYPE,
@@ -1250,8 +1253,10 @@ class EnvironmentLifecycleManager:
         """True when ``adapter.start()`` did not keep the container it found.
 
         ``docker compose up`` recreates a container whose image or compose
-        config changed (rebuild, image-tag change, AI key or model change), so
-        an "existing" container can come back as a new one without the state
+        config changed (rebuild, image-tag change, AI key or model change), and
+        ``adapter.start()`` recreates a stopped one whose Docker network was
+        deleted and created again (main compose project down/up), so an
+        "existing" container can come back as a new one without the state
         installed in it. The rotated auth token no longer forces this: it is
         delivered through the mounted ``runtime_secrets`` file, and the
         compose file stays byte-identical across a plain stop/start. An
@@ -1322,15 +1327,115 @@ class EnvironmentLifecycleManager:
 
         logger.debug(f"New container setup completed for environment {environment.id}")
 
+    @asynccontextmanager
+    async def _exclusive_bring_up(
+        self, db_session: Session, environment: AgentEnvironment
+    ) -> AsyncIterator[None]:
+        """Serialize start and wake of one environment (see ``bring_up_lock``).
+
+        Inside the block ``environment`` shows the row as the previous holder
+        left it (status, rotated auth token). The caller's pending changes are
+        committed first, so the wait holds no open transaction; a bring-up
+        commits them with its first status write anyway.
+
+        Nothing awaited inside a bring-up may start or wake the same
+        environment: the lock is not re-entrant. Event handlers are safe, they
+        run as separate tasks.
+        """
+        env_id = environment.id
+        db_session.add(environment)
+        db_session.commit()
+        async with bring_up_lock(env_id):
+            try:
+                db_session.refresh(environment)
+            except InvalidRequestError as e:
+                from app.services.environments.environment_service import (
+                    EnvironmentNotFoundError,
+                )
+
+                raise EnvironmentNotFoundError(
+                    f"Environment {env_id} was deleted before it could be started"
+                ) from e
+            yield
+
+    async def _is_already_up(self, environment: AgentEnvironment) -> bool:
+        """Whether the row says ``running`` and the container has not gone away.
+
+        Stop does not take the bring-up lock: it can kill the container mid-sync,
+        and the bring-up, whose sync errors are swallowed, still writes
+        ``running``. ``get_status()`` returns "stopped" only for an exited or
+        missing container; a Docker error or a failed health check does not
+        justify another bring-up.
+        """
+        return (
+            environment.status == "running"
+            and await self.get_adapter(environment).get_status() != "stopped"
+        )
+
+    async def _reuse_running_environment(
+        self,
+        db_session: Session,
+        environment: AgentEnvironment,
+        agent: Agent,
+        emit_events: bool = True,
+    ) -> bool:
+        """Finish a bring-up request that found the environment running.
+
+        Another bring-up got there first. Running it again would rotate the auth
+        token (and possibly replace the container) under that caller's stream.
+
+        ENVIRONMENT_ACTIVATED is emitted even if the other bring-up emitted it:
+        this caller's session may have been parked as ``pending_stream`` after
+        that event was handled. A second drain is harmless, the per-session lock
+        in ``process_pending_messages`` serializes it.
+        """
+        logger.info(f"Environment {environment.id} is already running; skipping bring-up")
+        # A plain start does not count as activity; the idle check must not
+        # suspend the environment under this caller.
+        environment.last_activity_at = datetime.now(UTC)
+        db_session.add(environment)
+        db_session.commit()
+
+        if emit_events:
+            from app.services.events.event_service import event_service
+            from app.models.events.event import EventType
+            await event_service.emit_event(
+                event_type=EventType.ENVIRONMENT_ACTIVATED,
+                model_id=environment.id,
+                user_id=agent.owner_id,
+                meta={
+                    "environment_id": str(environment.id),
+                    "agent_id": str(agent.id),
+                    "instance_name": environment.instance_name
+                }
+            )
+        return True
+
     async def start_environment(
         self,
         db_session: Session,
         environment: AgentEnvironment,
-        agent: Agent
+        agent: Agent,
+        *,
+        reuse_if_running: bool = False,
     ) -> bool:
-        """Start the environment (audited ``start``; see the impl)."""
-        async with audited_operation(environment, agent, ACTION_START):
-            return await self._start_environment_unaudited(db_session, environment, agent)
+        """Start the environment (audited ``start``; see the impl).
+
+        Waits for any other start or wake of the same environment.
+
+        Args:
+            reuse_if_running: For callers that only need a running environment:
+                when another bring-up has already made it ``running`` (and the
+                container is still there), return True without a second one. Leave False when starting in order
+                to apply changes (restart, bundle update, git source).
+        """
+        async with self._exclusive_bring_up(db_session, environment):
+            if not (reuse_if_running and await self._is_already_up(environment)):
+                async with audited_operation(environment, agent, ACTION_START):
+                    return await self._start_environment_unaudited(
+                        db_session, environment, agent
+                    )
+        return await self._reuse_running_environment(db_session, environment, agent)
 
     async def _start_environment_unaudited(
         self,
@@ -1643,11 +1748,21 @@ class EnvironmentLifecycleManager:
         agent: Agent,
         emit_events: bool = True
     ) -> bool:
-        """Wake a suspended environment (audited ``wake``; see the impl)."""
-        async with audited_operation(environment, agent, ACTION_WAKE):
-            return await self._activate_suspended_environment_unaudited(
-                db_session, environment, agent, emit_events=emit_events
-            )
+        """Wake a suspended environment (audited ``wake``; see the impl).
+
+        Waits for any other start or wake of the same environment, and returns
+        True without a second bring-up when it is ``running`` by then and its
+        container is still there.
+        """
+        async with self._exclusive_bring_up(db_session, environment):
+            if not await self._is_already_up(environment):
+                async with audited_operation(environment, agent, ACTION_WAKE):
+                    return await self._activate_suspended_environment_unaudited(
+                        db_session, environment, agent, emit_events=emit_events
+                    )
+        return await self._reuse_running_environment(
+            db_session, environment, agent, emit_events=emit_events
+        )
 
     async def _activate_suspended_environment_unaudited(
         self,
