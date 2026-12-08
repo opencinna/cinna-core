@@ -167,21 +167,11 @@ def _swallowed_failures():
     """Collect what ``persist``'s never-raises guard logged instead of raising.
 
     A handler attached straight to the module logger, not ``caplog``, and the
-    logger is force-enabled for the duration. Both are necessary, and neither
-    is obvious:
-
-    - ``caplog`` installs its handler on the **root** logger, so it only sees
-      what propagates there.
-    - Nothing propagates, because the session-scoped ``setup_db`` fixture runs
-      Alembic, and ``alembic.config.Config`` calls ``logging.config.fileConfig``
-      with its default ``disable_existing_loggers=True``. Every logger created
-      before that point — including this module's — comes back with
-      ``disabled = True`` for the rest of the session.
-
-    An assertion written the natural way (``caplog.text``) is therefore
-    **vacuously true against an empty string** and proves nothing. That is the
-    same failure this file exists to end, one level down, so it is written out
-    here rather than left as a shrug.
+    logger is force-enabled for the duration, so the result does not depend
+    on test order (an Alembic run used to disable application loggers;
+    ``env.py`` no longer does, but it still replaces the root handlers that
+    ``caplog`` relies on). A ``not in caplog.text`` assertion passes
+    vacuously whenever nothing was captured, so records are collected here.
 
     Records are kept whole so a test can assert on the *exception type* the
     guard swallowed, not merely on a message string.

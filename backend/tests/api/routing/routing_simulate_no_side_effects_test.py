@@ -8,10 +8,8 @@ any of those, and simulate calls only `decide`. These tests are what proves the
 claim rather than restating it.
 
 **Every absence here is asserted against durable state**, never against a log.
-`caplog` is vacuous in this suite once Alembic's `fileConfig` has disabled the
-app loggers, and the negative form (`assert x not in caplog.text`) then passes
-forever against an empty string while reading, in review, exactly like a
-careful absence proof. A no-side-effects assertion is the shape that invites
+A `not in caplog.text` check is a weak absence proof: it passes whenever
+the logger captured nothing, for any reason. Hence durable state. A no-side-effects assertion is the shape that invites
 it. So:
 
   - **binding** — a direct `ChannelThreadBinding` count (documented exemption:

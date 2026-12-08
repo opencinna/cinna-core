@@ -1,4 +1,5 @@
 
+import jwt
 from fastapi.testclient import TestClient
 
 from app.core.config import settings
@@ -38,6 +39,15 @@ def test_use_access_token(
     result = r.json()
     assert r.status_code == 200
     assert "email" in result
+
+
+def test_superuser_fixture_token_outlives_the_suite(
+    superuser_token_headers: dict[str, str],
+) -> None:
+    """The token is minted once per session, so it must not expire mid-run."""
+    token = superuser_token_headers["Authorization"].removeprefix("Bearer ")
+    claims = jwt.decode(token, options={"verify_signature": False})
+    assert claims["exp"] - claims["iat"] >= 12 * 60 * 60
 
 
 # ``test_recovery_password`` and ``test_recovery_password_user_not_exits`` used

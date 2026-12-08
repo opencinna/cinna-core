@@ -136,23 +136,10 @@ def _handler_warnings(
 ) -> Iterator[list[logging.LogRecord]]:
     """Collect a module's warnings — with a handler, deliberately not ``caplog``.
 
-    ``caplog`` cannot answer this question in this suite, and the way it fails
-    is the reason it is not used:
-
-    * it installs its handler on the **root** logger, so it sees only what
-      propagates there, and
-    * nothing propagates, because the session-scoped autouse ``setup_db``
-      fixture runs Alembic and ``alembic.config.Config`` calls
-      ``logging.config.fileConfig`` with its default
-      ``disable_existing_loggers=True``. Every logger that existed by then —
-      this module's included, since collection imports it — comes back
-      ``disabled = True`` for the rest of the session.
-
-    So the logger is force-enabled here and a handler is attached straight to
-    it. See ``backend/tests/README.md`` ("caplog assertions are vacuous for the
-    rest of the session") and ``_swallowed_failures`` in
-    ``tests/api/routing/routing_persist_session_ownership_test.py``, the same
-    pattern one level down.
+    Written when Alembic's ``fileConfig`` still disabled every existing logger
+    for the rest of the session, which left ``caplog`` empty.
+    ``app/alembic/env.py`` now keeps them enabled. Force-enabling the logger and
+    attaching a handler straight to it stays correct either way.
 
     Whole records are kept, not formatted text, so a caller can assert on the
     record's own fields rather than on a rendered string.
@@ -269,8 +256,8 @@ def test_a_relay_that_fails_its_tail_read_is_met_with_silence() -> None:
     assertion fails when the guard is removed, the log assertion fails when the
     warning is removed or its wording changed.
 
-    The log is read through :func:`_handler_warnings` and **not** through
-    ``caplog``, which cannot see it in this suite; that helper says why. The
+    The log is read through :func:`_handler_warnings` rather than ``caplog``, so
+    it does not depend on the logger being left enabled; see that helper. The
     negative assertion underneath it is safe for the same reason it is normally
     not: the positive one directly above proves the collector is receiving
     records, so an empty list cannot pass both.

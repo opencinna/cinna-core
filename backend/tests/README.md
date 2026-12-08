@@ -66,39 +66,7 @@ Before any test runs, the session-scoped `setup_db` fixture in `conftest.py`:
 
 This ensures the test database schema is always up to date with the latest migrations. Alembic's `env.py` respects a `sqlalchemy.url` set on the config object, which the fixture sets to the test DB URI before calling `command.upgrade`.
 
-**`caplog` assertions are vacuous for the rest of the session.** `app/alembic/env.py` calls
-`logging.config.fileConfig(config.config_file_name)` on every `command.upgrade` run, and that
-call's default is `disable_existing_loggers=True`. Every application logger that already existed
-at that point comes back with `disabled = True` — for the remaining life of the test session, not
-just for the migration. Since `setup_db` runs this before anything else, an assertion like
-`assert "some message" in caplog.text` is comparing against `""` and passes whether or not the
-message was ever logged. This was caught when a draft assertion failed to fail — same detection
-mode as a mutation check. Exposure drifts as files are added, so don't trust a number recorded
-here — re-measure it yourself: `grep -rl caplog backend/tests/` for which files touch `caplog` at
-all, then `grep -rn "in caplog\.\(text\|records\)" backend/tests/` for which of those actually
-assert on it (an `at_level(...)` block with no following `caplog.text`/`caplog.records` check is
-inert, not exposed). A clean grep is a statement about the past tense only — it says no one has
-hit the trap *yet*, not that no one can; treat it as a reason to re-check before adding the next
-`caplog` assertion, not as a guarantee. If you need to assert on a log, don't use `caplog`: attach a
-handler directly to the logger under test and set `logger.disabled = False` first — see
-`_swallowed_failures` in the file above for a working pattern. Better still, avoid log-text
-assertions altogether and assert on observable behavior instead (a returned value, a persisted
-row, the *type* of an exception a guard swallowed) — log assertions are brittle even when they
-technically work.
-
-**Under this trap, positive caplog assertions fail honestly; negative ones lie.**
-`assert x in caplog.text` against `""` fails, loudly and immediately — annoying, but
-self-announcing, and that is exactly how three assertions of this shape in
-`tests/unit/test_channel_reply_instrumentation.py` were caught (they passed alone, then failed the
-moment a file exercising `setup_db`, such as anything under `tests/architecture/`, ran first in the
-same session). `assert x not in caplog.text` against `""` **passes vacuously, in every scope,
-forever** — there is no run in which it can fail, whether or not the code it claims to guard is
-even present. It reads in review as a careful test proving something is absent, and it is proving
-nothing. The three failures above were only caught because the author happened to write the
-positive form; a negative form of the same mistake would still be green today. Treat this as a
-rule, not a coincidence: never write `not in caplog.text` (or `not in caplog.records`) as a
-regression guard, and be suspicious of any existing one — it cannot have failed a mutation check,
-so its presence proves nothing about whether it was ever checked.
+**Logging and `caplog`.** `app/alembic/env.py` calls `fileConfig(..., disable_existing_loggers=False)`, so an in-process migration (`setup_db`, `tests/migrations/`) no longer disables application loggers and `caplog` works in any test order. A migration still replaces the root handlers and sets root to WARN, so to see INFO use `caplog.at_level(..., logger="app.some.module")`. A test that itself runs a migration shouldn't rely on `caplog` afterwards. Prefer asserting on observable behaviour (a returned value, a persisted row, the type of an exception a guard swallowed) over log text, and never use `not in caplog.text` as the only guard: pair it with a positive assertion that the logger was capturing at all. Handler-based helpers (e.g. `_swallowed_failures`) remain valid.
 
 ### Transaction Isolation (Savepoint Pattern)
 
@@ -506,6 +474,8 @@ body, so where the *content* matters, assert on `html_content` too.
    - On a path that includes untracked files — a directory or glob, which most in-flight feature directories mix — it exits 0 and silently skips them: no error, no mention. Naming a bare untracked file errors loudly instead (exit 1), so the dangerous form is the *scoped* one that partially succeeds. You are told the restore succeeded while your mutation is still in place, and the next run measures the mutated tree.
 
    Partial success is worse than either total failure or total success: the tree ends in a state nobody intended, and the exit code describes neither half. So the rule is not "avoid a `git checkout --` footgun" — it is `cp` first, restore from the copy, `diff` to confirm byte-identity. Verify the effect, never the exit code. If a mutation-check revert ever looks off (an unexpectedly empty `git diff HEAD`, a file shorter than you left it), say so immediately rather than quietly restoring and moving on — a near-miss that gets silently corrected teaches nobody.
+
+9. **Give `ids=[...]` to `parametrize` values that are bytes or vary per run** (timestamps, random data, gzip output). The suite runs under pytest-xdist, and workers that generate different ids fail collection with "Different tests were collected between gw0 and gw2".
 
 ## Testing Session-Driven Flows (Tasks, Agents, Streaming)
 

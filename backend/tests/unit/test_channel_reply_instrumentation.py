@@ -137,16 +137,11 @@ def _spy_log_detail(monkeypatch) -> list[tuple[BaseException, str]]:
     reaches the log — total by construction, per its own docstring — so
     spying on it directly proves *the surviving exception itself* reached
     that decision point, and what it decided, without going anywhere near
-    ``logging``. That distinction matters here specifically: the
-    session-scoped ``setup_db`` fixture runs Alembic before any test, and
-    ``alembic.config.Config`` calls ``logging.config.fileConfig`` with its
-    default ``disable_existing_loggers=True``, which leaves every
-    application logger — this module's included — permanently ``disabled``
-    for the rest of the session (see ``tests/README.md``, "caplog assertions
-    are vacuous for the rest of the session"). Any assertion routed through
-    ``caplog.text`` is comparing against ``''`` in that scope and passes
-    whether or not the call ever happened — which is exactly how the three
-    assertions this file used to make went unnoticed until a full-suite run.
+    ``logging``. That distinction matters here specifically:
+    a spy states the decision directly, where a log line only implies it.
+    This file used to assert through ``caplog.text``, which was empty after
+    an Alembic run disabled application loggers (``env.py`` no longer does;
+    see ``tests/README.md``, "Logging and ``caplog``").
     """
     calls: list[tuple[BaseException, str]] = []
     original = _cis._log_detail
@@ -167,9 +162,7 @@ def _unswallowed_module_warnings():
     Used only for the one property here that genuinely IS a log line — "the
     drop of the unfileable event is itself observable rather than silent"
     (Rule 1's half of the bargain) is a claim about whether a warning was
-    emitted at all, not about which exception it carried. ``caplog`` cannot
-    answer that in this scope for the reason given in ``_spy_log_detail``
-    above, so this attaches a handler straight to the module logger and
+    emitted at all, not about which exception it carried. this attaches a handler straight to the module logger and
     force-enables it for the duration instead — the same manoeuvre as
     ``_swallowed_failures`` in
     ``tests/api/routing/routing_persist_session_ownership_test.py``.
@@ -220,8 +213,7 @@ def test_expired_channel_does_not_replace_the_delivery_failure(monkeypatch) -> N
     # The failure handed to the log is the ORIGINAL send failure, not a
     # reload error that displaced it — proved directly on what reached
     # ``_log_detail`` rather than by matching a substring in ``caplog.text``
-    # (see ``_spy_log_detail`` for why that check is unconditionally vacuous
-    # in this scope).
+    # (see ``_spy_log_detail``).
     assert detail_calls, "the except-branch never reached _log_detail"
     assert detail_calls[-1][0] is original
     # And the drop of the unfileable event is itself observable rather than

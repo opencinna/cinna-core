@@ -567,7 +567,7 @@ class TestContainerReplacementDetection:
     def test_changed_id_forces_full_setup_without_new_container_steps(
         self, tmp_path, runner, caplog, monkeypatch
     ):
-        # Alembic's fileConfig (session setup_db) can leave this logger disabled.
+        # Independent of any earlier logging config that disabled this logger.
         monkeypatch.setattr(lifecycle_module.logger, "disabled", False)
         mgr, adapter = _manager(tmp_path)
         self._spy(mgr)

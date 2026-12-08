@@ -456,10 +456,8 @@ def test_a_failing_audit_write_is_swallowed_and_the_caller_can_still_commit(
     a rollback with nothing pending commits happily on a broken session, so
     the assertion has to be a write that actually goes through the app.
 
-    A ``caplog`` assertion would prove nothing here — ``setup_db``'s
-    ``fileConfig`` disables the application loggers for the whole session, so
-    the handler's ``logger.exception`` is compared against an empty string
-    (see the README). The observable behaviour is the only honest evidence.
+    Not asserted through ``caplog``: observable behaviour is stronger evidence
+    than a log line (see ``tests/README.md``, "Logging and ``caplog``").
     """
     # ── Phase 1 ────────────────────────────────────────────────────────
     email = random_email()

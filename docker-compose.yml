@@ -7,6 +7,9 @@ services:
     # Multiple workers cause "Session not found" because initialize and
     # subsequent requests may hit different workers.
     command: ["fastapi", "run", "--workers", "1", "app/main.py"]
+    # git's detached auto-maintenance leaves orphaned processes that uvicorn
+    # as PID 1 never reaps; Docker's init (tini) does.
+    init: true
     restart: always
     extra_hosts:
       - "host.docker.internal:host-gateway"

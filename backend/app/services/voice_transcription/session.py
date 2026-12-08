@@ -300,7 +300,10 @@ class VoiceSession:
         finally:
             for task in tasks:
                 task.cancel()
-            await asyncio.gather(*tasks, return_exceptions=True)
+            # Not ``gather``: cancelled here, it raises a child's CancelledError
+            # in place of ours, and an AnyIO cancel scope then fails to
+            # recognise its own cancel. ``_guard`` leaves no exception to collect.
+            await asyncio.wait(tasks)
 
     async def _guard(self, body: Any) -> None:
         """Run one session task; an unexpected error still ends the session."""

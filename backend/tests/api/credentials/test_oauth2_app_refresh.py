@@ -254,15 +254,27 @@ def test_disabled_app_refuses_tokens_without_network_and_writes_nothing(
     """
     1. A near-expiry grant is linked (one sync refresh)
     2. Admin disables the app → the resync, the access-token endpoint (409
-       oauth_app_disabled) and the sweep make no provider call
-    3. Re-enabling: no refresh error was recorded, expiry unchanged
+       oauth_app_disabled) and the sweep make no provider call and leave the
+       stored blob untouched
+    3. Re-enabling resyncs, which refreshes the still-due grant once, with the
+       refresh token stored before the app was disabled
     """
+
+    def stored_ciphertext() -> str:
+        # Encryption is salted, so even a rewrite of equal data changes this.
+        db.expire_all()
+        return db.get(Credential, uuid.UUID(cred["id"])).encrypted_data
+
     with fake_provider() as fake:
-        fake.refresh_answer = RotatingRefresh(expires_in=-30)
+        rotating = RotatingRefresh(expires_in=-30)
+        fake.refresh_answer = rotating
         app, cred = _granted(client, ctx, fake, expires_in=-30)
         link_credential_to_agent(client, ctx.headers, ctx.agent["id"], cred["id"])
         before = get_oauth_metadata(client, ctx.headers, cred["id"])
+        ciphertext = stored_ciphertext()
         calls = len(fake.requests)
+        # Any later refresh stores an expiry clearly different from ``before``.
+        rotating.expires_in = 3600
 
         update_oauth_app(client, ctx.su, app["id"], enabled=False)
         r = _access_token(client, ctx, cred["id"])
@@ -271,12 +283,16 @@ def test_disabled_app_refuses_tokens_without_network_and_writes_nothing(
         stats = run_oauth_refresh_sweep(db)
         assert stats["refreshed"] == 0
         assert len(fake.requests) == calls
+        assert stored_ciphertext() == ciphertext
 
         update_oauth_app(client, ctx.su, app["id"], enabled=True)
+        refreshes = fake.token_calls("refresh_token")
+        assert len(refreshes) == 2
+        assert refreshes[-1].form["refresh_token"] == "odoo-refresh-r1"
     after = get_oauth_metadata(client, ctx.headers, cred["id"])
     assert after["status"] == "ready"
     assert after["refresh_error"] is None
-    assert after["expires_at"] == before["expires_at"]
+    assert after["expires_at"] >= before["expires_at"] + 3600
 
 
 def test_sweep_refreshes_oauth2_app_credential_of_a_running_env(

@@ -29,6 +29,7 @@ from tests.utils.agent import create_agent_via_api
 from tests.utils.ai_credential import create_random_ai_credential
 from tests.utils.background_tasks import drain_tasks
 from tests.utils.environment import list_environments
+from tests.utils.llm_plugin import create_marketplace
 from tests.utils.user import create_random_user, user_authentication_headers
 
 _API = settings.API_V1_STR
@@ -45,27 +46,6 @@ def _make_user_and_headers(client: TestClient) -> tuple[dict, dict[str, str]]:
     )
     create_random_ai_credential(client, headers, set_default=True)
     return user, headers
-
-
-def _create_marketplace(
-    client: TestClient,
-    headers: dict[str, str],
-    *,
-    url: str = "https://example.com/mkt.git",
-    public_discovery: bool = True,
-) -> dict:
-    r = client.post(
-        f"{_PLUGINS_BASE}/marketplaces",
-        headers=headers,
-        json={
-            "url": url,
-            "git_branch": "main",
-            "public_discovery": public_discovery,
-            "access_mode": "allow_all",
-        },
-    )
-    assert r.status_code == 200, r.text
-    return r.json()
 
 
 def _seed_marketplace_plugin(
@@ -388,7 +368,7 @@ def test_environment_sync_status_partial_failures_field(
         return  # No running env — skip.
 
     # ── Phase 2: Seed plugin ──────────────────────────────────────────────
-    mkt = _create_marketplace(client, superuser_token_headers)
+    mkt = create_marketplace(client, superuser_token_headers)
     mkt_id = mkt["id"]
     plugin = _seed_marketplace_plugin(
         client, superuser_token_headers, mkt_id, name="partial-fail-plugin"
@@ -462,7 +442,7 @@ def test_plugin_sync_response_fields_always_present(
     agent_id = agent["id"]
     drain_tasks()
 
-    mkt = _create_marketplace(client, superuser_token_headers)
+    mkt = create_marketplace(client, superuser_token_headers)
     mkt_id = mkt["id"]
     plugin = _seed_marketplace_plugin(
         client, superuser_token_headers, mkt_id, name="field-check-plugin"

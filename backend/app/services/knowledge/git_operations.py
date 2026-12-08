@@ -121,6 +121,22 @@ def _git_network_timeout() -> int:
     return settings.GIT_SOURCE_NETWORK_TIMEOUT_SECONDS
 
 
+def _git_base_env(ssh_key_path: Optional[str] = None) -> dict:
+    """Base env for every git subprocess that may reach a remote.
+
+    ``GIT_TERMINAL_PROMPT=0``: git asks for HTTPS credentials on ``/dev/tty``,
+    so on a server with a terminal attached a private or vanished repo would
+    hang instead of failing with "could not read Username".
+
+    ``GIT_SSH_COMMAND`` is set whatever the URL: git uses it for every SSH form
+    (``git@host:path`` and ``ssh://``) and ignores it for HTTPS.
+    """
+    env = os.environ.copy()
+    env["GIT_TERMINAL_PROMPT"] = "0"
+    env["GIT_SSH_COMMAND"] = create_git_ssh_command(ssh_key_path)
+    return env
+
+
 def _apply_network_timeout_env(env: dict) -> dict:
     """Add the HTTP low-speed-abort window to a git subprocess env (in place).
 
@@ -151,8 +167,11 @@ def create_git_ssh_command(ssh_key_path: Optional[str] = None) -> str:
     # In production, you might want to configure known_hosts properly.
     # ConnectTimeout + keepalive bound a hung SSH remote so a stalled
     # connect / transfer fails fast instead of blocking indefinitely.
+    # BatchMode: GIT_TERMINAL_PROMPT doesn't reach ssh, which would otherwise ask
+    # for a passphrase or password on the server's terminal.
     timeout = _git_network_timeout()
     base_options = (
+        '-o BatchMode=yes '
         '-o StrictHostKeyChecking=no '
         '-o UserKnownHostsFile=/dev/null '
         '-o LogLevel=ERROR '
@@ -443,10 +462,7 @@ def verify_repository_access(
         # SSRF / egress guard on the resolved host before any network call.
         assert_git_url_allowed(git_url)
 
-        # Set up SSH command for SSH URLs (to disable strict host key checking)
-        env = os.environ.copy()
-        if git_url.startswith('git@'):
-            env['GIT_SSH_COMMAND'] = create_git_ssh_command(ssh_key_path)
+        env = _git_base_env(ssh_key_path)
 
         # Use git ls-remote to check access without cloning
         logger.info(f"Verifying access to repository: {git_url}")
@@ -475,10 +491,10 @@ def verify_repository_access(
         # Provide user-friendly error messages
         if "could not read Username" in error_msg or "could not read Password" in error_msg:
             return False, "Cannot authenticate with HTTPS URL. Use SSH URL format (git@host:owner/repo.git) with SSH keys."
-        elif "Could not resolve host" in error_msg or "Could not read from remote" in error_msg:
-            return False, "Connection failed. Check the repository URL."
         elif "Permission denied" in error_msg or "publickey" in error_msg:
             return False, "Authentication failed. Check SSH key configuration."
+        elif "Could not resolve host" in error_msg or "Could not read from remote" in error_msg:
+            return False, "Connection failed. Check the repository URL."
         elif "Repository not found" in error_msg:
             return False, "Repository not found or access denied."
         else:
@@ -536,11 +552,8 @@ def clone_repository(
         # SSRF / egress guard on the resolved host before any network call.
         assert_git_url_allowed(git_url)
 
-        # Set up SSH command for SSH URLs (to disable strict host key checking)
-        env = os.environ.copy()
+        env = _git_base_env(ssh_key_path)
         _apply_network_timeout_env(env)
-        if git_url.startswith('git@'):
-            env['GIT_SSH_COMMAND'] = create_git_ssh_command(ssh_key_path)
 
         logger.info(f"Cloning repository {git_url} to {destination}")
 
@@ -812,10 +825,8 @@ def subdir_changed_between(
         # read it back and re-assert the guard before the next network call.
         remote_url = repo.remotes.origin.url if repo.remotes else repo_url
         assert_git_url_allowed(remote_url)
-        env = os.environ.copy()
+        env = _git_base_env(ssh_key_path)
         _apply_network_timeout_env(env)
-        if remote_url.startswith("git@"):
-            env["GIT_SSH_COMMAND"] = create_git_ssh_command(ssh_key_path)
 
         try:
             # Fetch just the base commit's snapshot (depth=1) so its subdir tree
@@ -846,11 +857,9 @@ FETCH_TREE_MAX_BYTES = 16 * 1024 * 1024
 
 def _fetch_tree_env() -> dict:
     """Subprocess env for an anonymous public-HTTPS fetch of untrusted content."""
-    env = os.environ.copy()
+    env = _git_base_env()
     _apply_network_timeout_env(env)
-    # Never prompt for credentials (a private or vanished repo fails at once)
-    # and never run an LFS smudge filter on content nobody vetted.
-    env["GIT_TERMINAL_PROMPT"] = "0"
+    # Never run an LFS smudge filter on content nobody vetted.
     env["GIT_LFS_SKIP_SMUDGE"] = "1"
     return env
 
@@ -946,11 +955,9 @@ def run_git_probe(
     Returns stdout; raises :class:`GitOperationError` carrying git's stderr,
     or ``"... timed out after Ns"`` on the kill.
     """
-    env = os.environ.copy()
+    env = _git_base_env(ssh_key_path)
     _apply_network_timeout_env(env)
-    env["GIT_TERMINAL_PROMPT"] = "0"
     env["GIT_LFS_SKIP_SMUDGE"] = "1"
-    env["GIT_SSH_COMMAND"] = create_git_ssh_command(ssh_key_path)
     return _run_bounded_git(args, cwd=None, env=env, timeout=timeout)
 
 
@@ -1154,10 +1161,7 @@ def pull_repository(
         # SSRF / egress guard on the resolved host before any network call.
         assert_git_url_allowed(target_url)
 
-        # Set up SSH command for SSH URLs (to disable strict host key checking)
-        env = os.environ.copy()
-        if target_url.startswith('git@'):
-            env['GIT_SSH_COMMAND'] = create_git_ssh_command(ssh_key_path)
+        env = _git_base_env(ssh_key_path)
 
         logger.info(f"Pulling latest changes for repository at {repo_path}")
 
@@ -1214,10 +1218,8 @@ def ls_remote_head(
     # SSRF / egress guard on the resolved host before any network call.
     assert_git_url_allowed(git_url)
 
-    env = os.environ.copy()
+    env = _git_base_env(ssh_key_path)
     _apply_network_timeout_env(env)
-    if git_url.startswith('git@'):
-        env['GIT_SSH_COMMAND'] = create_git_ssh_command(ssh_key_path)
 
     try:
         from git.cmd import Git
@@ -1363,9 +1365,7 @@ def fast_forward_push(
         # SSRF / egress guard on the resolved host before any network call.
         assert_git_url_allowed(target_url)
 
-        env = os.environ.copy()
-        if target_url.startswith('git@'):
-            env['GIT_SSH_COMMAND'] = create_git_ssh_command(ssh_key_path)
+        env = _git_base_env(ssh_key_path)
 
         origin = repo.remotes.origin
 

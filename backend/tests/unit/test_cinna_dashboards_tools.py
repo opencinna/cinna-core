@@ -497,9 +497,8 @@ def test_client_maps_non_200_to_an_error_result(status):
 
 
 def test_client_logs_status_and_code_but_never_the_body():
-    # The module logger is patched rather than read through caplog: the session's
-    # Alembic run (fileConfig, disable_existing_loggers=True) disables loggers that
-    # already exist, which makes caplog empty in a combined run (tests/README.md).
+    # The module logger is patched rather than read through caplog, so the
+    # check does not depend on logger or root-handler state left by earlier tests.
     body = {"error": {"code": "invalid_input", "message": "m"}, "input": {"params": {"secret": "v"}}}
     with patch.object(proto, "logger") as logger_mock:
         _post(_client(), body=body, status=422)

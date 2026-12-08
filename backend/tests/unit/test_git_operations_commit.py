@@ -1,4 +1,5 @@
-"""Unit tests for ``git_operations.commit_all`` / ``init_repo_with_remote``.
+"""Unit tests for ``git_operations.commit_all`` / ``init_repo_with_remote``,
+plus the env and error mapping of the remote calls (git itself mocked).
 
 Pure local-git tests — no network, no DB, no HTTP. They exercise the
 empty-remote bootstrap path of git-backed agent versioning (connect onto an
@@ -14,11 +15,20 @@ The API-observable connect / init-path behavior is covered in
 ``tests/api/agents/git/agents_git_source_test.py`` (Scenario 6).
 """
 from pathlib import Path
+from unittest.mock import patch
 
 import git
 import pytest
+from git.exc import GitCommandError
 
-from app.services.knowledge.git_operations import commit_all, init_repo_with_remote
+from app.services.knowledge.git_operations import (
+    clone_repository,
+    commit_all,
+    create_git_ssh_command,
+    init_repo_with_remote,
+    ls_remote_head,
+    verify_repository_access,
+)
 
 
 def _init_unborn_repo(path) -> git.Repo:
@@ -142,3 +152,90 @@ def test_init_repo_with_remote_unborn_head_then_commit_all(tmp_path: Path) -> No
     assert repo.head.commit.message.strip() == "First commit"
     # First commit lands on branch "main" (set by symbolic-ref during init).
     assert repo.active_branch.name == "main"
+
+
+# ── remote calls never prompt ────────────────────────────────────────────────
+
+
+def test_remote_calls_disable_git_credential_prompt(tmp_path, monkeypatch) -> None:
+    """Clone, verify and ls-remote pass GIT_TERMINAL_PROMPT=0, whatever the
+    server's own environment says."""
+    monkeypatch.setenv("GIT_TERMINAL_PROMPT", "1")
+    url = "https://github.com/example/private.git"
+
+    with (
+        patch("app.services.knowledge.git_operations.assert_git_url_allowed"),
+        patch("app.services.knowledge.git_operations.Repo.clone_from") as clone_from,
+        patch("git.cmd.Git") as git_cmd,
+    ):
+        ls_remote = git_cmd.return_value.ls_remote
+        ls_remote.return_value = f"{'a' * 40}\trefs/heads/main"
+        clone_repository(url, str(tmp_path / "clone"))
+        verify_repository_access(url)
+        ls_remote_head(url, "main")
+
+    calls = [*clone_from.call_args_list, *ls_remote.call_args_list]
+    assert len(calls) == 3
+    assert [c.kwargs["env"]["GIT_TERMINAL_PROMPT"] for c in calls] == ["0"] * 3
+
+
+@pytest.mark.parametrize("key_path", [None, "/tmp/id_test"])
+def test_ssh_command_disables_ssh_prompts(key_path) -> None:
+    """BatchMode keeps ssh from asking for a passphrase or password."""
+    assert "-o BatchMode=yes" in create_git_ssh_command(key_path)
+
+
+# ── SSH remotes ──────────────────────────────────────────────────────────────
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "git@github.com:example/private.git",
+        "ssh://git@github.com/example/private.git",
+        "ssh://git@github.com:2222/example/private.git",
+    ],
+)
+def test_remote_calls_use_key_for_every_ssh_url_form(tmp_path, url) -> None:
+    """Clone, verify and ls-remote hand the key to ssh and keep the URL as is.
+
+    The egress guard is stubbed: it refuses the ``ssh://`` scheme itself.
+    """
+    key_path = "/tmp/id_test"
+
+    with (
+        patch("app.services.knowledge.git_operations.assert_git_url_allowed"),
+        patch("app.services.knowledge.git_operations.Repo.clone_from") as clone_from,
+        patch("git.cmd.Git") as git_cmd,
+    ):
+        ls_remote = git_cmd.return_value.ls_remote
+        ls_remote.return_value = f"{'a' * 40}\trefs/heads/main"
+        clone_repository(url, str(tmp_path / "clone"), ssh_key_path=key_path)
+        verify_repository_access(url, ssh_key_path=key_path)
+        ls_remote_head(url, "main", ssh_key_path=key_path)
+
+    calls = [*clone_from.call_args_list, *ls_remote.call_args_list]
+    assert [c.args[0] for c in calls] == [url] * 3
+    for call in calls:
+        assert f'-i "{key_path}"' in call.kwargs["env"]["GIT_SSH_COMMAND"]
+
+
+def test_verify_reports_rejected_key_as_authentication_failure() -> None:
+    """A rejected key also prints "Could not read from remote"; auth wins."""
+    stderr = (
+        "git@github.com: Permission denied (publickey).\n"
+        "fatal: Could not read from remote repository."
+    )
+    with (
+        patch("app.services.knowledge.git_operations.assert_git_url_allowed"),
+        patch("git.cmd.Git") as git_cmd,
+    ):
+        git_cmd.return_value.ls_remote.side_effect = GitCommandError(
+            "git ls-remote", 128, stderr
+        )
+        accessible, message = verify_repository_access(
+            "git@github.com:example/private.git", ssh_key_path="/tmp/id_test"
+        )
+
+    assert not accessible
+    assert message == "Authentication failed. Check SSH key configuration."

@@ -247,10 +247,9 @@ def test_mode_off_writes_no_trace_and_attempts_none(
     4. **Routing still works.** `off` is a diagnostics switch, not a kill
        switch; the decision itself is unchanged and still picks the agent.
 
-    Deliberately **not** asserted through `caplog`. "Nothing was logged" is the
-    forbidden shape in `tests/api/routing/README.md` — `alembic`'s
-    `fileConfig(disable_existing_loggers=True)` makes a `not in caplog.text`
-    guard pass vacuously and forever. The `persist` spy states the same fact
+    Deliberately **not** asserted through `caplog`. "Nothing was logged" is a
+    weak guard: a `not in caplog.text` check passes whenever nothing was
+    captured, for any reason (see `tests/README.md`, "Logging and `caplog`"). The `persist` spy states the same fact
     positively, and states a stronger one: not that a failure went unlogged,
     but that no write was ever begun.
     """

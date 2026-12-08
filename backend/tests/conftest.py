@@ -246,9 +246,15 @@ def client(db: Session) -> Generator[TestClient, None, None]:
     app.dependency_overrides.pop(get_db, None)
 
 
+# Lifetime of the session-wide superuser token: far longer than any suite run.
+_SUPERUSER_TOKEN_EXPIRE_MINUTES = 24 * 60
+
+
 @pytest.fixture(scope="session")
-def superuser_token_headers(setup_db: None) -> dict[str, str]:
+def _session_superuser_token_headers(setup_db: None) -> dict[str, str]:
     """Auth headers for the seeded superuser, minted once per session.
+
+    Tests use ``superuser_token_headers``, which hands out a copy.
 
     The superuser is seeded by ``setup_db`` (committed to the test DB outside
     any rollback transaction). Its token carries ``sv`` (session version) and
@@ -258,6 +264,9 @@ def superuser_token_headers(setup_db: None) -> dict[str, str]:
     test. We use a short-lived ``TestClient`` whose ``get_db`` yields a plain
     session on the test engine (not the per-test savepoint session) so this
     fixture has no dependency on the function-scoped ``db``/``client`` fixtures.
+
+    A serial run outlasts ``ACCESS_TOKEN_EXPIRE_MINUTES``, so the setting is
+    raised for this one login only; tests see the configured value.
     """
     engine = _ensure_test_engine()
 
@@ -267,10 +276,26 @@ def superuser_token_headers(setup_db: None) -> dict[str, str]:
 
     app.dependency_overrides[get_db] = _get_session_db
     try:
-        with TestClient(app) as c:
+        with pytest.MonkeyPatch.context() as mp, TestClient(app) as c:
+            mp.setattr(
+                settings, "ACCESS_TOKEN_EXPIRE_MINUTES", _SUPERUSER_TOKEN_EXPIRE_MINUTES
+            )
             return get_superuser_token_headers(c)
     finally:
         app.dependency_overrides.pop(get_db, None)
+
+
+@pytest.fixture(scope="function")
+def superuser_token_headers(
+    _session_superuser_token_headers: dict[str, str],
+) -> dict[str, str]:
+    """Auth headers for the seeded superuser: this test's own copy.
+
+    The login happens once per session; the dict is copied because callers
+    mutate it (``TestClient.websocket_connect`` adds its handshake headers to
+    the dict it is given).
+    """
+    return dict(_session_superuser_token_headers)
 
 
 @pytest.fixture(scope="function")

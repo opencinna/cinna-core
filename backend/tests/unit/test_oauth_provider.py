@@ -308,7 +308,7 @@ def test_request_capped_reads_an_unknown_encoding_token_as_plain(encoding: str) 
         _request_capped(_WireStream(b"x" * 1025), encoding=encoding)
 
 
-_GZIPPED = gzip.compress(b'{"sub": "7"}')
+_GZIPPED = gzip.compress(b'{"sub": "7"}', mtime=0)  # fixed bytes: stable across runs
 
 
 def test_request_capped_ignores_zero_padding_after_gzip() -> None:
@@ -327,6 +327,16 @@ def test_request_capped_ignores_zero_padding_after_gzip() -> None:
         _GZIPPED + bytes(8) + b"trailing",
         bytes(8),
         b'{"sub": "7"}',
+    ],
+    ids=[
+        "truncated-header",
+        "checksum-missing",
+        "wrong-checksum",
+        "second-member-truncated",
+        "trailing-text",
+        "zero-padding-then-text",
+        "zero-bytes-only",
+        "not-gzip-at-all",
     ],
 )
 def test_request_capped_rejects_a_broken_gzip_body(wire: bytes) -> None:

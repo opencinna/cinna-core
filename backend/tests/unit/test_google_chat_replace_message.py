@@ -328,13 +328,10 @@ async def test_request_with_retries_returns_empty_on_a_bodyless_delete() -> None
 def _unswallowed_adapter_warnings():
     """Real ``LogRecord``s off the adapter's own logger.
 
-    ``caplog`` cannot answer this once ``setup_db`` has run Alembic:
-    ``alembic.config.Config`` calls ``logging.config.fileConfig`` with the
-    default ``disable_existing_loggers=True``, which leaves every application
-    logger permanently ``disabled`` for the rest of the session (see
-    ``tests/README.md``, "caplog assertions are vacuous for the rest of the
-    session"). So the handler is attached to the module logger directly and
-    the logger force-enabled for the duration — the same manoeuvre as
+    Collected with a handler on the adapter's own logger, force-enabled for
+    the duration, so the result does not depend on what ran before (an
+    Alembic run used to disable application loggers; ``env.py`` no longer
+    does). Same manoeuvre as
     ``tests/unit/test_channel_outbound_instrumentation.py``.
     """
     records: list[logging.LogRecord] = []

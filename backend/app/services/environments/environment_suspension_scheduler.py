@@ -67,7 +67,8 @@ def is_due_for_suspension(agent: Agent, env: AgentEnvironment) -> bool:
 
     # No activity recorded yet: count from the environment's creation
     idle_since = env.last_activity_at or env.created_at
-    threshold_time = datetime.utcnow() - inactivity_limit
+    # Naive on purpose: the DB columns compared against this come back naive.
+    threshold_time = datetime.now(UTC).replace(tzinfo=None) - inactivity_limit
     if idle_since >= threshold_time:
         return False
     logger.debug(

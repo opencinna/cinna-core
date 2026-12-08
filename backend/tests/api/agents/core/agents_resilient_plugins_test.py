@@ -60,6 +60,7 @@ from tests.utils.llm_plugin import (
     force_plugin_type,
     install_agent_plugin,
     plugins_by_name,
+    stubbed_plugin_fetch,
     sync_marketplace,
     upgrade_agent_plugin,
 )
@@ -80,28 +81,6 @@ def _make_user_and_headers(client: TestClient) -> tuple[dict, dict[str, str]]:
     )
     create_random_ai_credential(client, headers, set_default=True)
     return user, headers
-
-
-def _create_marketplace(
-    client: TestClient,
-    headers: dict[str, str],
-    *,
-    url: str = "https://example.com/plugins.git",
-    public_discovery: bool = True,
-) -> dict:
-    """Create a marketplace as superuser (requires is_superuser)."""
-    r = client.post(
-        f"{_PLUGINS_BASE}/marketplaces",
-        headers=headers,
-        json={
-            "url": url,
-            "git_branch": "main",
-            "public_discovery": public_discovery,
-            "access_mode": "allow_all",
-        },
-    )
-    assert r.status_code == 200, r.text
-    return r.json()
 
 
 def _seed_marketplace_plugin(
@@ -299,7 +278,7 @@ def test_install_plugin_response_has_plugin_results(
     drain_tasks()
 
     # ── Phase 2: Create marketplace + seed plugin ─────────────────────────
-    mkt = _create_marketplace(client, superuser_token_headers)
+    mkt = create_marketplace(client, superuser_token_headers)
     mkt_id = mkt["id"]
     plugin = _seed_marketplace_plugin(
         client,
@@ -380,7 +359,7 @@ def test_failed_plugin_surfaces_partial_failures(
     )
 
     # ── Phase 2: Create marketplace + seed plugin ─────────────────────────
-    mkt = _create_marketplace(client, superuser_token_headers)
+    mkt = create_marketplace(client, superuser_token_headers)
     mkt_id = mkt["id"]
     plugin = _seed_marketplace_plugin(
         client, superuser_token_headers, mkt_id, name="failing-plugin"
@@ -458,7 +437,7 @@ def test_build_plugin_manifest_local_marketplace_plugin(
     agent_id = agent["id"]
     drain_tasks()
 
-    mkt = _create_marketplace(
+    mkt = create_marketplace(
         client, superuser_token_headers, url="https://github.com/example/plugins.git"
     )
     mkt_id = mkt["id"]
@@ -567,7 +546,7 @@ def test_bundle_source_plugin_list_shows_snapshot_identity(
     pub_agent_id = pub_agent["id"]
     drain_tasks()
 
-    mkt = _create_marketplace(client, superuser_token_headers)
+    mkt = create_marketplace(client, superuser_token_headers)
     mkt_id = mkt["id"]
     plugin = _seed_marketplace_plugin(
         client,
@@ -660,7 +639,7 @@ def test_publish_with_plugin_populates_plugin_specs(
     agent_id = agent["id"]
     drain_tasks()
 
-    mkt = _create_marketplace(client, superuser_token_headers)
+    mkt = create_marketplace(client, superuser_token_headers)
     mkt_id = mkt["id"]
     plugin = _seed_marketplace_plugin(
         client,
@@ -748,7 +727,7 @@ def test_publish_blocked_when_plugin_files_missing(
     agent_id = agent["id"]
     drain_tasks()
 
-    mkt = _create_marketplace(client, superuser_token_headers)
+    mkt = create_marketplace(client, superuser_token_headers)
     mkt_id = mkt["id"]
     plugin = _seed_marketplace_plugin(
         client,
@@ -810,7 +789,7 @@ def test_foreign_install_bundle_plugins_have_source_bundle(
     pub_agent_id = pub_agent["id"]
     drain_tasks()
 
-    mkt = _create_marketplace(client, superuser_token_headers)
+    mkt = create_marketplace(client, superuser_token_headers)
     mkt_id = mkt["id"]
     plugin = _seed_marketplace_plugin(
         client,
@@ -898,7 +877,7 @@ def test_apply_update_reconciles_bundle_plugins_preserves_toggles(
     drain_tasks()
 
     # Marketplace plugin seeded so revision.plugin_specs has content.
-    mkt = _create_marketplace(client, superuser_token_headers)
+    mkt = create_marketplace(client, superuser_token_headers)
     mkt_id = mkt["id"]
     plugin = _seed_marketplace_plugin(
         client,
@@ -1016,7 +995,7 @@ def test_mixed_marketplace_and_bundle_plugins_coexist(
     agent_id = agent["id"]
     drain_tasks()
 
-    mkt = _create_marketplace(client, superuser_token_headers)
+    mkt = create_marketplace(client, superuser_token_headers)
     mkt_id = mkt["id"]
     plugin = _seed_marketplace_plugin(
         client, superuser_token_headers, mkt_id, name="market-plugin"
@@ -1074,7 +1053,7 @@ def test_marketplace_plugin_crud_regression(
     agent_id = agent["id"]
     drain_tasks()
 
-    mkt = _create_marketplace(client, superuser_token_headers)
+    mkt = create_marketplace(client, superuser_token_headers)
     mkt_id = mkt["id"]
     plugin = _seed_marketplace_plugin(
         client,
@@ -1195,7 +1174,7 @@ def test_url_type_plugin_manifest_carries_source_url(
     agent_id = agent["id"]
     drain_tasks()
 
-    mkt = _create_marketplace(
+    mkt = create_marketplace(
         client,
         superuser_token_headers,
         url="https://github.com/example/marketplace.git",
@@ -1340,13 +1319,16 @@ def test_codex_entries_carry_their_format_and_subdir_into_the_manifest(
         url="https://github.com/example/codex-mixed.git",
         marketplace_type="codex",
     )
-    sync_marketplace(
-        client,
-        superuser_token_headers,
-        marketplace["id"],
-        populate=_codex_two_entry_repo,
-        commit_hash="mkt0011223344",
-    )
+    # The git-subdir entry is external: the sync drains the snapshot worker
+    # inline, which would otherwise run a real git fetch.
+    with stubbed_plugin_fetch({}):
+        sync_marketplace(
+            client,
+            superuser_token_headers,
+            marketplace["id"],
+            populate=_codex_two_entry_repo,
+            commit_hash="mkt0011223344",
+        )
     rows = plugins_by_name(discover_plugins(client, superuser_token_headers))
     assert set(rows) == {"house-style", "reporter"}
 

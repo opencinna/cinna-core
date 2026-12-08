@@ -38,13 +38,10 @@ What each test below pins, and why that expression was exposed:
 Pure logic with fakes: no DB, no ``TestClient``, no HTTP.
 
 A note on how failures are pinned below: this file used to lean on
-``caplog.text`` substring checks throughout. Those are **vacuous** once the
-session-scoped ``setup_db`` fixture has run Alembic — ``alembic.config.Config``
-calls ``logging.config.fileConfig`` with its default
-``disable_existing_loggers=True``, which leaves every application logger
-(this module's included) permanently ``disabled`` for the rest of the test
-session (see ``tests/README.md``, "caplog assertions are vacuous for the rest
-of the session"). Every assertion below is instead made either directly on
+``caplog.text`` substring checks throughout, which were vacuous once an
+earlier Alembic run had disabled application loggers (``env.py`` no longer
+does; see ``tests/README.md``, "Logging and ``caplog``"). Every assertion
+below is instead made either directly on
 the object flowing through the code (``_spy_log_detail``,
 ``_spy_binding_thread_key``) or, for the one property that genuinely IS a log
 line, on a real ``LogRecord`` captured off an explicitly un-disabled logger
@@ -220,14 +217,8 @@ def _spy_log_detail(monkeypatch) -> list[tuple[BaseException, str]]:
     own docstring — so spying on it directly proves *the surviving exception
     itself* reached that decision point, and what it decided, without going
     anywhere near ``logging``. That distinction matters here specifically:
-    the session-scoped ``setup_db`` fixture runs Alembic before any test, and
-    ``alembic.config.Config`` calls ``logging.config.fileConfig`` with its
-    default ``disable_existing_loggers=True``, which leaves every
-    application logger — this module's included — permanently ``disabled``
-    for the rest of the session (see ``tests/README.md``, "caplog assertions
-    are vacuous for the rest of the session"). Any assertion routed through
-    ``caplog.text`` is comparing against ``''`` in that scope and passes
-    whether or not the call ever happened.
+    a spy states the decision directly, where a log line only implies it
+    (see ``tests/README.md``, "Logging and ``caplog``").
 
     ``_log_detail`` lives in ``channel_inbound_service`` and ``_deliver``
     imports it *locally*, on every call (to avoid a circular import — see
@@ -256,8 +247,7 @@ def _spy_binding_thread_key(monkeypatch) -> list[tuple[object, str | None]]:
     never lets the reload failure escape, it turns it into ``None`` — so
     spying on it directly proves ``_deliver`` actually reached that decision
     and got back the "nothing to address this to" answer, without going
-    anywhere near ``logging`` (vacuous in this scope; see ``_spy_log_detail``
-    above).
+    anywhere near ``logging`` (see ``_spy_log_detail`` above).
 
     Unlike ``_log_detail``, ``_binding_thread_key`` is referenced as a bare
     module-global name inside ``_deliver`` (no local import), so patching the
@@ -293,8 +283,7 @@ def _unswallowed_channel_debug_key_warnings():
 
     ``_debug_channel_key`` lives in ``channel_inbound_service``, not this
     module (``_deliver`` imports it locally rather than duplicating it — see
-    its docstring), and logs on that module's own logger. ``caplog`` cannot
-    answer this in this scope (see ``_spy_log_detail``), so this attaches a
+    its docstring), and logs on that module's own logger. this attaches a
     handler straight to the module logger and force-enables it for the
     duration instead — the same manoeuvre as
     ``test_channel_reply_instrumentation.py``'s ``_unswallowed_module_warnings``
@@ -346,7 +335,7 @@ def test_expired_channel_does_not_replace_the_delivery_failure(monkeypatch) -> N
     # The failure that reached the log is the ORIGINAL send failure, not a
     # reload error that displaced it — proved directly on what reached
     # _log_detail rather than by matching a substring in caplog.text (see
-    # _spy_log_detail for why that check is unconditionally vacuous here).
+    # _spy_log_detail).
     assert detail_calls, "the except-branch never reached _log_detail"
     assert detail_calls[-1][0] is original
     # Rule 1's half of the bargain: the drop of the unfileable debug event is

@@ -241,10 +241,10 @@ class _Capture(logging.Handler):
 def capture_voice_logs() -> Iterator[list[str]]:
     """Capture the relay's log lines on a handler attached to the logger itself.
 
-    ``caplog`` is unusable here: ``alembic upgrade`` in ``setup_db`` disables
-    every pre-existing app logger for the rest of the session (see
-    ``tests/README.md``). Callers must positively assert the line they expect
-    was captured, so a disabled logger cannot make an absence check vacuous.
+    A handler on the logger itself does not depend on test order or on root
+    handlers an Alembic run replaces (see ``tests/README.md``). Callers must
+    positively assert the line they expect was captured, so an absence check
+    cannot be vacuous.
     """
     loggers = [
         logging.getLogger("app.services.voice_transcription.session"),
