@@ -120,7 +120,8 @@ It holds three locations:
 - `proxy_http_version 1.1`, `Upgrade $http_upgrade`, `Connection $http_connection`: WebSocket handshakes (`/ws/`, `/acp/`, CLI sync tunnel, env console) are upgraded, and plain requests stay plain. Passing the client's own `Connection` header avoids a `map`, which would have to live in the `http` context (awkward on managed hosts such as Forge).
 - `proxy_buffering off`, `proxy_cache off`: SSE (MCP, CLI exec) and artifact range responses stream. Artifact content must not be cached at the proxy, because the view capability is re-checked on every request.
 - `proxy_read_timeout`/`proxy_send_timeout 3600s`: long-lived tunnels and terminals are not cut while idle. The trade-off is that a hung API request is held up to an hour instead of 60 s.
-- `client_max_body_size 100m`, the largest upload (`UPLOAD_MAX_FILE_SIZE_MB`). Smaller per-route caps are enforced by the backend with a JSON 413: skill publish 17 MiB, artifacts `ARTIFACT_MAX_REVISION_BYTES + ARTIFACT_UPLOAD_OVERHEAD_BYTES` (55 MiB).
+- `client_max_body_size 100m`, the largest upload (`UPLOAD_MAX_FILE_SIZE_MB`). Smaller per-route caps are enforced by the backend with a JSON 413: skill publish 17 MiB, artifacts `ARTIFACT_MAX_REVISION_BYTES + ARTIFACT_UPLOAD_OVERHEAD_BYTES` (55 MiB). The CLI file upload (`PUT /api/v1/cli/agents/{agent_id}/workspace/file`) is the exception: its cap is exactly 100 MiB, so it needs `101m` and an unbuffered request body (see [Cinna CLI](#cinna-cli-apiv1cli)).
+- `large_client_header_buffers 4 32k` (frontend container nginx): CLI workspace routes carry up to 200 `exclude` patterns in the URL, and the nginx default (8k) answers an HTML 414. The practical limit is a request line under 32 KB (an outer proxy may allow less), well below 200 x 1024 characters.
 - Forwarded headers: `Host`, `X-Real-IP`, `X-Forwarded-For`, `X-Forwarded-Proto`.
 - No `add_header`. The backend sets CSP, CORS, framing and `X-Robots-Tag` headers itself (see [Artifact content](#artifact-content-a)).
 
@@ -166,7 +167,9 @@ Everything outside these paths belongs to the SPA. Task-trigger webhooks (`/api/
 
 ### Cinna CLI (`/api/v1/cli/`)
 
-`WS /api/v1/cli/agents/{agent_id}/sync-stream` (Mutagen tunnel) and `POST /api/v1/cli/agents/{agent_id}/exec` (SSE) need the WebSocket upgrade, unbuffered responses and the 3600 s timeouts. The unified backend block provides all three. Older setups need a dedicated `location /api/v1/cli/` block before `/api/`. See [Cinna CLI Integration](../application/cinna_cli_integration/cinna_cli_integration.md).
+`WS /api/v1/cli/agents/{agent_id}/sync-stream` (Mutagen tunnel) and `POST /api/v1/cli/agents/{agent_id}/exec` (SSE) need the WebSocket upgrade, unbuffered responses and the 3600 s timeouts. The unified backend block provides all three. Older setups need a dedicated `location /api/v1/cli/` block before `/api/`.
+
+`PUT /api/v1/cli/agents/{agent_id}/workspace/file` takes a raw body of up to 100 MiB (`MAX_UPLOAD_BYTES`, 104857600 bytes). It needs `client_max_body_size 101m` and `proxy_request_buffering off` on that path, so the body streams through. `frontend/nginx.conf` has a regex location `^/api/v1/cli/agents/[^/]+/workspace/file$` for this, with the same proxy settings as `/api/v1/cli/`; it is not set on the whole block, because the JSON routes there read bodies into memory and keep nginx's 1 MB default. A server with its own proxy in front must allow the same size on this path: the unified `/api/` block above (100m) is a byte short of a full 100 MiB upload, so raise it to `101m` there or add the path. Without it nginx answers an HTML `413` before the backend sees the request. See [Cinna CLI Integration](../application/cinna_cli_integration/cinna_cli_integration.md).
 
 ### Agent Environment Console (`/api/v1/env-console/`)
 

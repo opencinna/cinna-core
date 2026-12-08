@@ -47815,6 +47815,84 @@ export const WipeRequestSchema = {
     title: 'WipeRequest'
 } as const;
 
+export const WorkspaceEntriesSchema = {
+    properties: {
+        path: {
+            type: 'string',
+            title: 'Path'
+        },
+        total_size: {
+            type: 'integer',
+            title: 'Total Size'
+        },
+        total_files: {
+            type: 'integer',
+            title: 'Total Files'
+        },
+        truncated: {
+            type: 'boolean',
+            title: 'Truncated'
+        },
+        entries: {
+            items: {
+                '$ref': '#/components/schemas/WorkspaceEntry'
+            },
+            type: 'array',
+            title: 'Entries'
+        }
+    },
+    type: 'object',
+    required: ['path', 'total_size', 'total_files', 'truncated', 'entries'],
+    title: 'WorkspaceEntries',
+    description: 'The totals cover the whole subtree, also when ``entries`` is ``truncated``.'
+} as const;
+
+export const WorkspaceEntrySchema = {
+    properties: {
+        path: {
+            type: 'string',
+            title: 'Path'
+        },
+        type: {
+            type: 'string',
+            enum: ['file', 'dir'],
+            title: 'Type'
+        },
+        size: {
+            type: 'integer',
+            title: 'Size'
+        },
+        files: {
+            type: 'integer',
+            title: 'Files'
+        },
+        modified_at: {
+            type: 'string',
+            title: 'Modified At'
+        }
+    },
+    type: 'object',
+    required: ['path', 'type', 'size', 'files', 'modified_at'],
+    title: 'WorkspaceEntry',
+    description: 'A file or folder; ``size`` and ``files`` of a folder are recursive.'
+} as const;
+
+export const WorkspaceFileWrittenSchema = {
+    properties: {
+        path: {
+            type: 'string',
+            title: 'Path'
+        },
+        size: {
+            type: 'integer',
+            title: 'Size'
+        }
+    },
+    type: 'object',
+    required: ['path', 'size'],
+    title: 'WorkspaceFileWritten'
+} as const;
+
 export const WorkspaceFilesChangedRequestSchema = {
     properties: {
         changed_files: {

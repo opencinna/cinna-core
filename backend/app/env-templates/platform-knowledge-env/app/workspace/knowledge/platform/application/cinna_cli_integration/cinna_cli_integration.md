@@ -34,7 +34,7 @@ Enables local development of remote agents using the `cinna` CLI tool. Users dev
 3. Platform generates a setup token and displays a `curl | python3` oneliner with inline **Copy** and **Regenerate** buttons
 4. User copies the command and runs it in their terminal
 5. Platform serves a bootstrap script (`GET /api/cli-setup/{token}`) that checks if `cinna` CLI is installed:
-   - **If installed**: runs `cinna setup <url>` which exchanges the token, verifies/installs the correct Mutagen version, downloads the initial workspace tarball, writes `CLAUDE.md` + `BUILDING_AGENT.md` + companion prompt guides, starts the live sync session, and attaches the foreground TUI (Ctrl-C to detach and stop sync)
+   - **If installed**: runs `cinna setup <url>` which exchanges the token, verifies/installs the correct Mutagen version, downloads the initial workspace archive, writes `CLAUDE.md` + `BUILDING_AGENT.md` + companion prompt guides, starts the live sync session, and attaches the foreground TUI (Ctrl-C to detach and stop sync)
    - **If not installed**: prints install instructions (`uv tool install cinna-cli` or `pip install cinna-cli`) and exits
 6. User records the agent in `~/.cinna/agents.json` and moves into the agent directory; the setup prints a short "next steps" block with the most common commands
 7. From there, `cinna dev` resumes a foreground dev session at any time; closing the TUI stops the sync but leaves workspace files and tokens intact
@@ -99,9 +99,26 @@ Enables local development of remote agents using the `cinna` CLI tool. Users dev
 
 - Mutagen operates in `two-way-safe` conflict mode — conflicting edits produce `.conflict.*` copies; conflicts are surfaced in the CLI TUI, not the web UI
 - Default ignore set: `.git`, `__pycache__`, `node_modules`, `.venv`, `.cinna/`, `.mypy_cache/`
-- Sync keeps the environment warm. While a sync WebSocket is connected, the auto-suspend scheduler skips the environment
-- After the last sync WebSocket disconnects, a grace period (default 5 minutes) starts; if no new sync or session activity arrives before it elapses, the environment follows its normal auto-suspend path
+- A connected sync tunnel keeps the environment warm, but only while data moves through it. A CLI that supports pausing (it sends `X-Cinna-Sync-Caps: pause`) is disconnected with close code `4408` after 15 minutes without data. That period is `CLI_SYNC_IDLE_TIMEOUT_SECONDS`; `0` turns it off. `cinna dev` runs in the foreground and is never closed for being idle
+- A running `cinna exec` counts as use. While it runs, the tunnels are not idle, and the environment is not suspended
+- Reconnecting does not wake a suspended environment for a CLI that can pause. It gets close code `4409` and calls `POST /agents/{id}/wake` before it resumes. Any other CLI wakes the environment when it connects, as before
+- After the last tunnel closes, a grace period (default 5 minutes) starts. If no new sync or session activity arrives before it ends, the environment follows its normal auto-suspend path. It is suspended at once if it is already due under the [suspension criteria](../../agents/agent_environments/agent_environments.md#suspension-criteria-all-must-be-true). Otherwise the scheduler decides later
+- A suspend you start yourself from the web UI always wins. A CLI request that was waiting for the environment then fails, and does not wake it again
 - Mutagen version is pinned per platform release. `cinna setup` and `cinna sync start` verify the local Mutagen version matches; a version mismatch fails fast with an install command
+
+### Workspace Files Outside the Sync
+
+- The CLI can list a folder, download one file or folder, and upload one file without a running sync. Each request wakes a suspended environment and keeps it up until it ends
+- Listing gives sizes per file and folder, so the CLI can decide what to download. Exclude patterns keep out what never syncs, such as `node_modules/`
+- A download is sent while it is built. An upload is written all at once or not at all, up to 100 MiB
+- `credentials/` at the workspace root is never listed, downloaded or uploaded by these requests. The first clone is the exception, because the CLI needs it
+- These requests need an environment built with core `1.1.0` or later. On an older one the backend answers `501 environment_update_required`, and the user rebuilds the environment. The first clone still works, but the CLI filters it itself
+- Route, error and header details: [technical doc](cinna_cli_integration_tech.md#workspace-file-routes)
+
+### Older Versions
+
+- An old CLI works with a new platform. It never gets the new close codes and it is not disconnected for being idle
+- A new CLI works with an old platform. When `POST /wake` answers 404, the CLI treats the server as old and does not pause
 
 ### Workspace Files Resync
 
@@ -169,7 +186,7 @@ User's IDE          cinna CLI / Mutagen         Platform Backend        Agent en
 ## Integration Points
 
 - **Agent Management** — CLI tokens are scoped per-agent, linked via FK. See [agent_management](../agent_management/agent_management.md)
-- **Agent Environments** — The sync WebSocket keeps environments warm; a grace-period timer governs auto-suspend after disconnect. See [agent_environments](../../agents/agent_environments/agent_environments.md)
+- **Agent Environments** — An active sync tunnel or a running CLI request keeps an environment from auto-suspending; an idle tunnel is closed, and a grace-period timer governs auto-suspend after disconnect. See [agent_environments](../../agents/agent_environments/agent_environments.md)
 - **Agent Environment Core** — `WS /sync/exec` spawns `mutagen-agent` inside the container; `POST /command/stream` streams exec output. See [agent_environment_core](../../agents/agent_environment_core/agent_environment_core.md)
 - **Knowledge Sources** — MCP proxy calls existing vector search infrastructure. See [knowledge_sources](../knowledge_sources/knowledge_sources.md)
 - **Frontend Integrations Tab** — LocalDevCard sits alongside A2A, MCP, Access Token cards in the agent detail page

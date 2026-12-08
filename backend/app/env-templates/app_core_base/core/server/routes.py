@@ -6,11 +6,14 @@ import asyncio
 import hmac
 import mimetypes
 import subprocess
+import threading
+import anyio
+from contextlib import contextmanager
 from email.utils import formatdate
 from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request, WebSocket, status, File, UploadFile, Form
 from fastapi.responses import StreamingResponse, Response, FileResponse
 from datetime import datetime
-from typing import Annotated, Any, AsyncIterator
+from typing import Annotated, Any, AsyncIterator, Iterator
 from pathlib import Path
 
 try:
@@ -20,6 +23,7 @@ except ImportError:
     _HTTPX_AVAILABLE = False
 
 from pydantic import BaseModel as _BaseModel
+from starlette.requests import ClientDisconnect
 
 from ..agent_token import current_agent_token, export_to_environ, token_required
 from .models import (
@@ -46,7 +50,7 @@ from .models import (
     CommandStreamRequest,
 )
 from .sdk_manager import sdk_manager
-from . import runtime_manifest
+from . import runtime_manifest, workspace_access
 from .agent_env_service import AgentEnvService
 from .active_session_manager import active_session_manager
 from .prompt_generator import PromptGenerator
@@ -1162,14 +1166,98 @@ def _skipped_header_value(skipped: list[str]) -> str:
     return json.dumps(listed, ensure_ascii=True)
 
 
+# Tells the CLI that its ``exclude`` patterns were applied. An env-core that
+# does not know them answers without it, and the CLI filters on extract.
+SCOPE_APPLIED_HEADER = "X-Cinna-Scope-Applied"
+
+
+class _ClosingIterator:
+    """Steps and ``close`` never overlap, so closing cannot hit a running step."""
+
+    def __init__(self, iterator: Iterator[bytes]) -> None:
+        self._iterator = iterator
+        self._lock = threading.Lock()
+
+    def __iter__(self) -> "_ClosingIterator":
+        return self
+
+    def __next__(self) -> bytes:
+        with self._lock:
+            return next(self._iterator)
+
+    def close(self) -> None:
+        with self._lock:
+            close = getattr(self._iterator, "close", None)
+            if close is not None:
+                close()
+
+
+class _ClosingStreamingResponse(StreamingResponse):
+    """Closes the body when the client is gone, so its open file does not wait for GC."""
+
+    def __init__(self, content: Iterator[bytes], *args: Any, **kwargs: Any) -> None:
+        self._closing = _ClosingIterator(content)
+        super().__init__(self._closing, *args, **kwargs)
+
+    async def __call__(self, scope: Any, receive: Any, send: Any) -> None:
+        try:
+            await super().__call__(scope, receive, send)
+        finally:
+            with anyio.CancelScope(shield=True):
+                await anyio.to_thread.run_sync(self._closing.close)
+
+
+def _zip_stream_response(
+    sources: "Iterator[workspace_access.ZipSource] | list[workspace_access.ZipSource]",
+    name: str,
+    headers: dict[str, str] | None = None,
+) -> StreamingResponse:
+    """Send a zip while it is being built, so without a ``Content-Length``."""
+    safe_name = re.sub(r"[^A-Za-z0-9._ -]", "_", name)
+    return _ClosingStreamingResponse(
+        workspace_access.stream_zip(sources),
+        media_type="application/zip",
+        headers={
+            "Content-Disposition": f'attachment; filename="{safe_name}.zip"',
+            **(headers or {}),
+        },
+    )
+
+
+@contextmanager
+def _workspace_access_errors(action: str) -> Iterator[None]:
+    """Turn workspace access failures into HTTP errors.
+
+    A refusal has an object with a ``code`` as ``detail``; an I/O failure is a
+    500 with a string.
+    """
+    try:
+        yield
+    except workspace_access.WorkspaceAccessError as e:
+        raise HTTPException(status_code=e.status, detail=e.detail)
+    except OSError as e:
+        logger.error(f"{action} failed: {e}")
+        raise HTTPException(status_code=500, detail=f"{action} failed: {e}")
+
+
 @router.get("/workspace/download/{path:path}", dependencies=[Depends(verify_auth_token)])
-async def download_workspace_item(path: str, artifact: bool = Query(False)):
+async def download_workspace_item(
+    path: str,
+    artifact: bool = Query(False),
+    stream: bool = Query(False),
+    exclude: Annotated[list[str] | None, Query()] = None,
+):
     """
     Download a file or folder from workspace.
 
     ``?artifact=1`` (artifact publish only): a folder is zipped by
     ``create_artifact_zip``, which also skips symlinks pointing outside the
     folder, and every omission is listed in the ``X-Cinna-Skipped`` header.
+
+    ``?stream=1`` (CLI clone only, folders only): the same zip, sent while it
+    is built. ``exclude`` patterns (repeatable, see ``ExcludeMatcher``) work
+    only together with it; they also leave out symlinks, and add the
+    ``X-Cinna-Scope-Applied: 1`` header.
 
     Args:
         path: Relative path from workspace root (e.g., "files/data.csv" or "logs")
@@ -1220,6 +1308,17 @@ async def download_workspace_item(path: str, artifact: bool = Query(False)):
                     "Content-Length": str(absolute_path.stat().st_size)
                 }
             )
+        elif stream and not artifact:
+            patterns = exclude or []
+            with _workspace_access_errors("Download"):
+                sources = workspace_access.clone_sources(
+                    agent_env_service.workspace_dir, absolute_path, patterns
+                )
+            return _zip_stream_response(
+                sources,
+                absolute_path.name or "workspace",
+                {SCOPE_APPLIED_HEADER: "1"} if patterns else None,
+            )
         else:
             # Create zip and stream
             extra_headers: dict[str, str] = {}
@@ -1256,6 +1355,91 @@ async def download_workspace_item(path: str, artifact: bool = Query(False)):
     except IOError as e:
         logger.error(f"Failed to download {path}: {e}")
         raise HTTPException(status_code=500, detail=f"Download failed: {str(e)}")
+
+
+@router.get("/workspace/entries", dependencies=[Depends(verify_auth_token)])
+async def list_workspace_entries(
+    path: str = "",
+    depth: Annotated[int, Query(ge=0, le=workspace_access.MAX_DEPTH)] = 1,
+    since: str | None = None,
+    exclude: Annotated[list[str] | None, Query()] = None,
+) -> dict[str, Any]:
+    """
+    List files and folders below ``path`` with recursive sizes.
+
+    ``depth=0`` gives the totals only. ``since`` (ISO, UTC by default) counts
+    only files modified at or after it. At most 1000 entries; the totals always
+    cover the whole subtree. ``credentials/`` and symlinks are left out.
+
+    Errors: 400 invalid_path / invalid_pattern / invalid_since,
+    403 path_not_allowed, 404 path_not_found.
+    """
+    with _workspace_access_errors("Workspace listing"):
+        return await asyncio.to_thread(
+            workspace_access.list_entries,
+            agent_env_service.workspace_dir,
+            path,
+            depth=depth,
+            since=since,
+            exclude=exclude or [],
+        )
+
+
+@router.get("/workspace/archive", dependencies=[Depends(verify_auth_token)])
+async def download_workspace_archive(
+    path: str = "",
+    since: str | None = None,
+    max_bytes: Annotated[int | None, Query(ge=0)] = None,
+    exclude: Annotated[list[str] | None, Query()] = None,
+) -> StreamingResponse:
+    """
+    Stream a file or folder as a zip with workspace-relative names.
+
+    Same selection as ``/workspace/entries``. No matching file gives an empty
+    zip. Same errors, plus 413 too_large (with ``total_size`` and
+    ``total_files``) when the uncompressed total is above ``max_bytes``.
+    """
+    with _workspace_access_errors("Workspace archive"):
+        sources = await asyncio.to_thread(
+            workspace_access.archive_sources,
+            agent_env_service.workspace_dir,
+            path,
+            since=since,
+            max_bytes=max_bytes,
+            exclude=exclude or [],
+        )
+    return _zip_stream_response(sources, "workspace")
+
+
+@router.put(
+    "/workspace/file", response_model=None, dependencies=[Depends(verify_auth_token)]
+)
+async def put_workspace_file(
+    request: Request, path: str, overwrite: bool = False
+) -> dict[str, Any] | Response:
+    """
+    Write the raw request body to one workspace file, all or nothing.
+
+    Creates missing parent folders. Errors: 400 invalid_path,
+    403 path_not_allowed, 409 file_exists (without ``overwrite``),
+    413 too_large (with ``max_bytes``).
+    """
+    content_length = request.headers.get("content-length", "")
+    declared_size = int(content_length) if content_length.isdecimal() else None
+    upload = workspace_access.FileUpload(
+        agent_env_service.workspace_dir, path, overwrite=overwrite
+    )
+    try:
+        with _workspace_access_errors("Workspace upload"):
+            await asyncio.to_thread(upload.open, declared_size)
+            async for chunk in request.stream():
+                if chunk:
+                    await asyncio.to_thread(upload.write, chunk)
+            return await asyncio.to_thread(upload.commit)
+    except ClientDisconnect:
+        return Response(status_code=499)  # nobody is left to read it
+    finally:
+        upload.abort()
 
 
 @router.post("/workspace/upload", dependencies=[Depends(verify_auth_token)])

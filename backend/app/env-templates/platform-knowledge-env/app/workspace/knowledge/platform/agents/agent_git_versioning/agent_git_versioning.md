@@ -144,7 +144,7 @@ A `bundle_id` mismatch between the remote folder and the agent is **permitted** 
 8. Clone the repo (shallow) into a temp directory, validate the tree, parse `cinna.agent.json`.
 9. Persist as a new `AgentBundleRevision` (same bundle, next `revision_number` — always above the backup's, so the backup can never become the dirty-check baseline). If this persist fails after a backup was taken, the backup is rolled back so the pre-pull baseline is restored exactly.
 10. Stop the environment (if running), apply `replace_bundle_content` from the new snapshot (bundle-owned dirs replaced/pruned; App Data, credentials, plugins preserved) — **workspace files are replaced wholesale on both resolutions; `keep_local` never preserves a locally edited file, only the prompt/metadata fields** — reset prompt-sync baselines, write DB prompt/SDK fields from the manifest (skipping any field the caller chose to keep local).
-11. Restart the environment.
+11. Restart the environment. Steps 10 and 11 run under the environment's lock, which a user's Stop does not cancel (see [Concurrent Operations](../agent_environments/agent_environments.md#concurrent-operations)).
 12. Advance `last_synced_commit` and set `status = connected`.
 
 **Error handling:** only genuine operational failures (egress-blocked, clone/network errors, filesystem errors) stamp `status = ERROR` on the source. Expected, user-actionable outcomes (dirty guard → 409, unknown resolution / wrong direction → 400, missing env → 400, unreadable workspace on a resolved pull → 400) leave the source status unchanged.

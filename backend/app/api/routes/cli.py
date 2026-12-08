@@ -10,10 +10,14 @@ Live sync model (replaces tarball push/pull and local container):
 - POST /agents/{id}/exec — remote command execution with streaming output
 - POST /agents/{id}/wake — wake the environment and wait until it runs
 - GET  /agents/{id}/sync-runtime — pinned Mutagen version info for CLI setup
+- GET  /agents/{id}/workspace — initial clone, optionally without excluded paths
+- GET  /agents/{id}/workspace/entries, GET .../workspace/archive,
+  PUT .../workspace/file — single files and folders outside the sync
 """
 import logging
+import re
 import uuid
-from typing import TYPE_CHECKING, Any, Literal, NoReturn
+from typing import TYPE_CHECKING, Annotated, Any, Literal, NoReturn
 
 from fastapi import (
     APIRouter,
@@ -36,6 +40,7 @@ from fastapi.responses import (
 )
 from pydantic import BaseModel, Field
 from sqlmodel import Session, select
+from starlette.requests import ClientDisconnect
 
 from app.api.deps import (
     AccountCLIContextDep,
@@ -120,6 +125,7 @@ from app.models.cli.cli_token import (
     CLITokenPublic,
     CLITokensPublic,
 )
+from app.models.cli.workspace_files import WorkspaceEntries, WorkspaceFileWritten
 from app.models.credentials.credential import (
     CredentialPublic,
     CredentialsPublic,
@@ -155,6 +161,10 @@ from app.services.cli.context_package_service import ContextPackageService
 from app.services.cli.device_login_service import (
     DeviceLoginError,
     DeviceLoginService,
+)
+from app.services.cli.workspace_files_service import (
+    WorkspaceFilesError,
+    WorkspaceFilesService,
 )
 from app.services.artifacts.artifact_link_service import ArtifactLinkService
 from app.services.artifacts.artifact_service import ArtifactService
@@ -205,6 +215,11 @@ def _raise_can_build_http(e: "CanBuildError") -> None:
     raise HTTPException(status_code=code, detail=e.message)
 
 
+def _activation_message(e: Exception) -> str:
+    """The error's text without URLs: a failed activation can quote env-core's."""
+    return re.sub(r"\b(https?|wss?)://[^\s'\"]+", "[environment]", str(e))
+
+
 async def _hold_running_environment(
     cli_ctx: CLIContext, db: Session, kind: HoldKind
 ) -> Hold:
@@ -220,9 +235,11 @@ async def _hold_running_environment(
     except ValueError as e:
         # "No active environment" → 404, state conflicts → 409
         code = status.HTTP_404_NOT_FOUND if "No active" in str(e) else status.HTTP_409_CONFLICT
-        raise HTTPException(status_code=code, detail=str(e))
+        raise HTTPException(status_code=code, detail=_activation_message(e))
     except RuntimeError as e:
-        raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail=str(e))
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY, detail=_activation_message(e)
+        )
 
     _refresh_held_environment(cli_ctx, db, hold)
     return hold
@@ -248,7 +265,7 @@ async def _hold_running_environment_coded(
     except Exception as e:
         # An activation can fail with anything (Docker, env-core, file system).
         if isinstance(e, ValueError | RuntimeError):
-            message = str(e)
+            message = _activation_message(e)
         else:
             logger.exception("CLI: environment activation failed")
             message = "The environment could not be started"
@@ -493,35 +510,181 @@ async def get_building_context(
         )
 
 
-@router.get("/agents/{agent_id}/workspace")
+#: Mutagen ignore patterns; the last match wins and ``!`` re-includes.
+ExcludeQuery = Annotated[list[str] | None, Query()]
+
+
+def _raise_workspace_files_http(e: WorkspaceFilesError) -> NoReturn:
+    raise HTTPException(status_code=e.status, detail=e.detail)
+
+
+@router.get("/agents/{agent_id}/workspace", response_class=StreamingResponse)
 async def get_workspace(
     agent_id: uuid.UUID,
     db: SessionDep,
     cli_ctx: CLIContextDep,
-) -> StreamingResponse:
+    exclude: ExcludeQuery = None,
+) -> Any:
     """
-    Download the remote workspace as a tarball.
+    Stream the remote workspace as an archive, without the excluded paths.
 
     Used for initial clone during `cinna setup`. After first run, Mutagen
     takes over as the sync path. Auto-activates suspended environments.
+
+    The response has `X-Cinna-Scope-Applied: 1` when the environment applied the
+    `exclude` patterns. Without it (an older environment) the archive is complete
+    and the CLI filters it. Errors have a string `detail`, except
+    `400 invalid_pattern`.
     """
     _verify_cli_agent_scope(cli_ctx, agent_id)
+    patterns = exclude or []
+    try:
+        WorkspaceFilesService.check_exclude(patterns)
+    except WorkspaceFilesError as e:
+        _raise_workspace_files_http(e)
     hold = await _hold_running_environment(cli_ctx, db, "transfer")
 
     try:
-        return await CLIService.get_workspace_tarball(
-            db=db,
-            agent=cli_ctx.agent,
-            environment=cli_ctx.environment,
-        )
-    except ValueError as e:
-        raise HTTPException(
-            status_code=status.HTTP_502_BAD_GATEWAY,
-            detail=str(e),
-        )
-    finally:
-        # The archive is in memory by now.
+        access = WorkspaceFilesService.get_access(db, cli_ctx.environment)
+        return await WorkspaceFilesService.stream_clone(access, hold, patterns)
+    except BaseException as e:
         end_use(hold)
+        if not isinstance(e, WorkspaceFilesError):
+            raise
+        if e.code == "invalid_pattern":
+            _raise_workspace_files_http(e)
+        # Old CLIs print the detail.
+        raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail=str(e))
+
+
+@router.get("/agents/{agent_id}/workspace/entries", response_model=WorkspaceEntries)
+async def list_workspace_entries(
+    agent_id: uuid.UUID,
+    db: SessionDep,
+    cli_ctx: CLIContextDep,
+    path: str = "",
+    depth: Annotated[int, Query(ge=0, le=20)] = 1,
+    since: str | None = None,
+    exclude: ExcludeQuery = None,
+) -> Any:
+    """
+    List files and folders below `path` with recursive sizes.
+
+    `depth=0` gives the totals only. `since` (ISO, UTC by default) counts only
+    files modified at or after it. At most 1000 entries; the totals always cover
+    the whole subtree. `credentials/` and symlinks are left out. Wakes the
+    environment.
+
+    Errors: 400 invalid_path / invalid_pattern / invalid_since,
+    403 path_not_allowed, 404 path_not_found, 409 environment_unavailable,
+    501 environment_update_required, 502 environment_unreachable,
+    504 wake_timeout.
+    """
+    _verify_cli_agent_scope(cli_ctx, agent_id)
+    try:
+        WorkspaceFilesService.check_exclude(exclude or [])
+        hold = await _hold_running_environment_coded(cli_ctx, db, "transfer")
+        try:
+            return await WorkspaceFilesService.list_entries(
+                WorkspaceFilesService.get_access(db, cli_ctx.environment),
+                {"path": path, "depth": depth, "since": since, "exclude": exclude},
+            )
+        finally:
+            end_use(hold)
+    except WorkspaceFilesError as e:
+        _raise_workspace_files_http(e)
+
+
+@router.get(
+    "/agents/{agent_id}/workspace/archive", response_class=StreamingResponse
+)
+async def download_workspace_archive(
+    agent_id: uuid.UUID,
+    db: SessionDep,
+    cli_ctx: CLIContextDep,
+    path: str = "",
+    since: str | None = None,
+    max_bytes: Annotated[int | None, Query(ge=0)] = None,
+    exclude: ExcludeQuery = None,
+) -> Any:
+    """
+    Stream a file or folder as a zip with workspace-relative names.
+
+    Same selection and errors as `/workspace/entries`, plus 413 too_large (with
+    `total_size` and `total_files`) when the uncompressed total is above
+    `max_bytes`. No matching file gives an empty zip.
+    """
+    _verify_cli_agent_scope(cli_ctx, agent_id)
+    try:
+        WorkspaceFilesService.check_exclude(exclude or [])
+        hold = await _hold_running_environment_coded(cli_ctx, db, "transfer")
+        try:
+            return await WorkspaceFilesService.stream_archive(
+                WorkspaceFilesService.get_access(db, cli_ctx.environment),
+                hold,
+                {
+                    "path": path,
+                    "since": since,
+                    "max_bytes": max_bytes,
+                    "exclude": exclude,
+                },
+            )
+        except BaseException:
+            end_use(hold)
+            raise
+    except WorkspaceFilesError as e:
+        _raise_workspace_files_http(e)
+
+
+@router.put(
+    "/agents/{agent_id}/workspace/file",
+    response_model=WorkspaceFileWritten,
+    openapi_extra={
+        "requestBody": {
+            "required": True,
+            "content": {
+                "application/octet-stream": {
+                    "schema": {"type": "string", "format": "binary"}
+                }
+            },
+        }
+    },
+)
+async def put_workspace_file(
+    agent_id: uuid.UUID,
+    request: Request,
+    db: SessionDep,
+    cli_ctx: CLIContextDep,
+    path: str,
+    overwrite: bool = False,
+) -> Any:
+    """
+    Write the raw request body (at most 100 MiB) to one workspace file, all or
+    nothing. Creates missing parent folders. Wakes the environment.
+
+    Errors: 400 invalid_path, 403 path_not_allowed, 409 file_exists (without
+    `overwrite`) or environment_unavailable, 413 too_large (with `max_bytes`),
+    501 environment_update_required, 502 environment_unreachable,
+    504 wake_timeout. They can arrive before the whole body is sent.
+    """
+    _verify_cli_agent_scope(cli_ctx, agent_id)
+    try:
+        WorkspaceFilesService.check_upload_size(request)
+        hold = await _hold_running_environment_coded(cli_ctx, db, "transfer")
+        try:
+            return await WorkspaceFilesService.put_file(
+                WorkspaceFilesService.get_access(db, cli_ctx.environment),
+                hold,
+                request,
+                path=path,
+                overwrite=overwrite,
+            )
+        finally:
+            end_use(hold)
+    except WorkspaceFilesError as e:
+        _raise_workspace_files_http(e)
+    except ClientDisconnect:
+        return Response(status_code=499)  # nobody is left to read it
 
 
 class KnowledgeSearchBody(BaseModel):

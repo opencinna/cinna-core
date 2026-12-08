@@ -129,7 +129,11 @@ Relevant field:
 - `GET /health` - Health check (Docker HEALTHCHECK, backend monitoring)
 - `GET /session/context` - Get HMAC-verified session context metadata
 - `GET /workspace/tree` - Complete workspace file tree
-- `GET /workspace/download/{path}` - Download files or folders (ZIP for folders)
+- `GET /workspace/download/{path}` - Download files or folders (ZIP for folders). For a folder, `stream=1` sends the zip while it is built, and a repeatable `exclude` applies Mutagen-style patterns (adds `X-Cinna-Scope-Applied: 1`); both are used by the CLI clone only
+- `GET /workspace/entries` - List files and folders with recursive sizes (`path`, `depth`, `since`, `exclude`); CLI only
+- `GET /workspace/archive` - Stream a file or folder as a zip (`path`, `since`, `max_bytes`, `exclude`); `413 too_large` above `max_bytes`; CLI only
+- `PUT /workspace/file` - Write one file from the raw body, all or nothing, at most 100 MiB (`path`, `overwrite`); CLI only
+  - These three and the streamed download are implemented in `core/server/workspace_access.py` and need core `1.1.0`. Errors have a `detail` object with a `code`. Details: [Cinna CLI Integration — workspace file routes](../../application/cinna_cli_integration/cinna_cli_integration_tech.md#workspace-file-routes)
 
 ## Services & Key Methods
 
@@ -220,7 +224,7 @@ Manages one shared Docker image per template, tagged by a content hash of the bu
 - `start_scheduler()` - Initialize APScheduler background job (10-minute interval)
 - `shutdown_scheduler()` - Clean shutdown
 - `run_suspension_check()` - Check all running environments against inactivity thresholds
-- `is_due_for_suspension(agent, env)` - The eligibility rule, shared with the CLI sync grace period (`SyncActivityTracker`)
+- `is_due_for_suspension(agent, env)` - The eligibility rule, shared with the CLI sync grace period (`SyncActivityTracker`). Returns False while `is_sync_warm` or `use_holds.is_held` (a CLI exec or transfer). The pre-suspend bundle update runs under `use_holds.claim_suspend(automatic=True)`; `suspend_environment(still_due=...)` claims again, refreshes the row and rechecks, so a request that began meanwhile is not cut off. See [Cinna CLI Integration — use holds](../../application/cinna_cli_integration/cinna_cli_integration_tech.md#use-holds)
 
 ### EnvironmentStatusScheduler (`backend/app/services/environments/environment_status_scheduler.py`)
 

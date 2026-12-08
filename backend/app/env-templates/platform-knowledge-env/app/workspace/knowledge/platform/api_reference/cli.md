@@ -58,6 +58,60 @@ Auto-generated from OpenAPI spec. Tag: `cli`
 **Path parameters:**
 - `agent_id`: uuid
 
+**Query parameters:**
+- `exclude`: array | null
+
+---
+
+## GET `/api/v1/cli/agents/{agent_id}/workspace/entries`
+**List Workspace Entries**
+
+> Not available via `cinna api` (excluded_path).
+
+**Path parameters:**
+- `agent_id`: uuid
+
+**Query parameters:**
+- `path`: string, default: ``
+- `depth`: integer, default: `1`
+- `since`: string | null
+- `exclude`: array | null
+
+**Response:** `WorkspaceEntries`
+
+---
+
+## GET `/api/v1/cli/agents/{agent_id}/workspace/archive`
+**Download Workspace Archive**
+
+> Not available via `cinna api` (excluded_path).
+
+**Path parameters:**
+- `agent_id`: uuid
+
+**Query parameters:**
+- `path`: string, default: ``
+- `since`: string | null
+- `max_bytes`: integer | null
+- `exclude`: array | null
+
+---
+
+## PUT `/api/v1/cli/agents/{agent_id}/workspace/file`
+**Put Workspace File**
+
+> Not available via `cinna api` (excluded_path).
+
+**Path parameters:**
+- `agent_id`: uuid
+
+**Query parameters:**
+- `path`: string (required)
+- `overwrite`: boolean, default: `False`
+
+
+**Response:** `WorkspaceFileWritten`
+
 ---
 
 ## POST `/api/v1/cli/agents/{agent_id}/knowledge/search`
@@ -107,6 +161,18 @@ Auto-generated from OpenAPI spec. Tag: `cli`
 
 **Path parameters:**
 - `agent_id`: uuid
+
+---
+
+## POST `/api/v1/cli/agents/{agent_id}/wake`
+**Wake Environment**
+
+> Not available via `cinna api` (excluded_path).
+
+**Path parameters:**
+- `agent_id`: uuid
+
+**Response:** `WakeResult`
 
 ---
 

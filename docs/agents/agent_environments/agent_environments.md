@@ -170,9 +170,10 @@ Each agent has a configurable inactivity threshold (agent-level setting, not per
 2. Agent's `inactivity_period_limit` is not `"always_on"`
 3. Last activity exceeds the agent's configured threshold
 4. EITHER: user is offline (no active WebSocket) OR environment is not the active one for its agent
-5. `sync_active` is `false` — an active CLI sync WebSocket keeps the environment warm. When the last sync WebSocket disconnects, a grace period (default 5 minutes) starts; only after that elapses without a new connection or session does the environment become a suspension candidate. See [Cinna CLI Integration](../../application/cinna_cli_integration/cinna_cli_integration.md)
+5. `sync_active` is `false` — an active CLI sync WebSocket keeps the environment warm, until the tunnel has had no data for `CLI_SYNC_IDLE_TIMEOUT_SECONDS` (default 15 minutes; a CLI that can pause is then disconnected). When the last sync WebSocket disconnects, a grace period (default 5 minutes) starts; only after that elapses without a new connection or session does the environment become a suspension candidate. See [Cinna CLI Integration](../../application/cinna_cli_integration/cinna_cli_integration.md)
 6. No attached environment console — an open Logs or Terminal console marks the environment warm via `EnvConsoleActivityTracker.is_console_warm()`. Normal inactivity rules resume once the last console detaches. See [Agent Environment Console](./agent_env_console.md)
 7. No chat session is streaming on the environment or waiting for it to come up
+8. Not in use by a CLI command — a running `cinna exec` or a workspace transfer holds the environment (`use_holds`). An automatic suspend that finds a hold does nothing and writes no audit row. A user's own Suspend ignores holds, and a CLI request that was waiting for the environment then fails instead of waking it again
 
 ### Activity Tracking
 

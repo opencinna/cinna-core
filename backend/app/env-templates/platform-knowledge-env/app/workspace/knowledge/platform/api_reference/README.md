@@ -46,7 +46,7 @@ Routes marked *Not available via `cinna api`* are refused by the account CLI esc
 | Bundles | [bundles.md](./bundles.md) | 9 |
 | Capabilities | [capabilities.md](./capabilities.md) | 15 |
 | Catalog | [catalog.md](./catalog.md) | 15 |
-| Cli | [cli.md](./cli.md) | 74 |
+| Cli | [cli.md](./cli.md) | 78 |
 | Credentials | [credentials.md](./credentials.md) | 28 |
 | Desktop Auth | [desktop_auth.md](./desktop_auth.md) | 9 |
 | Desktop Download | [desktop_download.md](./desktop_download.md) | 1 |

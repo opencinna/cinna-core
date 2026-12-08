@@ -270,3 +270,10 @@ def stop_environment(
     )
     assert r.status_code == 200, f"Stop environment failed: {r.text}"
     return r.json()
+
+
+def is_environment_held(env_id: str) -> bool:
+    """Whether a CLI request holds the environment (no API shows it)."""
+    from app.services.environments.use_holds import is_held
+
+    return is_held(uuid.UUID(env_id))

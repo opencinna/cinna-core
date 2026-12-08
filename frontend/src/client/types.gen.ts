@@ -11183,6 +11183,30 @@ export type WipeRequest = {
 };
 
 /**
+ * The totals cover the whole subtree, also when ``entries`` is ``truncated``.
+ */
+export type WorkspaceEntries = {
+    path: string;
+    total_size: number;
+    total_files: number;
+    truncated: boolean;
+    entries: Array<WorkspaceEntry>;
+};
+
+/**
+ * A file or folder; ``size`` and ``files`` of a folder are recursive.
+ */
+export type WorkspaceEntry = {
+    path: string;
+    type: 'file' | 'dir';
+    size: number;
+    files: number;
+    modified_at: string;
+};
+
+export type type4 = 'file' | 'dir';
+
+/**
  * Optional body for the workspace-files-changed callback.
  *
  * ``changed_files`` is informational — currently used for logging only;
@@ -11190,6 +11214,11 @@ export type WipeRequest = {
  */
 export type WorkspaceFilesChangedRequest = {
     changed_files?: (Array<(string)> | null);
+};
+
+export type WorkspaceFileWritten = {
+    path: string;
+    size: number;
 };
 
 export type A2aGetAgentCardData = {
@@ -13528,9 +13557,39 @@ export type CliGetBuildingContextResponse = (CLIBuildingContext);
 
 export type CliGetWorkspaceData = {
     agentId: string;
+    exclude?: (Array<(string)> | null);
 };
 
 export type CliGetWorkspaceResponse = (unknown);
+
+export type CliListWorkspaceEntriesData = {
+    agentId: string;
+    depth?: number;
+    exclude?: (Array<(string)> | null);
+    path?: string;
+    since?: (string | null);
+};
+
+export type CliListWorkspaceEntriesResponse = (WorkspaceEntries);
+
+export type CliDownloadWorkspaceArchiveData = {
+    agentId: string;
+    exclude?: (Array<(string)> | null);
+    maxBytes?: (number | null);
+    path?: string;
+    since?: (string | null);
+};
+
+export type CliDownloadWorkspaceArchiveResponse = (unknown);
+
+export type CliPutWorkspaceFileData = {
+    agentId: string;
+    overwrite?: boolean;
+    path: string;
+    requestBody: (Blob | File);
+};
+
+export type CliPutWorkspaceFileResponse = (WorkspaceFileWritten);
 
 export type CliSearchKnowledgeData = {
     agentId: string;

@@ -17,7 +17,6 @@ from typing import TYPE_CHECKING, AsyncIterator
 
 import httpx
 from fastapi import Request, WebSocket
-from fastapi.responses import StreamingResponse
 from sqlmodel import Session, select
 from starlette.websockets import WebSocketState
 
@@ -568,46 +567,6 @@ class CLIService:
             "credentials": [],
             "knowledge_sources": [],
         }
-
-    # ── Workspace Sync ───────────────────────────────────────────────────
-
-    @staticmethod
-    async def get_workspace_tarball(
-        db: Session,
-        agent: Agent,
-        environment: AgentEnvironment,
-    ) -> StreamingResponse:
-        """
-        Download the workspace from the remote environment as a tarball.
-
-        Proxies the request to the env core HTTP API running inside Docker.
-        """
-        from app.services.sessions.message_service import MessageService
-
-        base_url = MessageService.get_environment_url(environment)
-        auth_headers = MessageService.get_auth_headers(environment)
-
-        try:
-            async with httpx.AsyncClient(timeout=60.0, follow_redirects=True) as client:
-                response = await client.get(
-                    f"{base_url}/workspace/download/.",
-                    headers=auth_headers,
-                )
-                response.raise_for_status()
-                content = response.content
-        except httpx.HTTPStatusError as e:
-            raise ValueError(f"Failed to download workspace from environment: {e.response.status_code}")
-        except httpx.RequestError as e:
-            raise ValueError(f"Cannot connect to environment: {e}")
-
-        async def content_iter():
-            yield content
-
-        return StreamingResponse(
-            content_iter(),
-            media_type="application/tar+gzip",
-            headers={"Content-Disposition": 'attachment; filename="workspace.tar.gz"'},
-        )
 
     # ── Building Context ─────────────────────────────────────────────────
 

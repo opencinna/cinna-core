@@ -1059,6 +1059,11 @@ from .cli.cli_building_context import (
     CLIBuildingContext,
     CLIPlatformSkill,
 )
+from .cli.workspace_files import (
+    WorkspaceEntries,
+    WorkspaceEntry,
+    WorkspaceFileWritten,
+)
 from .cli.account_convenience import (
     AccountAgentCreateBody,
     AccountConnectAgentApiBody,

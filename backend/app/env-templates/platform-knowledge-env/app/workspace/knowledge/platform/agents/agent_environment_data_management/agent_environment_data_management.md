@@ -113,14 +113,14 @@ App Data is **never** touched by `replace_bundle_content`, rebuild, or apply-upd
 ### 2. Environment Switch (Same Agent)
 
 1. User activates a different environment for the same agent
-2. **Source env is resolved synchronously** in the activate handler — *before* `agent.active_environment_id` is flipped to the target — using this priority order (see _Source Environment Selection Priority_ below):
-   - Current active environment (if set and different from target)
-   - Most recently updated non-target env in `running`/`suspended`/`stopped` status
-   - Environment from most recent session for this agent
-3. The resolved source env id is passed to the background activation task
-4. Workspace data copied from source to target
-5. Old environments stopped, target started
-6. Dynamic data synced to target
+2. Messages go to the new environment from the click on and wait for the copy; it shows `starting`
+3. The other running environments are stopped. If the one in use is still being created, that is waited for
+4. The current workspace is copied to the target, then the target becomes the current one and starts. If the start fails, it stays the current one
+5. Dynamic data synced to target
+
+If the copy fails or is interrupted, the target shows `error` with the reason and is not started, the old environment stays in use (stopped; the next message starts it), and messages that waited for the target go to it. Activating another environment meanwhile replaces the running switch. If the backend is killed before the copy is complete, its next start puts the old environment back in use.
+
+Until the copy is complete, the target can be stopped but not brought up by anything else: starts, bundle updates and git pulls wait, automatic ones are skipped, and Restart and Rebuild answer 409. Deleting the old environment also answers 409.
 
 **Copied during switch** (ENV_MIGRATION profile): the full bundle-owned set (`scripts/`, `docs/`, `knowledge/`, `files/`, `webapp/`, `agent_api/`, `plugins/`, any custom top-level dirs, `workspace_requirements.txt`, `workspace_system_packages.txt`) **plus** `credentials/`, `uploads/` and `artifacts/`. Custom top-level directories created by the agent are included automatically — the ENV_MIGRATION profile is denylist-driven, not allowlist-driven. `plugins/` is a straight copy here (no merge) — env switch is same-user same-agent so there are no foreign consumer plugins to preserve. Top-level and nested symlinks are never followed or copied.
 
@@ -181,15 +181,15 @@ AI credentials are resolved during environment start/rebuild:
 
 **Key rule**: When credentials are specifically assigned (e.g., shared credentials for cloned agents), the system does **not** fall back to the user's own credentials. This ensures cloned agents always use the owner's shared credentials.
 
-### Source Environment Selection Priority
+### Which Workspace Is Copied
 
-When copying workspace between environments (`_find_source_environment_for_workspace_copy` in `backend/app/services/environments/environment_service.py`):
+`is_active` marks an environment whose workspace may exist nowhere else (`backend/app/services/environments/workspace_switch.py`):
 
-1. Current active environment (if set and different from target)
-2. Most recently updated non-target env whose status is `running`, `suspended`, or `stopped` (defense-in-depth so the activate flow still finds a source even if the active-env flip races priority 1). Excludes `creating`/`building`/`error`/`deprecated` — those workspaces may be partial or invalid.
-3. Environment from most recent session for this agent (via `Session.updated_at`)
-
-The activate handler resolves the source env synchronously before spawning the activation background task, then passes `source_env_id` through to it. Resolving inside the background task would race the route's `set_active_environment(...)` call, which flips `agent.active_environment_id` to the target and would otherwise hide the previous env from priority 1.
+- A switch copies from the marked environment (of several, the one used last), never over a marked one. The mark moves only after a complete copy.
+- Waking an environment (webapp, Agent API, chat) copies nothing and does not stop the others.
+- When the environment that messages go to is not marked, an Activate or a webapp / Agent API wake marks it too. If another one is marked already (rows from older versions), both may hold newer work, so they are not copied over each other any more.
+- An environment that was already starting when you activated it still gets the workspace before messages reach it.
+- Work done in an unmarked environment (for example in its terminal) is replaced by the next switch to it.
 
 ### Extending the Framework
 
