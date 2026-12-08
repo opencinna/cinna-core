@@ -11152,6 +11152,10 @@ export type VoiceTranscriptionUsageRow = {
     sessions: number;
 };
 
+export type WakeResult = {
+    status?: "running";
+};
+
 export type WebappDataApiRequest = {
     params?: {
         [key: string]: unknown;
@@ -13549,6 +13553,12 @@ export type CliGetSyncRuntimeData = {
 };
 
 export type CliGetSyncRuntimeResponse = (unknown);
+
+export type CliWakeEnvironmentData = {
+    agentId: string;
+};
+
+export type CliWakeEnvironmentResponse = (WakeResult);
 
 export type CliExecCommandData = {
     agentId: string;

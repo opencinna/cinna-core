@@ -1634,3 +1634,111 @@ class TestMultiStepOperations:
         with patch.object(lock_module, "UNCANCELLABLE_WAIT_TIMEOUT_SECONDS", 0.02):
             asyncio.run(main())
         assert discarded == [rig.env_id]
+
+
+class TestUseHolds:
+    """CLI requests hold an environment (``use_holds``); suspends honour that."""
+
+    @pytest.fixture(autouse=True)
+    def _clean_holds(self):
+        from app.services.environments import use_holds
+
+        yield
+        with use_holds._guard:
+            use_holds._holds.clear()
+            use_holds._claims.clear()
+
+    def test_automatic_suspend_refused_by_a_hold_writes_nothing(self, emit):
+        from app.services.environments import use_holds
+
+        rig = Rig(status="running")
+        hold = use_holds.take(rig.env_id, "exec", 60)
+        with patch(OPEN_OPERATION, return_value=None) as open_operation:
+            assert asyncio.run(rig.suspend_if_due(rig.env())) is False
+        assert open_operation.call_count == 0  # no audit row
+        assert rig.calls == []  # the container was not stopped
+        assert rig.db.status_writes == []
+        assert rig.rows[rig.env_id] == "running"
+        assert use_holds.suspend_claimed(rig.env_id) is False
+        hold.release()
+
+    def test_user_suspend_ignores_a_hold(self, emit):
+        from app.services.environments import use_holds
+
+        rig = Rig(status="running")
+        hold = use_holds.take(rig.env_id, "exec", 60)
+        assert asyncio.run(rig.user("suspend", rig.env())) is True
+        assert rig.rows[rig.env_id] == "suspended"
+        hold.release()
+
+    def test_automatic_suspend_goes_ahead_once_the_hold_is_released(self, emit):
+        from app.services.environments import use_holds
+
+        rig = Rig(status="running")
+        hold = use_holds.take(rig.env_id, "transfer", 60)
+        assert asyncio.run(rig.suspend_if_due(rig.env())) is False
+        hold.release()
+        assert asyncio.run(rig.suspend_if_due(rig.env())) is True
+        assert rig.rows[rig.env_id] == "suspended"
+
+    def test_refresh_after_the_claim_sees_activity_recorded_meanwhile(self, emit):
+        """A request that began and ended between the due check and the lock is seen."""
+        from app.services.environments import use_holds
+
+        rig = Rig(status="running")
+        stale = rig.env()
+        assert _idle(stale)
+        # The request ends (activity recorded, hold released) before the suspend
+        # reads the row again.
+        rig.activity[rig.env_id] = "now"
+        hold = use_holds.take(rig.env_id, "exec", 60)
+        hold.release()
+        assert asyncio.run(rig.suspend_if_due(stale, _idle)) is False
+        assert rig.calls == []
+        assert rig.rows[rig.env_id] == "running"
+
+    def test_user_suspend_claims_before_it_has_the_lock(self, failed_attempts, emit):
+        from app.services.environments import use_holds
+
+        rig = Rig(status="running")
+        seen: dict = {}
+
+        async def main():
+            # A start holds the lock; the user's suspend waits behind it.
+            rig.release = asyncio.Event()
+            start = asyncio.create_task(rig.mgr.start_environment(rig.db, rig.env(), _agent()))
+            await _wait_for(rig.entered)
+            suspend = asyncio.create_task(rig.user("suspend", rig.env()))
+            await _wait_for(failed_attempts["event"])
+            seen["claimed_while_waiting"] = use_holds.suspend_claimed(rig.env_id)
+            rig.release.set()
+            # The user's suspend cancels the start it waited behind.
+            await asyncio.wait_for(
+                asyncio.gather(start, suspend, return_exceptions=True), WAIT
+            )
+
+        asyncio.run(main())
+        assert seen["claimed_while_waiting"] is True
+        assert use_holds.suspend_claimed(rig.env_id) is False
+        assert rig.rows[rig.env_id] == "suspended"
+        # An exec arriving afterwards reads "suspended" and wakes it.
+        assert asyncio.run(rig.wake(rig.env())) is True
+        assert rig.rows[rig.env_id] == "running"
+        assert rig.calls[-1] == "wake"
+
+    def test_claim_ends_when_the_suspend_is_busy(self, failed_attempts, emit):
+        from app.services.environments import use_holds
+
+        rig = Rig(status="stopped")
+
+        async def main():
+            rig.release = asyncio.Event()
+            t = asyncio.create_task(rig.start(rig.env()))
+            await _wait_for(rig.entered)
+            with pytest.raises(EnvironmentBusy):
+                await asyncio.wait_for(rig.suspend_if_due(rig.env()), WAIT)
+            assert use_holds.suspend_claimed(rig.env_id) is False
+            rig.release.set()
+            await asyncio.wait_for(t, WAIT)
+
+        asyncio.run(main())

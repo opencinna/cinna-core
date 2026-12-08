@@ -47721,6 +47721,19 @@ export const VoiceTranscriptionUsageRowSchema = {
     title: 'VoiceTranscriptionUsageRow'
 } as const;
 
+export const WakeResultSchema = {
+    properties: {
+        status: {
+            type: 'string',
+            const: 'running',
+            title: 'Status',
+            default: 'running'
+        }
+    },
+    type: 'object',
+    title: 'WakeResult'
+} as const;
+
 export const WebSessionTokenSchema = {
     properties: {
         access_token: {

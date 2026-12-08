@@ -8,8 +8,10 @@ Provides two routers:
 Live sync model (replaces tarball push/pull and local container):
 - WSS /agents/{id}/sync-stream — Mutagen transport tunnel
 - POST /agents/{id}/exec — remote command execution with streaming output
+- POST /agents/{id}/wake — wake the environment and wait until it runs
 - GET  /agents/{id}/sync-runtime — pinned Mutagen version info for CLI setup
 """
+import logging
 import uuid
 from typing import TYPE_CHECKING, Any, Literal, NoReturn
 
@@ -145,7 +147,8 @@ from app.services.cli.account_cli_service import (
     CredentialNotOwnerError,
     WorkspaceNotFoundError,
 )
-from app.services.cli.cli_service import CLIService
+from app.services.cli.cli_service import CLIService, EnvironmentWakeTimeout
+from app.services.cli.held_response import HeldStreamingResponse, end_use
 from app.services.credentials.credentials_service import FileCredentialsTotalError
 from app.services.credentials.oauth_app_service import OAuthAppError
 from app.services.cli.context_package_service import ContextPackageService
@@ -155,6 +158,7 @@ from app.services.cli.device_login_service import (
 )
 from app.services.artifacts.artifact_link_service import ArtifactLinkService
 from app.services.artifacts.artifact_service import ArtifactService
+from app.services.environments.use_holds import Hold, HoldKind
 from app.services.files.file_service import FileService
 from app.services.improvement.capability_request_body import (
     CapabilityRequestBodyError,
@@ -173,6 +177,13 @@ from app.services.improvement.improvement_request_service import (
 if TYPE_CHECKING:
     from app.services.agent_api.agent_api_service import AgentApiError
     from app.services.agents.agent_service import CanBuildError
+
+logger = logging.getLogger(__name__)
+
+#: How long the routes with coded errors wait for a running environment.
+WAKE_TIMEOUT_SECONDS = 120
+#: Added to a command's own timeout for the lease of its hold.
+EXEC_LEASE_MARGIN_SECONDS = 120
 
 
 def _verify_cli_agent_scope(cli_ctx: CLIContext, agent_id: uuid.UUID) -> None:
@@ -194,13 +205,18 @@ def _raise_can_build_http(e: "CanBuildError") -> None:
     raise HTTPException(status_code=code, detail=e.message)
 
 
-async def _ensure_environment_running(cli_ctx: CLIContext, db: Session) -> None:
+async def _hold_running_environment(
+    cli_ctx: CLIContext, db: Session, kind: HoldKind
+) -> Hold:
     """
-    Thin route-layer wrapper: delegates to CLIService.ensure_environment_running()
-    and converts service exceptions to HTTP responses.
+    Thin route-layer wrapper: delegates to CLIService.hold_running_environment()
+    and converts service exceptions to HTTP responses. String ``detail``: old
+    CLIs print it.
     """
     try:
-        await CLIService.ensure_environment_running(cli_ctx.environment, cli_ctx.agent)
+        hold = await CLIService.hold_running_environment(
+            cli_ctx.environment, cli_ctx.agent, kind
+        )
     except ValueError as e:
         # "No active environment" → 404, state conflicts → 409
         code = status.HTTP_404_NOT_FOUND if "No active" in str(e) else status.HTTP_409_CONFLICT
@@ -208,9 +224,49 @@ async def _ensure_environment_running(cli_ctx: CLIContext, db: Session) -> None:
     except RuntimeError as e:
         raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail=str(e))
 
-    # Refresh so the route sees updated environment state after activation
-    if cli_ctx.environment:
+    _refresh_held_environment(cli_ctx, db, hold)
+    return hold
+
+
+async def _hold_running_environment_coded(
+    cli_ctx: CLIContext, db: Session, kind: HoldKind
+) -> Hold:
+    """
+    ``_hold_running_environment`` with a limited wait and coded errors: ``409
+    environment_unavailable`` (also without an environment) and ``504
+    wake_timeout``.
+    """
+    try:
+        hold = await CLIService.hold_running_environment(
+            cli_ctx.environment, cli_ctx.agent, kind, timeout=WAKE_TIMEOUT_SECONDS
+        )
+    except EnvironmentWakeTimeout as e:
+        raise HTTPException(
+            status_code=status.HTTP_504_GATEWAY_TIMEOUT,
+            detail={"code": "wake_timeout", "message": str(e)},
+        )
+    except Exception as e:
+        # An activation can fail with anything (Docker, env-core, file system).
+        if isinstance(e, ValueError | RuntimeError):
+            message = str(e)
+        else:
+            logger.exception("CLI: environment activation failed")
+            message = "The environment could not be started"
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail={"code": "environment_unavailable", "message": message},
+        )
+    _refresh_held_environment(cli_ctx, db, hold)
+    return hold
+
+
+def _refresh_held_environment(cli_ctx: CLIContext, db: Session, hold: Hold) -> None:
+    """Let the route see the state after a wake, which rotates the auth token."""
+    try:
         db.refresh(cli_ctx.environment)
+    except BaseException:
+        hold.release()
+        raise
 
 
 # ── Setup Bootstrap Router ───────────────────────────────────────────────────
@@ -450,7 +506,7 @@ async def get_workspace(
     takes over as the sync path. Auto-activates suspended environments.
     """
     _verify_cli_agent_scope(cli_ctx, agent_id)
-    await _ensure_environment_running(cli_ctx, db)
+    hold = await _hold_running_environment(cli_ctx, db, "transfer")
 
     try:
         return await CLIService.get_workspace_tarball(
@@ -463,6 +519,9 @@ async def get_workspace(
             status_code=status.HTTP_502_BAD_GATEWAY,
             detail=str(e),
         )
+    finally:
+        # The archive is in memory by now.
+        end_use(hold)
 
 
 class KnowledgeSearchBody(BaseModel):
@@ -605,6 +664,31 @@ async def get_sync_runtime(
     return CLIService.get_sync_runtime_info()
 
 
+class WakeResult(BaseModel):
+    status: Literal["running"] = "running"
+
+
+@router.post("/agents/{agent_id}/wake", response_model=WakeResult)
+async def wake_environment(
+    agent_id: uuid.UUID,
+    db: SessionDep,
+    cli_ctx: CLIContextDep,
+) -> Any:
+    """
+    Wake the agent's environment and wait until it runs.
+
+    A CLI that pauses its sync sessions calls this before it resumes one: its
+    sync tunnel never wakes a suspended environment. Counts as activity. Never
+    answers 404 for a missing environment, which the CLI would take for a server
+    without this route.
+    """
+    _verify_cli_agent_scope(cli_ctx, agent_id)
+    hold = await _hold_running_environment_coded(cli_ctx, db, "wake")
+    # Its activity was recorded just now.
+    hold.release()
+    return WakeResult()
+
+
 class ExecBody(BaseModel):
     command: str
     # Wall-clock seconds the remote command may run before the env-core
@@ -630,43 +714,53 @@ async def exec_command(
     the CLI can route interrupts to /command/interrupt/{exec_id}.
     """
     _verify_cli_agent_scope(cli_ctx, agent_id)
-    # ``_ensure_environment_running`` raises 404 if ``cli_ctx.environment`` is
+    # ``_hold_running_environment`` raises 404 if ``cli_ctx.environment`` is
     # None, so we can rely on a non-None environment below.
-    await _ensure_environment_running(cli_ctx, db)
+    hold = await _hold_running_environment(cli_ctx, db, "exec")
 
-    from app.services.environments.env_audit import EnvAuditWriter, env_action_context
-    from app.services.environments.env_audit.catalog import (
-        ACTION_CLI_EXEC,
-        ACTOR_CLI,
-        STATUS_IN_PROGRESS,
-        TRIGGER_CLI_EXEC,
-    )
-    from app.services.environments.env_audit.output_capture import redact_command
-
-    with env_action_context(
-        actor_type=ACTOR_CLI,
-        actor_user_id=cli_ctx.user.id,
-        actor_label=cli_ctx.user.email,
-        trigger=TRIGGER_CLI_EXEC,
-    ):
-        audit_log_id = EnvAuditWriter.record_read(
-            cli_ctx.environment.id,
-            cli_ctx.agent.id,
-            ACTION_CLI_EXEC,
-            status=STATUS_IN_PROGRESS,
-            meta={"command": redact_command(body.command, cli_ctx.environment)},
+    try:
+        from app.services.environments.env_audit import (
+            EnvAuditWriter,
+            env_action_context,
         )
+        from app.services.environments.env_audit.catalog import (
+            ACTION_CLI_EXEC,
+            ACTOR_CLI,
+            STATUS_IN_PROGRESS,
+            TRIGGER_CLI_EXEC,
+        )
+        from app.services.environments.env_audit.output_capture import redact_command
 
-    return StreamingResponse(
-        CLIService.stream_exec(
-            environment=cli_ctx.environment,
-            command=body.command,
-            timeout=body.timeout,
-            audit_log_id=audit_log_id,
-        ),
-        media_type="text/event-stream",
-        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
-    )
+        with env_action_context(
+            actor_type=ACTOR_CLI,
+            actor_user_id=cli_ctx.user.id,
+            actor_label=cli_ctx.user.email,
+            trigger=TRIGGER_CLI_EXEC,
+        ):
+            audit_log_id = EnvAuditWriter.record_read(
+                cli_ctx.environment.id,
+                cli_ctx.agent.id,
+                ACTION_CLI_EXEC,
+                status=STATUS_IN_PROGRESS,
+                meta={"command": redact_command(body.command, cli_ctx.environment)},
+            )
+
+        timeout = body.timeout or CLIService.DEFAULT_CLI_EXEC_TIMEOUT_SECONDS
+        return HeldStreamingResponse(
+            CLIService.stream_exec(
+                environment=cli_ctx.environment,
+                command=body.command,
+                timeout=timeout,
+                audit_log_id=audit_log_id,
+            ),
+            hold=hold,
+            run_lease_seconds=timeout + EXEC_LEASE_MARGIN_SECONDS,
+            media_type="text/event-stream",
+            headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+        )
+    except BaseException:
+        hold.release()
+        raise
 
 
 @router.websocket("/agents/{agent_id}/sync-stream")

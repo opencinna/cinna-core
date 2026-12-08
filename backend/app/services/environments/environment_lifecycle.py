@@ -66,6 +66,7 @@ from .env_audit.context import current_env_action
 from .env_audit.operation import audited_operation
 from .env_audit.output_capture import capture_pre_removal_tail
 from .env_audit.writer import EnvAuditWriter
+from .use_holds import claim_suspend
 from .workspace_switch import (
     PENDING_KEY,
     WorkspaceCopyError,
@@ -2122,9 +2123,10 @@ class EnvironmentLifecycleManager:
         Args:
             still_due: Required for every automatic suspend. The suspend then
                 never waits for the environment's lock, and happens only if the
-                refreshed row is ``running`` and ``still_due`` accepts it.
+                refreshed row is ``running``, ``still_due`` accepts it and no
+                CLI request holds the environment (``use_holds``).
                 Without it this is a user's own suspend, which cancels a running
-                bring-up or rebuild.
+                bring-up or rebuild and ignores holds.
 
         Returns:
             True if suspended, False if it was no longer due (nothing written,
@@ -2134,16 +2136,28 @@ class EnvironmentLifecycleManager:
             EnvironmentBusy: another operation holds the environment (for a
                 user's suspend: one that cannot be cancelled).
         """
-        on_busy: OnBusy = "cancel" if still_due is None else "skip"
         env_id = environment.id
-        async with self.exclusive(db_session, environment, "suspend", on_busy):
-            if still_due is not None and (
-                environment.status != "running" or not still_due(environment)
-            ):
-                return False
-            suspended = await self._suspend_environment_locked(db_session, environment)
-        if still_due is None:
-            self._resume_sessions_parked_meanwhile(db_session, env_id)
+        if still_due is not None:
+            async with self.exclusive(db_session, environment, "suspend", "skip"):
+                with claim_suspend(env_id, automatic=True) as claimed:
+                    if not claimed:
+                        return False
+                    # Again, after the claim: a CLI request may have begun and
+                    # ended since ``exclusive`` read the row.
+                    db_session.refresh(environment)
+                    if environment.status != "running" or not still_due(environment):
+                        return False
+                    return await self._suspend_environment_locked(
+                        db_session, environment
+                    )
+        # Claimed before the wait for the lock: a command that arrives meanwhile
+        # would still read ``running`` and die halfway.
+        with claim_suspend(env_id, automatic=False):
+            async with self.exclusive(db_session, environment, "suspend", "cancel"):
+                suspended = await self._suspend_environment_locked(
+                    db_session, environment
+                )
+        self._resume_sessions_parked_meanwhile(db_session, env_id)
         return suspended
 
     async def _suspend_environment_locked(

@@ -18,10 +18,13 @@ from tests.utils.fixtures import (
     BACKGROUND_TASK_TARGETS_BASE,
 )
 
-# Additional create_session patch target for the environment status scheduler,
-# which opens its own session independently of the service layer.
+# Additional create_session patch targets: the environment status scheduler opens
+# its own session independently of the service layer, and so does a CLI exec
+# (test_env_audit_reads.py) to read the environment and record its activity.
 _EXTRA_SESSION_TARGETS = [
     "app.services.environments.environment_status_scheduler.create_session",
+    "app.services.cli.cli_service.create_session",
+    "app.services.cli.held_response.create_session",
 ]
 
 

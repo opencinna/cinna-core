@@ -10,6 +10,8 @@ from app.models.environments.environment import AgentEnvironment
 from app.models.agents.agent import Agent
 from app.services.environments.bring_up_lock import EnvironmentBusy
 from app.services.environments.environment_service import EnvironmentService
+from app.services.environments import use_holds
+from app.services.environments.use_holds import is_held
 from app.services.events.event_service import event_service
 from app.models.events.event import EventType
 from app.services.bundles.install_service import InstallService
@@ -49,6 +51,11 @@ def is_due_for_suspension(
     from app.services.cli.sync_activity_tracker import sync_activity_tracker
     if sync_activity_tracker.is_sync_warm(env.id):
         logger.debug(f"Skipping environment {env.id}: CLI sync is active")
+        return False
+
+    # Skip environments a CLI request is using (a running command, a transfer)
+    if is_held(env.id):
+        logger.debug(f"Skipping environment {env.id}: a CLI request is using it")
         return False
 
     # Skip environments with an attached web console (terminal / logs).
@@ -105,6 +112,7 @@ def run_suspension_check():
     2. last_activity_at is older than 10 minutes (or None)
     3. User is offline (not connected via WebSocket) OR environment is not active
     4. No chat session streams on it or waits for it
+    5. No CLI request is using it, and no live sync or web console is attached
     """
     try:
         # Run async check in event loop
@@ -161,13 +169,20 @@ async def _check_and_suspend_environments():
                         and not agent.is_publisher_install
                     ):
                         try:
-                            with env_action_context(
-                                actor_type=ACTOR_SCHEDULER,
-                                trigger=TRIGGER_BUNDLE_AUTO_UPDATE,
-                            ):
-                                await InstallService.apply_update(
-                                    session, agent, on_busy="skip"
-                                )
+                            # Claimed: a command that starts now waits instead
+                            # of reading ``running`` and dying in the update's stop.
+                            with use_holds.claim_suspend(
+                                env.id, automatic=True
+                            ) as claimed:
+                                if not claimed:
+                                    continue
+                                with env_action_context(
+                                    actor_type=ACTOR_SCHEDULER,
+                                    trigger=TRIGGER_BUNDLE_AUTO_UPDATE,
+                                ):
+                                    await InstallService.apply_update(
+                                        session, agent, on_busy="skip"
+                                    )
                             logger.info(
                                 "Auto-applied bundle update for install %s before suspension",
                                 agent.id,

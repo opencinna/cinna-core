@@ -9,7 +9,9 @@ import asyncio
 import json as _json
 import logging
 import secrets
+import time
 import uuid
+from contextlib import aclosing
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, AsyncIterator
 
@@ -25,6 +27,7 @@ from app.models import Agent, AgentEnvironment
 from app.models.cli.cli_setup_token import CLISetupToken, CLISetupTokenCreated
 from app.models.cli.cli_token import CLIToken, CLITokenPublic
 from app.services.cli.cli_auth import CLI_TOKEN_EXPIRY_DAYS, CLIAuthService
+from app.services.cli.held_response import record_use
 from app.services.cli.sync_activity_tracker import (
     SYNC_HEARTBEAT_INTERVAL_SECONDS,
     sync_activity_tracker,
@@ -32,6 +35,7 @@ from app.services.cli.sync_activity_tracker import (
 # Import as module so test patches of ``agent_env_connector.agent_env_connector``
 # (at the connector module's source) are visible here.
 from app.services.environments import agent_env_connector as _aec_module
+from app.services.environments import use_holds
 from app.services.environments.workspace_switch import prefer_in_use
 
 if TYPE_CHECKING:
@@ -69,6 +73,37 @@ def _get_platform_url(request: Request) -> str:
         base = str(request.base_url).rstrip("/")
         return base
     return frontend_host.rstrip("/")
+
+
+#: A hold's lease while its request waits for the environment, and the time a
+#: response that is never sent can keep the environment up.
+HOLD_LEASE_SECONDS = 600
+#: How long to wait for an activation somebody else started.
+ACTIVATION_WAIT_SECONDS = 120
+#: Do not fight a user who keeps suspending the environment.
+MAX_WAKES_PER_REQUEST = 2
+_CLAIM_POLL_SECONDS = 0.25
+_ACTIVATION_POLL_SECONDS = 1
+
+#: Close codes for tunnel clients that announced ``pause``, and only for them.
+SYNC_CLOSE_IDLE = (4408, "idle")
+SYNC_CLOSE_SUSPENDED = (4409, "suspended")
+_SYNC_CLOSE_NORMAL = (1000, None)
+_SYNC_CLOSE_UNAVAILABLE = (1013, None)
+
+#: Bring-ups that go on after their request stopped waiting. The loop itself
+#: keeps only weak references to tasks.
+_bring_ups: set[asyncio.Task[None]] = set()
+
+
+class EnvironmentWakeTimeout(RuntimeError):
+    """The environment was not up in time. Its activation may still succeed."""
+
+
+def _bring_up_done(task: asyncio.Task[None]) -> None:
+    _bring_ups.discard(task)
+    if not task.cancelled() and (error := task.exception()):
+        logger.info(f"CLI: environment bring-up failed: {error!r}")
 
 
 class CLIService:
@@ -179,6 +214,128 @@ class CLIService:
         raise RuntimeError(
             f"Environment {environment.id} activation timed out after 120 seconds"
         )
+
+    @staticmethod
+    async def hold_running_environment(
+        environment: AgentEnvironment | None,
+        agent: Agent,
+        kind: use_holds.HoldKind,
+        *,
+        timeout: float | None = None,
+    ) -> use_holds.Hold:
+        """
+        Bring the environment up if needed and keep automatic suspends away.
+
+        The caller ends the hold (``held_response.end_use``, or a
+        ``HeldStreamingResponse``). It must re-read its environment row first: a
+        wake rotates the auth token.
+
+        Args:
+            timeout: Stop waiting after so many seconds. The bring-up goes on,
+                and the next request joins it.
+
+        Raises:
+            ValueError: No environment, or it is in a state that cannot be woken.
+            EnvironmentWakeTimeout: Not up in time.
+            RuntimeError: The activation failed or was cancelled.
+            Exception: Whatever else the activation raised.
+        """
+        if environment is None:
+            raise ValueError("No active environment for this agent")
+        agent_id = agent.id
+        hold = use_holds.take(environment.id, kind, HOLD_LEASE_SECONDS)
+        try:
+            if timeout is None:
+                await CLIService._wait_until_usable(hold, agent_id)
+            else:
+                task = asyncio.create_task(
+                    CLIService._wait_until_usable(hold, agent_id)
+                )
+                _bring_ups.add(task)
+                task.add_done_callback(_bring_up_done)
+                done, _ = await asyncio.wait({task}, timeout=timeout)
+                if not done:
+                    raise EnvironmentWakeTimeout(
+                        f"The environment is not running after {timeout:g} seconds"
+                    )
+                task.result()
+        except BaseException:
+            hold.release()
+            raise
+        return hold
+
+    @staticmethod
+    async def _wait_until_usable(hold: use_holds.Hold, agent_id: uuid.UUID) -> None:
+        """Return once the held environment runs and no suspend is under way.
+
+        Also returns when the hold was released: nobody waits any more.
+        """
+        wakes = 0
+        while not hold.released:
+            # Before looking for a claim: the lease may have run out in a long wake.
+            hold.renew(HOLD_LEASE_SECONDS)
+            if use_holds.suspend_claimed(hold.env_id):
+                await asyncio.sleep(_CLAIM_POLL_SECONDS)
+                continue
+            environment, joined = await CLIService._settled_environment(hold.env_id)
+            if use_holds.suspend_claimed(hold.env_id):
+                continue
+            if environment is None:
+                raise RuntimeError("Environment disappeared during activation")
+            if environment.status == "running":
+                record_use(hold)
+                return
+            if environment.status == "activating":
+                raise EnvironmentWakeTimeout(
+                    f"Environment {hold.env_id} activation timed out after "
+                    f"{ACTIVATION_WAIT_SECONDS} seconds"
+                )
+            if joined and environment.status == "error":
+                raise RuntimeError(
+                    f"Environment entered error state during activation: "
+                    f"{environment.status_message}"
+                )
+            if hold.released:
+                return
+            if wakes == MAX_WAKES_PER_REQUEST:
+                raise RuntimeError("The environment was suspended again")
+            if hold.superseded:
+                raise RuntimeError("The environment was suspended")
+            wakes += 1
+            with create_session() as fresh_db:
+                agent = fresh_db.get(Agent, agent_id)
+            if agent is None:
+                raise RuntimeError("Environment or agent not found during activation")
+            await CLIService.ensure_environment_running(environment, agent)
+
+    @staticmethod
+    def _read_environment(env_id: uuid.UUID) -> AgentEnvironment | None:
+        """The row as it is now, detached."""
+        with create_session() as fresh_db:
+            return fresh_db.get(AgentEnvironment, env_id)
+
+    @staticmethod
+    async def _settled_environment(
+        env_id: uuid.UUID,
+    ) -> tuple[AgentEnvironment | None, bool]:
+        """The row once it is not ``activating`` any more. Never wakes anything.
+
+        Gives up after ``ACTIVATION_WAIT_SECONDS`` and returns the row as it is.
+        The flag tells whether the row was ``activating`` at first. Nothing is
+        awaited after the last read.
+        """
+        deadline = time.monotonic() + ACTIVATION_WAIT_SECONDS
+        joined = False
+        while True:
+            environment = CLIService._read_environment(env_id)
+            if (
+                environment is None
+                or environment.status != "activating"
+                or time.monotonic() >= deadline
+            ):
+                return environment, joined
+            joined = True
+            await asyncio.sleep(_ACTIVATION_POLL_SECONDS)
 
     # ── Setup Token Lifecycle ────────────────────────────────────────────
 
@@ -793,6 +950,7 @@ if __name__ == "__main__":
             "mutagen_agent_sha256": "",  # Populated from env image metadata when available
             "platform_api_version": settings.PLATFORM_API_VERSION,
             "cinna_cli_version": settings.CINNA_CLI_VERSION,
+            "sync_idle_timeout_seconds": settings.CLI_SYNC_IDLE_TIMEOUT_SECONDS,
         }
 
     # Default cap for `cinna exec` commands — generous enough for long
@@ -854,18 +1012,22 @@ if __name__ == "__main__":
             exec_id_event = _json.dumps({"type": "exec_id", "exec_id": exec_id})
             yield f"data: {exec_id_event}\n\n".encode("utf-8")
 
-            async for event in _aec_module.agent_env_connector.stream_command(
-                base_url=base_url,
-                auth_headers=auth_headers,
-                exec_id=exec_id,
-                resolved_command=command,
-                timeout=effective_timeout,
-            ):
-                etype = event.get("type")
-                if etype in ("done", "interrupted", "error"):
-                    final_event_type = etype
-                    final_exit_code = event.get("exit_code")
-                yield f"data: {_json.dumps(event)}\n\n".encode("utf-8")
+            # ``aclosing``: closing this generator also closes the env-core stream.
+            async with aclosing(
+                _aec_module.agent_env_connector.stream_command(
+                    base_url=base_url,
+                    auth_headers=auth_headers,
+                    exec_id=exec_id,
+                    resolved_command=command,
+                    timeout=effective_timeout,
+                )
+            ) as events:
+                async for event in events:
+                    etype = event.get("type")
+                    if etype in ("done", "interrupted", "error"):
+                        final_event_type = etype
+                        final_exit_code = event.get("exit_code")
+                    yield f"data: {_json.dumps(event)}\n\n".encode("utf-8")
         except Exception as e:
             logger.exception(
                 f"cli stream_exec error: env={environment.id} exec_id={exec_id}: {e}"
@@ -898,63 +1060,139 @@ if __name__ == "__main__":
         Called by the ``/cli/agents/{agent_id}/sync-stream`` route after it has
         performed the agent-scope check. Responsibilities:
 
-        1. Ensure the agent environment is running (auto-activates if suspended).
-        2. Accept the client WebSocket and register with ``SyncActivityTracker``.
-        3. Open a second WebSocket to env-core ``/sync/exec``.
-        4. Pump bytes bidirectionally plus a heartbeat that keeps
-           ``last_sync_activity_at`` fresh and aborts on mid-session token
-           revocation. Heartbeat uses its own fresh ``Session(engine)`` per tick
-           rather than holding the request-scoped dep session for the whole WS
-           lifetime.
-        5. On teardown (either side disconnects or token revoked): cancel
-           remaining tasks, close env-core WS, unregister from tracker, close
-           the client WS.
+        1. Get a running environment. A client that announces ``pause``
+           (``X-Cinna-Sync-Caps``) is accepted first and never wakes a suspended
+           environment: it gets ``4409``. Any other client wakes it, and is
+           accepted once it runs.
+        2. Register with ``SyncActivityTracker`` and relay (``_relay_sync``).
+        3. On teardown: unregister, then close the client WS. A ``pause`` client
+           is told ``4408`` (idle, not in ``foreground`` mode) or ``4409``
+           (suspended).
         """
         agent = cli_ctx.agent
-        cli_token = cli_ctx.cli_token
         environment = cli_ctx.environment
+        token_id = cli_ctx.cli_token.id
+        caps = ",".join(websocket.headers.getlist("x-cinna-sync-caps")).lower()
+        can_pause = "pause" in (cap.strip() for cap in caps.split(","))
+        mode = websocket.headers.get("x-cinna-sync-mode", "").strip().lower()
 
+        # 1. Ensure env is running
+        if can_pause:
+            # A close before accept is an HTTP 403, which the CLI takes for a
+            # refused token.
+            await websocket.accept()
         if not environment:
             await websocket.close(code=1013)
             return
+        env_id = environment.id
 
-        # 1. Ensure env is running
-        try:
-            await CLIService.ensure_environment_running(environment, agent)
-        except (ValueError, RuntimeError) as e:
-            logger.warning(f"sync-stream: environment not ready for agent {agent.id}: {e}")
-            await websocket.close(code=1013)
-            return
+        if can_pause:
+            fresh_env, _ = await CLIService._settled_environment(env_id)
+            if fresh_env is None or fresh_env.status != "running":
+                suspended = fresh_env is not None and fresh_env.status == "suspended"
+                await CLIService._close_sync(
+                    websocket,
+                    SYNC_CLOSE_SUSPENDED if suspended else _SYNC_CLOSE_UNAVAILABLE,
+                )
+                return
+        else:
+            try:
+                await CLIService.ensure_environment_running(environment, agent)
+            except (ValueError, RuntimeError) as e:
+                logger.warning(f"sync-stream: environment not ready for agent {agent.id}: {e}")
+                await websocket.close(code=1013)
+                return
+            await websocket.accept()
 
-        # 2. Accept WS + register with tracker
-        await websocket.accept()
+        # 2. Register with tracker + relay
         connection_id = str(uuid.uuid4())
         sync_activity_tracker.register_sync_connection(
-            environment_id=environment.id,
-            token_id=cli_token.id,
+            environment_id=env_id,
+            token_id=token_id,
             connection_id=connection_id,
         )
+        try:
+            close = await CLIService._relay_sync(
+                websocket,
+                env_id,
+                token_id,
+                can_pause=can_pause,
+                idle_timeout=(
+                    settings.CLI_SYNC_IDLE_TIMEOUT_SECONDS
+                    if can_pause and mode != "foreground"
+                    else 0
+                ),
+            )
+        finally:
+            sync_activity_tracker.unregister_sync_connection(env_id, connection_id)
 
-        # 3. Open env-core WS
-        #    MessageService is imported lazily — see stream_exec note.
+        # 3. Close the client
+        await CLIService._close_sync(websocket, close)
+        logger.info(
+            f"sync-stream: connection closed for env {env_id}, token {token_id} "
+            f"(code {close[0]})"
+        )
+
+    @staticmethod
+    async def _close_sync(websocket: WebSocket, close: tuple[int, str | None]) -> None:
+        """Close the client WS, unless the client has gone."""
+        code, reason = close
+        try:
+            if websocket.client_state != WebSocketState.DISCONNECTED:
+                await websocket.close(code=code, reason=reason)
+        except Exception as e:
+            logger.debug(f"sync-stream: client socket already closed: {e}")
+
+    @staticmethod
+    async def _relay_sync(
+        websocket: WebSocket,
+        env_id: uuid.UUID,
+        token_id: uuid.UUID,
+        *,
+        can_pause: bool,
+        idle_timeout: int,
+    ) -> tuple[int, str | None]:
+        """
+        Pump bytes between the client and env-core ``/sync/exec``.
+
+        Ends when either side disconnects, the token is revoked, or all of the
+        environment's tunnels were idle for ``idle_timeout`` seconds (0 = never).
+        Heartbeat and row reads use their own sessions rather than holding the
+        request-scoped one for the whole WS lifetime.
+
+        Returns:
+            The code and reason to close the client WS with.
+        """
+        # MessageService is imported lazily — see stream_exec note.
         from app.services.sessions.message_service import MessageService
 
-        base_url = MessageService.get_environment_url(environment)
-        auth_headers = MessageService.get_auth_headers(environment)
+        def unless_suspended(close: tuple[int, str | None]) -> tuple[int, str | None]:
+            # A suspend commits its status before it stops the container, so a
+            # tunnel that breaks because of it always finds ``suspended``.
+            if can_pause:
+                row = CLIService._read_environment(env_id)
+                if row is not None and row.status == "suspended":
+                    return SYNC_CLOSE_SUSPENDED
+            return close
 
+        # The row as it is now: a wake rotates the auth token.
+        environment = CLIService._read_environment(env_id)
+        if environment is None:
+            return _SYNC_CLOSE_UNAVAILABLE
         try:
-            env_ws = await _aec_module.agent_env_connector.open_sync_websocket(base_url, auth_headers)
+            env_ws = await _aec_module.agent_env_connector.open_sync_websocket(
+                MessageService.get_environment_url(environment),
+                MessageService.get_auth_headers(environment),
+            )
         except RuntimeError as e:
-            logger.error(f"sync-stream: cannot reach env-core for env {environment.id}: {e}")
-            sync_activity_tracker.unregister_sync_connection(environment.id, connection_id)
-            await websocket.close(code=1013)
-            return
+            logger.error(f"sync-stream: cannot reach env-core for env {env_id}: {e}")
+            return unless_suspended(_SYNC_CLOSE_UNAVAILABLE)
 
-        # 4. Bidirectional byte pump + heartbeat
         async def client_to_env() -> None:
             try:
                 while True:
                     data = await websocket.receive_bytes()
+                    sync_activity_tracker.touch(env_id)
                     await env_ws.send(data)
             except Exception as e:
                 logger.debug(f"sync-stream client→env pump ended: {e}")
@@ -963,6 +1201,7 @@ if __name__ == "__main__":
             try:
                 while True:
                     data = await env_ws.recv()
+                    sync_activity_tracker.touch(env_id)
                     if isinstance(data, str):
                         await websocket.send_text(data)
                     else:
@@ -978,51 +1217,49 @@ if __name__ == "__main__":
                     # rather than the dep-owned one — we don't want to hold
                     # that session open for the whole WS lifetime.
                     with Session(engine) as hb_db:
-                        current = hb_db.get(CLIToken, cli_token.id)
+                        current = hb_db.get(CLIToken, token_id)
                         if current is None or current.is_revoked:
                             logger.info(
-                                f"sync-stream: token {cli_token.id} revoked mid-session, closing"
+                                f"sync-stream: token {token_id} revoked mid-session, closing"
                             )
                             return
-                    sync_activity_tracker.heartbeat(environment.id)
+                    sync_activity_tracker.heartbeat(env_id)
             except asyncio.CancelledError:
                 pass
 
-        pump_a = asyncio.create_task(client_to_env())
-        pump_b = asyncio.create_task(env_to_client())
-        hb_task = asyncio.create_task(heartbeat_loop())
+        async def idle_watch() -> None:
+            while (idle := sync_activity_tracker.idle_seconds(env_id)) < idle_timeout:
+                await asyncio.sleep(idle_timeout - idle)
 
+        tasks = [
+            asyncio.create_task(client_to_env()),
+            asyncio.create_task(env_to_client()),
+            asyncio.create_task(heartbeat_loop()),
+        ]
+        idle_task = asyncio.create_task(idle_watch()) if idle_timeout > 0 else None
+        if idle_task is not None:
+            tasks.append(idle_task)
+
+        went_idle = False
         try:
             # FIRST_COMPLETED so a disconnect on either side tears down the other.
-            await asyncio.wait(
-                [pump_a, pump_b, hb_task],
-                return_when=asyncio.FIRST_COMPLETED,
-            )
-        except Exception as e:
-            logger.debug(f"sync-stream pump ended: {e}")
+            done, _ = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
+            went_idle = idle_task in done
         finally:
-            for task in (pump_a, pump_b, hb_task):
-                if not task.done():
-                    task.cancel()
-            await asyncio.gather(pump_a, pump_b, hb_task, return_exceptions=True)
-
+            for task in tasks:
+                task.cancel()
+            await asyncio.gather(*tasks, return_exceptions=True)
             try:
                 await env_ws.close()
             except Exception:
                 pass
 
-            sync_activity_tracker.unregister_sync_connection(environment.id, connection_id)
-
-            try:
-                if websocket.client_state != WebSocketState.DISCONNECTED:
-                    await websocket.close()
-            except Exception:
-                pass
-
-            logger.info(
-                f"sync-stream: connection closed for env {environment.id}, token {cli_token.id}"
-            )
-
+        if went_idle and sync_activity_tracker.idle_seconds(env_id) >= idle_timeout:
+            return SYNC_CLOSE_IDLE
+        # This tunnel's own pumps are cancelled by now, so only another tunnel,
+        # a command or a wake can have been seen during the teardown: after a
+        # plain close the client reconnects instead of pausing.
+        return unless_suspended(_SYNC_CLOSE_NORMAL)
 
 
 def _minimal_building_context(

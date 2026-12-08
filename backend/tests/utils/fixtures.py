@@ -110,6 +110,8 @@ CREATE_SESSION_TARGETS_AGENT = CREATE_SESSION_TARGETS_BASE + [
     # CLIService.ensure_environment_running activates a suspended env via a fresh
     # session (CLI workspace/manifest auto-activation path).
     "app.services.cli.cli_service.create_session",
+    # record_use: the activity written at the start and end of a CLI request.
+    "app.services.cli.held_response.create_session",
     # NOTE: the bundle auto-update sweep's leader session is no longer listed
     # here — see the note in CREATE_SESSION_TARGETS_BASE. It routes through
     # ``app.core.db.leader_session``, which the base ``app.core.db.create_session``

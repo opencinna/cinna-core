@@ -12,9 +12,12 @@ connect/disconnect sequencing within a single process.
 """
 import asyncio
 import logging
+import time
 import uuid
 from datetime import UTC, datetime
 from functools import partial
+
+from app.services.environments.use_holds import is_held
 
 logger = logging.getLogger(__name__)
 
@@ -40,6 +43,9 @@ class SyncActivityTracker:
         self._active_connections: dict[uuid.UUID, set[str]] = {}
         # env_id → pending grace-period suspend task
         self._grace_tasks: dict[uuid.UUID, asyncio.Task] = {}
+        # env_id → monotonic time of the last sync data or CLI command, while
+        # connected. Main loop only.
+        self._last_data_at: dict[uuid.UUID, float] = {}
 
     # ── Public API ───────────────────────────────────────────────────────────
 
@@ -63,6 +69,7 @@ class SyncActivityTracker:
         if environment_id not in self._active_connections:
             self._active_connections[environment_id] = set()
         self._active_connections[environment_id].add(connection_id)
+        self.touch(environment_id)
 
         # Cancel any pending grace-period suspend
         self._cancel_grace_task(environment_id)
@@ -94,6 +101,7 @@ class SyncActivityTracker:
             self._active_connections[environment_id] = env_connections
         else:
             self._active_connections.pop(environment_id, None)
+            self._last_data_at.pop(environment_id, None)
 
         remaining = len(self._active_connections.get(environment_id, set()))
         logger.info(
@@ -126,6 +134,21 @@ class SyncActivityTracker:
         are not auto-suspended regardless of inactivity threshold.
         """
         return bool(self._active_connections.get(environment_id))
+
+    def touch(self, environment_id: uuid.UUID) -> None:
+        """Restart the idle clock. Does nothing without a sync connection."""
+        if self.is_sync_warm(environment_id):
+            self._last_data_at[environment_id] = time.monotonic()
+
+    def idle_seconds(self, environment_id: uuid.UUID) -> float:
+        """Seconds since the last sync data on any of the environment's tunnels.
+
+        0 while a CLI command runs, or without a sync connection.
+        """
+        last_data_at = self._last_data_at.get(environment_id)
+        if last_data_at is None or is_held(environment_id, "exec"):
+            return 0.0
+        return time.monotonic() - last_data_at
 
     # ── Internal helpers ─────────────────────────────────────────────────────
 

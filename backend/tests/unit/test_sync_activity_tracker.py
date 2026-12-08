@@ -398,3 +398,93 @@ class TestGracePeriodScheduling:
         assert env.status == "running"
         assert "is busy (wake)" in caplog.text
         assert not [r for r in caplog.records if r.levelname == "ERROR"]
+
+
+class TestIdleClock:
+    """The ``last data`` clock the tunnel's idle close reads."""
+
+    @staticmethod
+    def _register(tracker, env_id, conn="c1"):
+        with (
+            patch.object(tracker, "_update_env_sync_state"),
+            patch.object(tracker, "_update_token_sync_ts"),
+        ):
+            tracker.register_sync_connection(env_id, uuid.uuid4(), conn)
+
+    @staticmethod
+    def _unregister(tracker, env_id, conn="c1"):
+        with (
+            patch.object(tracker, "_update_env_sync_state"),
+            patch.object(tracker, "_schedule_grace_period_suspend"),
+        ):
+            tracker.unregister_sync_connection(env_id, conn)
+
+    def test_idle_seconds_is_zero_without_a_connection(self):
+        tracker = _make_tracker()
+        assert tracker.idle_seconds(uuid.uuid4()) == 0.0
+
+    def test_touch_without_a_connection_does_nothing(self):
+        tracker = _make_tracker()
+        env_id = uuid.uuid4()
+        tracker.touch(env_id)
+        assert tracker.idle_seconds(env_id) == 0.0
+        self._register(tracker, env_id)
+        # The connect itself touched; the earlier touch left no entry behind.
+        with patch("app.services.cli.sync_activity_tracker.time.monotonic", return_value=1e9):
+            assert tracker.idle_seconds(env_id) > 1e6
+
+    def test_clock_starts_at_connect_and_touch_restarts_it(self):
+        tracker = _make_tracker()
+        env_id = uuid.uuid4()
+        now = [1000.0]
+        with patch("app.services.cli.sync_activity_tracker.time.monotonic", lambda: now[0]):
+            self._register(tracker, env_id)
+            now[0] = 1030.0
+            assert tracker.idle_seconds(env_id) == pytest.approx(30.0)
+            tracker.touch(env_id)
+            assert tracker.idle_seconds(env_id) == pytest.approx(0.0)
+            now[0] = 1045.0
+            assert tracker.idle_seconds(env_id) == pytest.approx(15.0)
+
+    def test_a_new_connection_restarts_the_clock_for_all_tunnels(self):
+        tracker = _make_tracker()
+        env_id = uuid.uuid4()
+        now = [1000.0]
+        with patch("app.services.cli.sync_activity_tracker.time.monotonic", lambda: now[0]):
+            self._register(tracker, env_id, "a")
+            now[0] = 1500.0
+            self._register(tracker, env_id, "b")
+            assert tracker.idle_seconds(env_id) == pytest.approx(0.0)
+
+    def test_running_exec_keeps_idle_at_zero_other_holds_do_not(self):
+        from app.services.environments import use_holds
+
+        tracker = _make_tracker()
+        env_id = uuid.uuid4()
+        now = [1000.0]
+        with patch("app.services.cli.sync_activity_tracker.time.monotonic", lambda: now[0]):
+            self._register(tracker, env_id)
+            now[0] = 1100.0
+            transfer = use_holds.take(env_id, "transfer", 60)
+            assert tracker.idle_seconds(env_id) == pytest.approx(100.0)
+            transfer.release()
+            hold = use_holds.take(env_id, "exec", 60)
+            try:
+                assert tracker.idle_seconds(env_id) == 0.0
+            finally:
+                hold.release()
+            # The exec's end touches the clock (record_use), so idleness restarts there.
+            tracker.touch(env_id)
+            now[0] = 1110.0
+            assert tracker.idle_seconds(env_id) == pytest.approx(10.0)
+
+    def test_entry_dropped_with_the_last_connection_only(self):
+        tracker = _make_tracker()
+        env_id = uuid.uuid4()
+        self._register(tracker, env_id, "a")
+        self._register(tracker, env_id, "b")
+        self._unregister(tracker, env_id, "a")
+        assert env_id in tracker._last_data_at
+        self._unregister(tracker, env_id, "b")
+        assert env_id not in tracker._last_data_at
+        assert tracker.idle_seconds(env_id) == 0.0

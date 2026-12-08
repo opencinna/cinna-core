@@ -142,3 +142,66 @@ def test_session_parked_during_the_bundle_update_prevents_the_suspend():
     with patch.object(scheduler.InstallService, "apply_update", update):
         assert _run_tick([_idle_env()], mock, lambda: bool(parked), **PENDING_UPDATE) == []
     mock.assert_awaited_once()
+
+
+def test_environment_with_a_running_cli_command_is_neither_updated_nor_suspended():
+    """A long ``cinna exec`` without a tunnel keeps the environment up."""
+    from app.services.environments import use_holds
+
+    env = _idle_env()
+    hold = use_holds.take(env.id, "exec", 60)
+    suspend, update = AsyncMock(return_value=True), AsyncMock()
+    try:
+        with patch.object(scheduler.InstallService, "apply_update", update):
+            assert _run_tick([env], suspend, **PENDING_UPDATE) == []
+        update.assert_not_awaited()
+        suspend.assert_not_awaited()
+    finally:
+        hold.release()
+    # Once the command is over the same environment is due again.
+    assert _run_tick([env], AsyncMock(return_value=True)) == [env.id]
+
+
+def test_bundle_update_runs_under_a_claim_and_a_waiting_command_gets_it_afterwards():
+    """A command starting during the update waits for the claim; the suspend is then refused."""
+    from app.services.environments import use_holds
+
+    env = _idle_env()
+    seen: dict[str, bool] = {}
+
+    async def update(*_args, **_kwargs):
+        seen["claimed"] = use_holds.suspend_claimed(env.id)
+
+    async def suspend(_session, env_, *, still_due):
+        # The claim is over; a command that waited for it holds the environment.
+        seen["claim_over"] = not use_holds.suspend_claimed(env_.id)
+        hold = use_holds.take(env_.id, "exec", 60)
+        try:
+            return still_due(env_)
+        finally:
+            hold.release()
+
+    with patch.object(scheduler.InstallService, "apply_update", update):
+        assert _run_tick([env], AsyncMock(side_effect=suspend), **PENDING_UPDATE) == []
+    assert seen == {"claimed": True, "claim_over": True}
+    assert not use_holds.suspend_claimed(env.id)
+
+
+def test_environment_that_gets_held_before_the_update_claim_is_skipped():
+    from app.services.environments import use_holds
+
+    env = _idle_env()
+    update, suspend = AsyncMock(), AsyncMock(return_value=True)
+    real_claim = use_holds.claim_suspend
+
+    def claim_after_a_hold(env_id, *, automatic):
+        use_holds.take(env_id, "exec", 60)
+        return real_claim(env_id, automatic=automatic)
+
+    with (
+        patch.object(scheduler.InstallService, "apply_update", update),
+        patch.object(use_holds, "claim_suspend", claim_after_a_hold),
+    ):
+        assert _run_tick([env], suspend, **PENDING_UPDATE) == []
+    update.assert_not_awaited()
+    suspend.assert_not_awaited()

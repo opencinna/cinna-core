@@ -607,3 +607,206 @@ def test_suspension_scheduler_skips_sync_warm_env(
         f"Scheduler must skip env {env_id} when is_sync_warm=True; "
         f"but suspend was called for: {suspend_calls}"
     )
+
+
+# ── Scenario 7: live-sync lifecycle — sync-runtime field, wake, pause tunnel ──
+
+def _running_agent_with_cli(
+    client: TestClient,
+    superuser_token_headers: dict[str, str],
+    db: Session,
+) -> tuple[str, str, dict[str, str]]:
+    """Agent with a running environment and a CLI token. Returns (agent_id, env_id, cli headers)."""
+    agent = create_agent_via_api(client, superuser_token_headers)
+    drain_tasks()
+    agent = get_agent(client, superuser_token_headers, agent["id"])
+    agent_id, env_id = agent["id"], agent["active_environment_id"]
+    assert env_id is not None
+    env = db.get(AgentEnvironment, env_id)
+    env.status = "running"
+    db.add(env)
+    db.flush()
+    token_resp = create_setup_token(client, superuser_token_headers, agent_id)
+    exchange = exchange_setup_token(client, token_resp["token"], machine_name="Wake Machine")
+    return agent_id, env_id, cli_auth_headers(exchange["cli_token"])
+
+
+def _set_status(db: Session, env_id: str, status: str) -> None:
+    env = db.get(AgentEnvironment, env_id)
+    env.status = status
+    db.add(env)
+    db.flush()
+
+
+def test_sync_runtime_reports_the_idle_timeout(
+    client: TestClient,
+    superuser_token_headers: dict[str, str],
+) -> None:
+    agent_id, cli_jwt, _ = _bootstrap_cli(client, superuser_token_headers)
+    r = client.get(f"{_BASE}/agents/{agent_id}/sync-runtime", headers=cli_auth_headers(cli_jwt))
+    assert r.status_code == 200
+    assert r.json()["sync_idle_timeout_seconds"] == settings.CLI_SYNC_IDLE_TIMEOUT_SECONDS
+
+    with patch.object(settings, "CLI_SYNC_IDLE_TIMEOUT_SECONDS", 0):
+        r = client.get(f"{_BASE}/agents/{agent_id}/sync-runtime", headers=cli_auth_headers(cli_jwt))
+    assert r.json()["sync_idle_timeout_seconds"] == 0
+
+
+def test_wake_endpoint_scenarios(
+    client: TestClient,
+    superuser_token_headers: dict[str, str],
+    db: Session,
+) -> None:
+    """
+    POST /cli/agents/{id}/wake:
+      1. No token / user JWT / other agent's token → 401/403, 401, 403
+      2. Running environment → 200 {"status": "running"}
+      3. Suspended environment → woken, 200
+      4. Stopped environment (cannot be woken) → 409 environment_unavailable (never 404)
+      5. No active environment → 409 environment_unavailable (never 404)
+    """
+    agent_id, env_id, cli_headers = _running_agent_with_cli(client, superuser_token_headers, db)
+    url = f"{_BASE}/agents/{agent_id}/wake"
+
+    # ── Auth and scope ────────────────────────────────────────────────────
+    assert client.post(url).status_code in (401, 403)
+    assert client.post(url, headers=superuser_token_headers).status_code == 401
+    other = create_agent_via_api(client, superuser_token_headers)
+    r = client.post(f"{_BASE}/agents/{other['id']}/wake", headers=cli_headers)
+    assert r.status_code == 403
+
+    # ── Running → 200 ─────────────────────────────────────────────────────
+    r = client.post(url, headers=cli_headers)
+    assert r.status_code == 200, r.text
+    assert r.json() == {"status": "running"}
+
+    # ── Suspended → woken ─────────────────────────────────────────────────
+    _set_status(db, env_id, "suspended")
+    r = client.post(url, headers=cli_headers)
+    assert r.status_code == 200, r.text
+    assert r.json() == {"status": "running"}
+
+    # ── Stopped → 409 with a code ─────────────────────────────────────────
+    _set_status(db, env_id, "stopped")
+    r = client.post(url, headers=cli_headers)
+    assert r.status_code == 409, r.text
+    detail = r.json()["detail"]
+    assert detail["code"] == "environment_unavailable"
+    assert "stopped" in detail["message"]
+
+    # ── No active environment → 409, never 404 ────────────────────────────
+    env = db.get(AgentEnvironment, env_id)
+    env.is_active = False
+    db.add(env)
+    db.flush()
+    r = client.post(url, headers=cli_headers)
+    assert r.status_code == 409, r.text
+    assert r.json()["detail"]["code"] == "environment_unavailable"
+
+
+def test_wake_endpoint_failed_activation_is_409(
+    client: TestClient,
+    superuser_token_headers: dict[str, str],
+    db: Session,
+) -> None:
+    agent_id, env_id, cli_headers = _running_agent_with_cli(client, superuser_token_headers, db)
+    _set_status(db, env_id, "suspended")
+    with patch(
+        "app.services.cli.cli_service.CLIService.ensure_environment_running",
+        AsyncMock(side_effect=RuntimeError("Failed to activate suspended environment")),
+    ):
+        r = client.post(f"{_BASE}/agents/{agent_id}/wake", headers=cli_headers)
+    assert r.status_code == 409, r.text
+    assert r.json()["detail"] == {
+        "code": "environment_unavailable",
+        "message": "Failed to activate suspended environment",
+    }
+
+
+def test_wake_endpoint_that_outlasts_the_deadline_is_504(
+    client: TestClient,
+    superuser_token_headers: dict[str, str],
+    db: Session,
+) -> None:
+    import asyncio
+
+    agent_id, env_id, cli_headers = _running_agent_with_cli(client, superuser_token_headers, db)
+    _set_status(db, env_id, "suspended")
+
+    async def slow_wake(*_args, **_kwargs):
+        await asyncio.sleep(0.5)
+
+    with (
+        patch("app.api.routes.cli.WAKE_TIMEOUT_SECONDS", 0.05),
+        patch(
+            "app.services.cli.cli_service.CLIService.ensure_environment_running",
+            AsyncMock(side_effect=slow_wake),
+        ),
+    ):
+        r = client.post(f"{_BASE}/agents/{agent_id}/wake", headers=cli_headers)
+    assert r.status_code == 504, r.text
+    assert r.json()["detail"]["code"] == "wake_timeout"
+
+
+def test_sync_stream_of_a_suspended_environment_with_and_without_pause(
+    client: TestClient,
+    superuser_token_headers: dict[str, str],
+    db: Session,
+) -> None:
+    """
+    Suspended environment at connect:
+      - ``X-Cinna-Sync-Caps: pause`` → accepted, then closed 4409; no wake is attempted
+      - an old client (no header) → the environment is woken (and gets no 4409)
+    """
+    from starlette.websockets import WebSocketDisconnect
+
+    agent_id, env_id, cli_headers = _running_agent_with_cli(client, superuser_token_headers, db)
+    ws_url = f"{_BASE}/agents/{agent_id}/sync-stream"
+    _set_status(db, env_id, "suspended")
+
+    wake = AsyncMock()
+    with patch("app.services.cli.cli_service.CLIService.ensure_environment_running", wake):
+        with client.websocket_connect(
+            ws_url, headers={**cli_headers, "X-Cinna-Sync-Caps": "pause"}
+        ) as ws:
+            with pytest.raises(WebSocketDisconnect) as closed:
+                ws.receive_bytes()
+    assert closed.value.code == 4409
+    wake.assert_not_awaited()
+
+    # Old client: the wake is attempted before the handshake is accepted. The
+    # stubbed wake leaves the row suspended and env-core unreachable, so the
+    # tunnel ends with 1013 -- never with a new close code.
+    with (
+        patch("app.services.cli.cli_service.CLIService.ensure_environment_running", wake),
+        patch(
+            "app.services.cli.cli_service._aec_module.agent_env_connector.open_sync_websocket",
+            AsyncMock(side_effect=RuntimeError("unreachable")),
+        ),
+    ):
+        with client.websocket_connect(ws_url, headers=cli_headers) as ws:
+            with pytest.raises(WebSocketDisconnect) as closed:
+                ws.receive_bytes()
+    wake.assert_awaited_once()
+    assert closed.value.code == 1013
+
+
+def test_sync_stream_pause_client_without_environment_is_closed_1013(
+    client: TestClient,
+    superuser_token_headers: dict[str, str],
+    db: Session,
+) -> None:
+    from starlette.websockets import WebSocketDisconnect
+
+    agent_id, env_id, cli_headers = _running_agent_with_cli(client, superuser_token_headers, db)
+    env = db.get(AgentEnvironment, env_id)
+    env.is_active = False
+    db.add(env)
+    db.flush()
+    with client.websocket_connect(
+        f"{_BASE}/agents/{agent_id}/sync-stream",
+        headers={**cli_headers, "X-Cinna-Sync-Caps": "pause"},
+    ) as ws:
+        with pytest.raises(WebSocketDisconnect) as closed:
+            ws.receive_bytes()
+    assert closed.value.code == 1013
