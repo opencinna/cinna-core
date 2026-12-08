@@ -1605,6 +1605,7 @@ def validate_manifest(manifest: dict, report: Report) -> None:
     _validate_marketplace_plugins(manifest, report)
     _validate_mcp_servers(manifest, report)
     _validate_manifest_ledger_keys(manifest, report)
+    _validate_sync(manifest.get("sync"), report)
 
     features = manifest.get("features", {})
     if not isinstance(features, dict):
@@ -1617,6 +1618,56 @@ def validate_manifest(manifest: dict, report: Report) -> None:
         for key, value in features.items():
             if value is not None and not isinstance(value, bool):
                 report.warn(f"{MANIFEST_NAME}: `features.{key}` should be a boolean.")
+
+
+SYNC_NEVER_COMPONENTS = frozenset(
+    {"node_modules", ".venv", "__pycache__", ".cinna", ".mypy_cache", ".pytest_cache", ".DS_Store"}
+)
+
+
+def _sync_path_problem(path: object) -> str | None:
+    """Why a `sync` path is unusable, or None. Warnings only: it then means defaults."""
+    if not isinstance(path, str) or not path:
+        return "must be a non-empty string"
+    if path.startswith("/") or re.match(r"^[A-Za-z]:", path):
+        return "must be workspace-relative, with no leading `/`"
+    if "\\" in path:
+        return "must use `/`, not a backslash"
+    if path.startswith("!"):
+        return "must not start with `!`"
+    parts = [part for part in path.split("/") if part and part != "."]
+    if not parts:
+        return "must name a path inside the workspace"
+    if ".." in parts:
+        return "must not contain `..`"
+    if any(char in path for char in "*?[]{}"):
+        return "must not contain glob characters"
+    if parts[0].casefold() == "credentials":
+        return "names a path that never syncs (`credentials/`)"
+    if any(part in SYNC_NEVER_COMPONENTS for part in parts):
+        return "names a path that never syncs"
+    return None
+
+
+def _validate_sync(sync: object, report: Report) -> None:
+    # Contract 1.38.0. Warnings only: an invalid section means the defaults, so a
+    # host never refuses the folder over it.
+    if sync is None:
+        return
+    if not isinstance(sync, dict):
+        report.warn(f"{MANIFEST_NAME}: `sync` should be an object; the defaults apply.")
+        return
+    for key in ("auto", "on_request"):
+        value = sync.get(key)
+        if value is None:
+            continue
+        if not isinstance(value, list):
+            report.warn(f"{MANIFEST_NAME}: `sync.{key}` should be an array of paths.")
+            continue
+        for path in value:
+            problem = _sync_path_problem(path)
+            if problem:
+                report.warn(f"{MANIFEST_NAME}: `sync.{key}` entry {path!r} {problem}; the whole `sync` section is then ignored and the defaults apply.")
 
 
 def _validate_runtime(runtime: object, report: Report) -> None:

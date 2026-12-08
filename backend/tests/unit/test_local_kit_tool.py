@@ -2369,6 +2369,51 @@ def test_an_unrecognised_credential_type_is_a_warning_not_an_error(
     assert payload["errors"] == []
 
 
+@pytest.mark.parametrize(
+    "sync",
+    [
+        {"auto": ["/abs/"]},
+        {"auto": ["../up/"]},
+        {"on_request": ["logs/*.log"]},
+        {"on_request": ["credentials/"]},
+        {"auto": ["a/node_modules/"]},
+        {"auto": "app-data/"},
+        {"auto": [5]},
+        {"auto": ["./credentials/"]},
+        {"auto": ["Credentials/"]},
+        {"auto": ["."]},
+        {"auto": ["./"]},
+        {"auto": ["!files/"]},
+        {"auto": ["a\\b"]},
+        "everything",
+    ],
+)
+def test_a_bad_sync_section_is_a_warning_never_an_error(scaffolded_agent: Path, sync: object) -> None:
+    manifest_path = scaffolded_agent / "cinna-agent.json"
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    manifest["sync"] = sync
+    manifest_path.write_text(json.dumps(manifest, indent=2), encoding="utf-8")
+
+    result = run_kit("validate", str(scaffolded_agent), "--json")
+    assert result.returncode == 0, result.stdout
+    payload = json.loads(result.stdout)
+    assert any("`sync" in warning for warning in payload["warnings"]), payload
+    assert payload["errors"] == []
+    if isinstance(sync, dict) and isinstance(sync.get("auto"), list):
+        assert any("defaults apply" in warning for warning in payload["warnings"]), payload
+
+
+def test_a_valid_sync_section_is_silent(scaffolded_agent: Path) -> None:
+    manifest_path = scaffolded_agent / "cinna-agent.json"
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    manifest["sync"] = {"auto": ["app-data/memory/"], "on_request": ["files/archive/"]}
+    manifest_path.write_text(json.dumps(manifest, indent=2), encoding="utf-8")
+
+    payload = json.loads(run_kit("validate", str(scaffolded_agent), "--json").stdout)
+    assert not any("`sync" in warning for warning in payload["warnings"]), payload
+    assert payload["errors"] == []
+
+
 def test_duplicate_credential_slot_names_are_a_warning(scaffolded_agent: Path) -> None:
     manifest_path = scaffolded_agent / "cinna-agent.json"
     manifest = json.loads(manifest_path.read_text(encoding="utf-8"))

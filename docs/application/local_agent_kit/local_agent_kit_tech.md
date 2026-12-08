@@ -761,6 +761,25 @@ copy of it.
   exact error-path set, `warnings` must all appear, `no_warnings` must not.
   Manifest-level only — no folder around the manifest.
 
+### Contract 1.38.0 — the `sync` section
+
+Additive. `cinna-agent.json` may carry `sync: {auto: [path], on_request: [path]}`,
+which adjusts what a cloud agent's workspace syncs live and what is only listed
+and fetched (`cinna sync ls / get / put / scope`; guide 11 teaches it). The schema
+property is optional and keeps `additionalProperties: true`, so older tools accept it.
+
+Validation is **warnings only** (`_validate_sync`, paths `sync`, `sync.auto`,
+`sync.on_request`): a wrong type, an empty or non-string path, an absolute path,
+`..`, a glob character, a backslash, a leading `!`, or a never-synced path (root
+`credentials`, case-insensitive, or any component in `SYNC_NEVER_COMPONENTS`; `.`
+parts are dropped first). One bad entry means the whole section is ignored and the defaults apply, so
+a host must never refuse the folder over it. Conformance cases: `sync-valid`
+(no warnings) and `sync-malformed` (`errors: []` only: desktop's validator has no `sync` check, so no warnings are expected; `test_local_kit_tool.py` covers them).
+
+Known gap: a v3 git export or bundle update snapshot lacks the root manifest, and
+`workspace_copy._prune_stale_bundle_content` deletes it from the cloud workspace,
+which resets the scope to the defaults.
+
 ### Contract 1.1.0 — the `skills` role
 
 The contract's `agent` member list gained

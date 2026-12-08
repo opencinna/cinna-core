@@ -75,6 +75,8 @@ expensive.
 | `artifacts/` | runtime | what the agent builds to publish as Cinna artifacts, one subfolder per artifact | yes, per install; never shared or copied to the cloud |
 | `dashboards/` | author | dashboard components, one folder per component (`guides/14-dashboards.md`); their data goes to `app-data/dashboards/<name>/` | replaced on update |
 
+For a cloud agent, `app-data/` does not sync live. `guides/11-go-cloud.md` ("What syncs once the agent is in the cloud") says how to list and fetch it.
+
 The rule that matters: **`files/` is what the author ships; `app-data/storage/` is
 what the agent produces.** Writing runtime output to `files/` means it is silently
 replaced the next time the agent is updated in the cloud.

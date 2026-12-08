@@ -150,6 +150,15 @@ def test_agent_schema_registers_plugins_and_mcp_servers() -> None:
     assert item["properties"]["env"]["items"]["not"] == {"required": ["value"]}
 
 
+def test_agent_schema_registers_sync_and_its_cases_are_in_the_set() -> None:
+    sync = _load("schema/cinna-agent.schema.json")["properties"]["sync"]
+    assert set(sync["properties"]) == {"auto", "on_request"}
+    assert sync["properties"]["auto"]["items"] == {"type": "string"}
+    assert "required" not in sync
+    stems = {p.stem for p in CASE_FILES}
+    assert {"sync-valid", "sync-malformed"} <= stems
+
+
 def test_the_matching_rule_drops_indices_and_ignores_non_paths() -> None:
     assert reported_paths(["x: `handovers[0].target_kind` must be a string."]) == {"handovers.target_kind"}
     assert reported_paths(["`runtime.engine` 'x' is unknown; see `kit.py validate`."]) == {"runtime.engine"}
@@ -165,7 +174,7 @@ def _load(rel: str):
 def test_contract_version_is_coherent_across_the_four_carriers() -> None:
     # LocalAgentKitService 503s the contract when these disagree.
     file_version = (KIT_DIR / "CONTRACT_VERSION").read_text(encoding="utf-8").strip()
-    assert file_version == "1.37.1"
+    assert file_version == "1.38.0"
     assert _load("kit.json")["contract_version"] == file_version
     assert _load("layout.json")["contract_version"] == file_version
     changelog = (KIT_DIR / "CHANGELOG.md").read_text(encoding="utf-8")

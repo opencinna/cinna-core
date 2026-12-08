@@ -338,6 +338,47 @@ schema marks it deprecated and `kit.py` reads it only as a fallback, but it is s
 what `cinna agent import --update` resolves the existing agent by. Write it too, and
 keep it, until the CLI reads the ledger.
 
+## What syncs once the agent is in the cloud
+
+A cloud agent's workspace syncs with `cinna dev` in three classes:
+
+- **Auto.** Everything else: prompts, scripts, skills, knowledge, the webapp and
+  `files/`. It syncs live in both directions.
+- **On request.** `app-data/`, `logs/`, `databases/` and `uploads/`. They never
+  sync live. You list and fetch them by command.
+- **Never.** `credentials/`, `node_modules/`, `.venv/`, caches and `.DS_Store`.
+  They are not cloned, synced or fetched, and no setting changes that.
+
+Without any setting, these defaults apply. To change them, add a `sync` section to
+`cinna-agent.json` at the agent root:
+
+```json
+"sync": {
+  "auto": ["app-data/memory/"],
+  "on_request": ["files/archive/"]
+}
+```
+
+Paths are relative to the workspace, with no leading `/`, no `..` and no globs. A
+trailing `/` marks a folder. The most specific path wins. A missing or invalid
+section means the defaults, plus a warning from `kit.py validate`. A local agent
+ignores the section until it is published.
+
+Commands (they need a cinna-cli newer than 0.8.1; if `cinna sync ls` is missing,
+use `cinna exec`):
+
+```bash
+cinna sync ls <path>                 # remote files, sizes and dates; downloads nothing
+cinna sync get <path> --since 7d     # a one-time copy in fetched/, beside workspace/
+cinna sync put <file> <path>         # upload test data to an on-request path
+cinna sync scope                     # show the effective scope
+cinna sync scope --auto <path>       # edit the `sync` section
+```
+
+Narrow first: `ls`, then `get` only what you need. Or analyse in place with
+`cinna exec`, and nothing is downloaded. `fetched/` is not synced, so do not edit
+a copy there expecting the cloud to change.
+
 ## The two routes do not exclude the same paths
 
 `kit.py export` applies the contract's list: `cloud_import_excludes` in `layout.json`,

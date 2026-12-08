@@ -1,0 +1,29 @@
+{
+  "description": "A sync section with workspace-relative folder paths is valid and silent (contract 1.38.0).",
+  "manifest": {
+    "contract_version": "1.38.0",
+    "id": "0f6d2c1e-8a4b-4c3d-9e2f-1a2b3c4d5e6f",
+    "name": "Conformance Agent",
+    "slug": "conformance-agent",
+    "description": "Answers questions about invoices.",
+    "example_prompts": [
+      "Which invoices are overdue?"
+    ],
+    "sync": {
+      "auto": [
+        "app-data/memory/"
+      ],
+      "on_request": [
+        "files/archive/"
+      ]
+    }
+  },
+  "expect": {
+    "errors": [],
+    "no_warnings": [
+      "sync",
+      "sync.auto",
+      "sync.on_request"
+    ]
+  }
+}

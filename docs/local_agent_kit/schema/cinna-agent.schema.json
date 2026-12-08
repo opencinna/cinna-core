@@ -610,6 +610,29 @@
         }
       }
     },
+    "sync": {
+      "description": "Adjusts what a cloud agent's workspace syncs live (`auto`) and what is only listed and fetched on request (`on_request`). Paths are workspace-relative: no leading `/`, no `..`, no globs. A trailing `/` marks a folder. The most specific path wins. Paths that never sync cannot be listed (root `credentials/`, and `node_modules`, `.venv`, `__pycache__`, `.cinna`, `.mypy_cache`, `.pytest_cache`, `.DS_Store` anywhere). A missing or invalid section means the built-in defaults. A local agent ignores it until it is published.",
+      "type": "object",
+      "additionalProperties": true,
+      "x-scope": "portable",
+      "x-import": "ignored (travels with the manifest)",
+      "properties": {
+        "auto": {
+          "description": "Paths that sync live in both directions, even when a default would make them on request.",
+          "type": "array",
+          "items": { "type": "string" },
+          "x-scope": "portable",
+          "x-import": "ignored"
+        },
+        "on_request": {
+          "description": "Paths that are never synced live and are listed and fetched by command.",
+          "type": "array",
+          "items": { "type": "string" },
+          "x-scope": "portable",
+          "x-import": "ignored"
+        }
+      }
+    },
     "features": {
       "description": "Cloud-only capabilities the agent expects once imported. Ignored locally.",
       "type": "object",
