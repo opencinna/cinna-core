@@ -302,7 +302,9 @@ connections from a worker thread and would make unrelated suites flaky),
 APScheduler on a worker thread submitting the async poll to the main event
 loop via `asyncio.run_coroutine_threadsafe` (the same pattern every other
 scheduler in this codebase uses, since the pipeline's fire-and-forget tasks
-must outlive the scheduler job that started them). **No leader election** —
+must outlive the scheduler job that started them). A tick is skipped while the
+previous poll is still running; `IMAP_TIMEOUT_SECONDS` (`imap_connector.py`)
+keeps a silent mail server from blocking polling for good. **No leader election** —
 documented limitation, same as `channel_pending_scheduler`; do **not** copy
 the advisory-lock leader pattern from `model_discovery_scheduler` (known
 connection leak on pooled connections).

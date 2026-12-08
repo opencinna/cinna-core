@@ -63,9 +63,8 @@ scheduler = BackgroundScheduler()
 STATUS_REPAIR_LOCK_KEY = 0x53544154524550  # "STATREP"
 
 # How long the APScheduler worker thread blocks waiting for a sweep it handed
-# to the main loop. A CONSTANT, deliberately not derived from the tick interval:
-# shutdown waits for that worker thread, so a configurable wait would let
-# ``STATUS_REPAIR_INTERVAL_MINUTES=60`` turn a deploy into an hour-long hang.
+# to the main loop. A constant, not derived from the tick interval. Shutdown does
+# not wait for that thread (see ``shutdown_scheduler``).
 SWEEP_WAIT_TIMEOUT_SECONDS = 120
 
 # The application's main event loop, captured at startup by

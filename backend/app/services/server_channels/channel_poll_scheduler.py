@@ -24,6 +24,7 @@ advisory-lock leader pattern from ``model_discovery_scheduler``: it leaks
 connections on a pooled connection (master plan §7).
 """
 import asyncio
+import concurrent.futures
 import logging
 
 from apscheduler.schedulers.background import BackgroundScheduler
@@ -41,7 +42,10 @@ scheduler = BackgroundScheduler()
 #: hammered.
 POLL_INTERVAL_SECONDS = 60
 
+POLL_WAIT_TIMEOUT_SECONDS = 300
+
 _main_loop: asyncio.AbstractEventLoop | None = None
+_poll_future: concurrent.futures.Future[None] | None = None
 
 
 async def _poll() -> None:
@@ -53,14 +57,27 @@ async def _poll() -> None:
 
 def run_channel_poll() -> None:
     """Submit the poll coroutine to the main application event loop."""
+    global _poll_future
     if _main_loop is None or _main_loop.is_closed():
         logger.error("Main event loop not available — skipping channel poll")
         return
+    # Two polls reading one mailbox can both fetch a mail before either marks
+    # it read, and a reply on an already bound email thread is then ingested
+    # twice. ``max_instances=1`` does not cover a poll that outlived the wait
+    # below. The IMAP socket timeout keeps a dead mail server from holding this
+    # guard forever.
+    if _poll_future is not None and not _poll_future.done():
+        logger.warning("Previous channel poll is still running, skipping this one")
+        return
     try:
-        future = asyncio.run_coroutine_threadsafe(_poll(), _main_loop)
+        _poll_future = asyncio.run_coroutine_threadsafe(_poll(), _main_loop)
         # Wait for the fetch and the pipeline hand-off, not for the agent runs
         # those hand-offs start.
-        future.result(timeout=300)
+        _poll_future.result(timeout=POLL_WAIT_TIMEOUT_SECONDS)
+    except TimeoutError:
+        logger.warning(
+            f"Channel poll not finished after {POLL_WAIT_TIMEOUT_SECONDS} s; it continues on the main loop"
+        )
     except Exception as e:
         logger.error(f"Channel poll job failed: {e}", exc_info=True)
 
@@ -85,5 +102,9 @@ def start_scheduler() -> None:
 
 def shutdown_scheduler() -> None:
     """Stop the poll loop (call on app shutdown)."""
-    scheduler.shutdown()
+    global _main_loop
+    # wait=False: a worker thread waiting for a poll on the main loop can only
+    # be released by that loop, which this call would block.
+    scheduler.shutdown(wait=False)
+    _main_loop = None
     logger.info("Channel poll scheduler stopped")

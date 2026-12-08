@@ -23,8 +23,13 @@ import docker
 import docker.errors
 
 from app.core.config import settings
+from app.services.environments.adapters.docker_adapter import DockerEnvironmentAdapter
 
 logger = logging.getLogger(__name__)
+
+# A cold build downloads the base image and packages, so it gets far longer than
+# a compose call. Starts and wakes wait for it under the bring-up lock.
+BUILD_TIMEOUT_SECONDS = 30 * 60
 
 # Files (in fixed order) whose contents define the image build inputs.
 # Changing any of these produces a new hash → new tag → rebuild triggered.
@@ -295,7 +300,7 @@ class TemplateImageService:
 
         Raises:
             FileNotFoundError: Template directory not found.
-            RuntimeError: docker build exited with a nonzero status.
+            RuntimeError: docker build failed or timed out.
         """
         template_dir = self.templates_dir / env_name
         if not template_dir.exists():
@@ -341,7 +346,10 @@ class TemplateImageService:
             tag: Fully-qualified image tag to apply.
 
         Raises:
-            RuntimeError: Build process exited with nonzero status.
+            RuntimeError: Build process exited with nonzero status, or gave no
+                result within ``BUILD_TIMEOUT_SECONDS``.
+
+        The process is stopped on timeout and when the caller is cancelled.
         """
         template_dir = self.templates_dir / env_name
         cmd = ["docker", "build", "--tag", tag, str(template_dir)]
@@ -354,7 +362,20 @@ class TemplateImageService:
             stderr=asyncio.subprocess.PIPE,
         )
 
-        stdout, stderr = await process.communicate()
+        try:
+            stdout, stderr = await asyncio.wait_for(
+                process.communicate(), BUILD_TIMEOUT_SECONDS
+            )
+        except TimeoutError as e:
+            logger.error(f"docker build timed out for {env_name}")
+            await DockerEnvironmentAdapter._terminate_process(process)
+            raise RuntimeError(
+                f"docker build for template {env_name!r} did not finish within "
+                f"{BUILD_TIMEOUT_SECONDS} s"
+            ) from e
+        except asyncio.CancelledError:
+            await DockerEnvironmentAdapter._terminate_process(process)
+            raise
 
         if stdout:
             logger.info(f"docker build stdout for {env_name}:\n{stdout.decode()}")

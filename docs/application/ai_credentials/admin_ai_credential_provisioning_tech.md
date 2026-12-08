@@ -933,7 +933,7 @@ APScheduler `BackgroundScheduler`, 1-minute `interval`, `max_instances=1`, `coal
 - The scheduler is unchanged and is the **safety net** for everything that does not start an immediate mint (connect-time target users, apply to existing, auto-provisioning, backoff retries, tasks that could not be scheduled). The leader lock only serialises converge passes; the shared `_claim` compare-and-set is what stops a pass and an immediate mint minting one row twice.
 - `KEY_PROVISIONING_LOCK_KEY = 0x4B45594D494E54` ("KEYMINT"), **its own key**: two workers minting for the same membership would create two provider keys and remember one.
 - **Main-loop bridge.** The APScheduler job runs on a worker thread and submits the sweep via `asyncio.run_coroutine_threadsafe` onto the loop captured at startup, because creating a child credential emits events whose handlers are `asyncio` tasks on the *currently running* loop — under `asyncio.run()` they would land on a throwaway loop that closes the moment the sweep returns. Same idiom as the status-repair sweep.
-- `SWEEP_WAIT_TIMEOUT_SECONDS = 180`, a constant rather than something derived from the tick interval: shutdown waits on this thread, so a configurable wait would let a long interval turn a deploy into a long hang.
+- `SWEEP_WAIT_TIMEOUT_SECONDS = 180`, how long the worker thread waits for a sweep; a constant rather than something derived from the tick interval. Shutdown does not wait for that thread (`scheduler.shutdown(wait=False)`).
 
 ---
 

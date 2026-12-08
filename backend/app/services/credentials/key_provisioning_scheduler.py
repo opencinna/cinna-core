@@ -39,9 +39,8 @@ scheduler = BackgroundScheduler()
 KEY_PROVISIONING_LOCK_KEY = 0x4B45594D494E54  # "KEYMINT"
 
 # How long the APScheduler worker thread waits for a sweep it handed to the main
-# loop. A constant, not derived from the tick interval: shutdown waits on this
-# thread, so a configurable wait would let a long interval turn a deploy into a
-# long hang.
+# loop. A constant, not derived from the tick interval. Shutdown does not wait for
+# that thread (``wait=False``).
 SWEEP_WAIT_TIMEOUT_SECONDS = 180
 
 _main_loop: asyncio.AbstractEventLoop | None = None

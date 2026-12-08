@@ -15,6 +15,7 @@ Every schedule execution emits one of three lifecycle events
 (status puller, dashboards, activity feed) can react without polling.
 """
 import asyncio
+import concurrent.futures
 import logging
 from datetime import UTC, datetime
 from typing import Any
@@ -83,8 +84,11 @@ async def _emit_cron_event(
 
 scheduler = BackgroundScheduler()
 
+POLL_WAIT_TIMEOUT_SECONDS = 120
+
 # Captured at start_scheduler() time — the uvicorn / FastAPI event loop.
 _main_loop: asyncio.AbstractEventLoop | None = None
+_poll_future: concurrent.futures.Future[None] | None = None
 
 
 def _schedule_audit_fields(schedule: AgentSchedule, trigger: str) -> dict:
@@ -657,15 +661,28 @@ def run_schedule_poll():
     cancelled when that loop closed.  By submitting to the main loop the
     tasks live as long as the application does.
     """
+    global _poll_future
     if _main_loop is None or _main_loop.is_closed():
         logger.error("Main event loop not available — skipping schedule poll")
         return
+    # ``next_execution`` is advanced only after a schedule was executed, so a
+    # second poll next to a slow one would fire it twice. ``max_instances=1``
+    # does not cover a poll that outlived the wait below.
+    if _poll_future is not None and not _poll_future.done():
+        logger.warning("Previous schedule poll is still running, skipping this one")
+        return
 
     try:
-        future = asyncio.run_coroutine_threadsafe(_poll_due_schedules(), _main_loop)
+        _poll_future = asyncio.run_coroutine_threadsafe(
+            _poll_due_schedules(), _main_loop
+        )
         # Wait for the poll itself to finish (not the fire-and-forget tasks it spawns).
-        # Timeout generously — the poll should be quick; streaming continues in the background.
-        future.result(timeout=120)
+        # A script trigger that wakes its environment can take longer than this.
+        _poll_future.result(timeout=POLL_WAIT_TIMEOUT_SECONDS)
+    except TimeoutError:
+        logger.warning(
+            f"Schedule poll not finished after {POLL_WAIT_TIMEOUT_SECONDS} s; it continues on the main loop"
+        )
     except Exception as e:
         logger.error(f"Agent schedule poll job failed: {e}", exc_info=True)
 
@@ -689,6 +706,8 @@ def start_scheduler():
 def shutdown_scheduler():
     """Stop background scheduler (call on app shutdown)."""
     global _main_loop
-    scheduler.shutdown()
+    # wait=False: a worker thread waiting for a poll on the main loop can only
+    # be released by that loop, which this call would block.
+    scheduler.shutdown(wait=False)
     _main_loop = None
     logger.info("Agent schedule scheduler stopped")

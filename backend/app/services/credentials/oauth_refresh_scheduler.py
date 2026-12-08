@@ -50,7 +50,7 @@ scheduler = BackgroundScheduler()
 
 
 # How long the APScheduler thread waits for a sweep handed to the main loop.
-# A constant: shutdown waits on this thread.
+# Shutdown does not wait for that thread (``wait=False``).
 SWEEP_WAIT_TIMEOUT_SECONDS = 300
 
 _main_loop: asyncio.AbstractEventLoop | None = None

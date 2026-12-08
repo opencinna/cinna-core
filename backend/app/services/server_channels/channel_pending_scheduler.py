@@ -34,6 +34,8 @@ scheduler = BackgroundScheduler()
 
 FLUSH_INTERVAL_SECONDS = 45
 
+FLUSH_WAIT_TIMEOUT_SECONDS = 120
+
 _main_loop: asyncio.AbstractEventLoop | None = None
 
 
@@ -51,8 +53,14 @@ def run_pending_flush() -> None:
         return
     try:
         future = asyncio.run_coroutine_threadsafe(_flush(), _main_loop)
-        # Wait for the flush itself, not the streams it kicks off.
-        future.result(timeout=120)
+        # Wait for the flush itself, not the streams it kicks off. A flush that
+        # outlives the wait may overlap the next one: ``_flush_one`` re-reads
+        # each binding under its in-process lock, so nothing is delivered twice.
+        future.result(timeout=FLUSH_WAIT_TIMEOUT_SECONDS)
+    except TimeoutError:
+        logger.warning(
+            f"Channel pending flush not finished after {FLUSH_WAIT_TIMEOUT_SECONDS} s; it continues on the main loop"
+        )
     except Exception as e:
         logger.error(f"Channel pending flush job failed: {e}", exc_info=True)
 
@@ -77,5 +85,9 @@ def start_scheduler() -> None:
 
 def shutdown_scheduler() -> None:
     """Stop the flush loop (call on app shutdown)."""
-    scheduler.shutdown()
+    global _main_loop
+    # wait=False: a worker thread waiting for a flush on the main loop can only
+    # be released by that loop, which this call would block.
+    scheduler.shutdown(wait=False)
+    _main_loop = None
     logger.info("Channel pending scheduler stopped")

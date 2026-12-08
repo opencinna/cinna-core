@@ -386,7 +386,9 @@ now lives on `ChannelThreadBinding.thread_key`.
 explicitly (IMAP `\Seen` + `external_message_id` dedup is a race, not a guarantee) and warns
 *against* copying the advisory-lock leader pattern from `model_discovery_scheduler`, which leaks
 pooled connections. The task-trigger and agent-schedule loops are plain `SELECT` + in-loop `await`
-with no `SKIP LOCKED`, and the email outbound queue has no claim column either.
+with no `SKIP LOCKED`, and the email outbound queue has no claim column either. Within one process
+the channel-poll, task-trigger and agent-schedule loops skip a tick while their previous poll is
+still running.
 
 **Assistant text is coalesced at finalize.** `_coalesce_assistant_events` merges runs of consecutive
 `assistant` events because some SDK adapters flush on every newline — which, unmerged, splits code
