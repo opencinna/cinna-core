@@ -32,6 +32,7 @@ from app.services.cli.sync_activity_tracker import (
 # Import as module so test patches of ``agent_env_connector.agent_env_connector``
 # (at the connector module's source) are visible here.
 from app.services.environments import agent_env_connector as _aec_module
+from app.services.environments.workspace_switch import prefer_in_use
 
 if TYPE_CHECKING:
     # Imported lazily to avoid a module-load cycle with app.api.deps.
@@ -211,7 +212,7 @@ class CLIService:
         env_stmt = select(AgentEnvironment).where(
             AgentEnvironment.agent_id == agent_id,
             AgentEnvironment.is_active == True,  # noqa: E712
-        )
+        ).order_by(prefer_in_use(agent))
         active_env = db.exec(env_stmt).first()
         environment_id = active_env.id if active_env else None
 

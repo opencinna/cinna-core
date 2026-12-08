@@ -9,6 +9,11 @@ stop, suspend, restart, rebuild and delete cancel a running bring-up and go next
 A task holds one environment's lock at a time: two tasks taking the same two
 locks in opposite order would wait for each other.
 
+While an agent is switched to an environment whose workspace is still to be copied
+(``workspace_switch.awaits_copy``), only the switch may bring that environment up,
+update or repair it. Other requests wait, ``skip`` and ``cancel`` ones are refused.
+Stop, suspend, delete and the creation are not held up.
+
 In-process only: the deployment runs one backend worker. It must work across
 threads and event loops, because several schedulers run their own loop in a
 worker thread, so an ``asyncio.Lock`` cannot be used.
@@ -53,6 +58,7 @@ from .adapters.docker_adapter import (
     COMPOSE_TERMINATE_GRACE_SECONDS,
     COMPOSE_TIMEOUT_SECONDS,
 )
+from .workspace_switch import awaits_copy
 
 logger = logging.getLogger(__name__)
 
@@ -82,10 +88,12 @@ HolderKind = Literal[
 ]
 
 #: Requests that only want the environment up.
-_BRING_UP_KINDS = frozenset({"start", "wake", "restart"})
-_CANCELLABLE_KINDS = _BRING_UP_KINDS | {"rebuild"}
+BRING_UP_KINDS = frozenset({"start", "wake", "restart"})
+_CANCELLABLE_KINDS = BRING_UP_KINDS | {"rebuild"}
 #: Half-done, these leave a mixed workspace or a wrong row.
 _UNCANCELLABLE_KINDS = frozenset({"update", "repair"})
+#: These would use the workspace before a switch has copied it, or write to it.
+_NEED_WORKSPACE_KINDS = _CANCELLABLE_KINDS | _UNCANCELLABLE_KINDS
 #: User operations after which nobody may bring the environment up for a request
 #: made before them.
 ENDING_KINDS = frozenset({"stop", "suspend", "delete"})
@@ -115,6 +123,10 @@ class Holder:
     kind: HolderKind
     #: ``on_busy="skip"``: gives way to waiting bring-ups.
     skip: bool = False
+    #: Made by a switch to this environment: not held up by ``awaits_copy``.
+    switching: bool = False
+    #: Was held up by ``awaits_copy``.
+    met_switch: bool = False
     #: The waiting requests to dismiss once this one gets its turn.
     dismisses: frozenset["Holder"] = frozenset()
     #: The request cancelled a bring-up: the environment was wanted up.
@@ -156,10 +168,13 @@ class BringUpCancelled(RuntimeError):
     """A user's operation cancelled this one, running or still queued.
 
     The row is already settled and belongs to that operation: do not write a
-    status. ``queued``: the operation had not begun.
+    status. ``queued``: the operation had not begun. ``by="switch"``: the agent was
+    switched away again before the operation's turn came.
     """
 
-    def __init__(self, kind: HolderKind, by: HolderKind, *, queued: bool = False) -> None:
+    def __init__(
+        self, kind: HolderKind, by: HolderKind | Literal["switch"], *, queued: bool = False
+    ) -> None:
         super().__init__(f"Environment {kind} was cancelled by a {by}")
         self.by = by
         self.queued = queued
@@ -177,11 +192,20 @@ def holder_kind(env_id: UUID) -> HolderKind | None:
 
 def _try_acquire(env_id: UUID, holder: Holder) -> bool:
     with _guard:
+        if (
+            holder.kind in _NEED_WORKSPACE_KINDS
+            and not holder.switching
+            and awaits_copy(env_id)
+        ):
+            holder.met_switch = True
+            return False
         if env_id in _held or holder.dismissed_by:
             return False
         if _reserved.get(env_id, holder) is not holder:
             return False
-        if holder.skip and any(
+        # A failed switch settles the row all the same: after it, the waiting ones
+        # usually do not start the environment.
+        if holder.skip and not holder.switching and any(
             not other.dismissed_by for other in _queued_bring_ups(env_id)
         ):
             return False
@@ -193,7 +217,7 @@ def _try_acquire(env_id: UUID, holder: Holder) -> bool:
 def _queued_bring_ups(env_id: UUID) -> frozenset[Holder]:
     """Call it under ``_guard``."""
     return frozenset(
-        other for other in _waiting.get(env_id, ()) if other.kind in _BRING_UP_KINDS
+        other for other in _waiting.get(env_id, ()) if other.kind in BRING_UP_KINDS
     )
 
 
@@ -278,13 +302,13 @@ def _deliver_cancel(holder: Holder) -> None:
 
 @contextmanager
 def queued_bring_up(env_id: UUID) -> Iterator[Holder]:
-    """Queue a start now that will ask for the lock later, with this ``Holder``.
+    """Queue a switch's start now; it asks for the lock later, with this ``Holder``.
 
     For work that has to come before the start without the environment's lock.
     Holds nothing, but a user's stop, suspend or delete meanwhile dismisses the
     start, and automatic operations leave the environment alone.
     """
-    holder = Holder("start")
+    holder = Holder("start", switching=True)
     _start_waiting(env_id, holder, dismiss_bring_ups=False)
     try:
         yield holder
@@ -302,7 +326,8 @@ async def bring_up_lock(
 ) -> AsyncIterator[Holder | None]:
     """Hold the environment's lock for the block.
 
-    ``queued`` is the request of an enclosing ``queued_bring_up``.
+    ``queued`` is a request made before: the one of an enclosing
+    ``queued_bring_up``, or another one of a switch.
 
     Yields the holder, or None when a ``cancel`` delete runs without the lock
     because the environment is being created.
@@ -323,6 +348,13 @@ async def bring_up_lock(
         while not _try_acquire(env_id, holder):
             if holder.dismissed_by:
                 raise BringUpCancelled(kind, holder.dismissed_by, queued=True)
+            if holder.met_switch and on_busy != "wait":
+                # Before a ``cancel`` reserves its turn: the switch would wait for
+                # it, and it for the switch.
+                raise EnvironmentBusy(
+                    "The agent is being switched to this environment. "
+                    "Try again when the switch is done."
+                )
             if on_busy == "skip":
                 raise EnvironmentBusy(
                     f"Environment {env_id} is busy "

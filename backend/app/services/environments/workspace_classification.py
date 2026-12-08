@@ -45,6 +45,7 @@ from __future__ import annotations
 import fnmatch
 import logging
 import shutil
+import stat
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Literal
@@ -223,7 +224,8 @@ def _copytree_ignore(directory: str, names: list[str]) -> set[str]:
       dereference excluded/host content into the destination;
     * **regenerated cache artifacts** (:func:`is_nested_excluded`) — e.g.
       ``__pycache__/`` and ``*.pyc``, which appear nested inside agent code
-      dirs and must never reach a bundle snapshot or git commit.
+      dirs and must never reach a bundle snapshot or git commit;
+    * **sockets, pipes and devices** — not data, and ``copytree`` fails on them.
     """
     base = Path(directory)
     skipped: set[str] = set()
@@ -233,9 +235,17 @@ def _copytree_ignore(directory: str, names: list[str]) -> set[str]:
                 "Skipping nested symlink in workspace copy: %s", base / name
             )
             skipped.add(name)
-        elif is_nested_excluded(name):
+        elif is_nested_excluded(name) or _is_special_file(base / name):
             skipped.add(name)
     return skipped
+
+
+def _is_special_file(path: Path) -> bool:
+    try:
+        mode = path.lstat().st_mode
+    except OSError:
+        return False  # let the copy report it
+    return not (stat.S_ISREG(mode) or stat.S_ISDIR(mode))
 
 
 def safe_copytree(src: Path, dst: Path, *, dirs_exist_ok: bool = False) -> None:

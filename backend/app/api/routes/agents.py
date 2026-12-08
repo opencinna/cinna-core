@@ -673,7 +673,7 @@ async def activate_environment(
             trigger=TRIGGER_ENV_SWITCH, **actor_from_user(current_user, agent.owner_id)
         ):
             await EnvironmentService.activate_environment(
-                session=session, agent_id=id, env_id=env_id
+                session=session, agent_id=id, env_id=env_id, switch=True
             )
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))

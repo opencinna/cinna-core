@@ -28,6 +28,7 @@ from .bring_up_lock import (
     BringUpCancelled,
     BringUpWaitTimeout,
     EnvironmentBusy,
+    Holder,
     OnBusy,
     bring_up_lock,
     holder_kind,
@@ -38,6 +39,16 @@ from .environment_lifecycle import (
     EnvironmentLifecycleManager,
     _set_status,
     _touch_progress,
+)
+from .workspace_switch import (
+    WorkspaceSwitch,
+    begin as begin_switch,
+    claim_current,
+    find_source,
+    give_back,
+    holds_uncopied_work,
+    is_switching,
+    set_holder,
 )
 from .prompt_sync import (
     PROMPT_FIELDS,
@@ -443,8 +454,11 @@ class EnvironmentService:
                             Path(bundle_snapshot_path), env_id
                         )
 
-                # Auto-start if requested (typically for default agent environments)
-                if auto_start:
+                # Auto-start if requested (typically for default agent environments),
+                # unless the user has switched to another one during the build: that
+                # switch waits for this environment.
+                session.refresh(agent)
+                if auto_start and agent.active_environment_id in (None, env_id):
                     # Start the environment, unless a request that waited for the
                     # creation already has
                     try:
@@ -456,15 +470,18 @@ class EnvironmentService:
                         if e.by == "delete":
                             raise
 
-                    # Set as active environment
-                    environment.is_active = True
-                    session.add(environment)
-
-                    # Update agent's active_environment_id
-                    agent.active_environment_id = environment.id
-                    session.add(agent)
-
-                    session.commit()
+                    # Set as active environment, unless the user has switched to
+                    # another one during the build
+                    session.refresh(agent)
+                    if (
+                        agent.active_environment_id in (None, env_id)
+                        and find_source(session, agent_id, env_id) is None
+                    ):
+                        set_holder(environment, True)
+                        session.add(environment)
+                        agent.active_environment_id = env_id
+                        session.add(agent)
+                        session.commit()
 
             except Exception as e:
                 # Error is already logged and status updated in create_environment_instance
@@ -473,218 +490,53 @@ class EnvironmentService:
                 pass
 
     @staticmethod
-    def _find_source_environment_for_workspace_copy(
-        session: "Session",
-        agent_id: UUID,
-        target_env_id: UUID,
-        all_envs: list[AgentEnvironment]
-    ) -> AgentEnvironment | None:
-        """
-        Find the best source environment to copy workspace from.
-
-        Priority:
-        1. Current active environment (if set and different from target)
-        2. Most recently updated non-target env in a workspace-bearing status
-           (``running`` / ``suspended`` / ``stopped``). Defense-in-depth so an
-           activate flow still finds a source even if priority 1 was lost to a
-           race that flipped ``agent.active_environment_id`` to the target.
-        3. Environment from the most recent session for this agent.
-
-        Args:
-            session: Database session
-            agent_id: Agent ID
-            target_env_id: Target environment ID (to exclude from search)
-            all_envs: List of all environments for this agent
-
-        Returns:
-            Source environment to copy from, or None if no suitable source found
-        """
-        from app.models.sessions.session import Session as SessionModel
-
-        agent = session.get(Agent, agent_id)
-        if not agent:
-            return None
-
-        # 1. Check current active environment
-        if agent.active_environment_id and agent.active_environment_id != target_env_id:
-            active_env = session.get(AgentEnvironment, agent.active_environment_id)
-            if active_env:
-                logger.info(f"Using active environment {active_env.id} as workspace source")
-                return active_env
-
-        # 2. Most recently updated non-target env that has a usable workspace.
-        #    Excludes ``creating`` / ``building`` / ``error`` / ``deprecated``
-        #    since their on-disk workspace may be partial or invalid.
-        copyable_statuses = {"running", "suspended", "stopped"}
-        candidate_envs = [
-            env for env in all_envs
-            if env.id != target_env_id and env.status in copyable_statuses
-        ]
-        if candidate_envs:
-            candidate_envs.sort(key=lambda e: e.updated_at or e.created_at, reverse=True)
-            source_env = candidate_envs[0]
-            logger.info(
-                f"Using most recent {source_env.status} environment {source_env.id} "
-                "as workspace source"
-            )
-            return source_env
-
-        # 3. Find the most recent session for this agent and use its environment
-        # Get all environment IDs for this agent (excluding target)
-        env_ids = [env.id for env in all_envs if env.id != target_env_id]
-        if env_ids:
-            # Query for most recent session across all agent's environments
-            stmt = (
-                select(SessionModel)
-                .where(SessionModel.environment_id.in_(env_ids))
-                .order_by(SessionModel.updated_at.desc())
-                .limit(1)
-            )
-            recent_session = session.exec(stmt).first()
-            if recent_session:
-                source_env = session.get(AgentEnvironment, recent_session.environment_id)
-                if source_env:
-                    logger.info(
-                        f"Using environment {source_env.id} from most recent session as workspace source"
-                    )
-                    return source_env
-
-        logger.info("No suitable source environment found for workspace copy")
-        return None
-
-    @staticmethod
     async def _activate_environment_background(
         agent_id: UUID,
         env_id: UUID,
-        source_env_id: UUID | None = None,
+        switch: WorkspaceSwitch | None = None,
     ):
         """
-        Background task to activate environment.
-        Uses its own database session to avoid conflicts.
-
-        The start is queued on the target first, so a stop of the target during
-        step 1 is not undone by step 2.
-
-        Steps:
-        1. Stop all other running environments
-        2. Copy workspace from pre-resolved source env (if provided) and start
-           the target environment, under the target's lock
-        3. Update is_active flags
-
-        Args:
-            agent_id: Agent ID
-            env_id: Environment ID to activate
-            source_env_id: Pre-resolved source env to copy workspace from. The
-                caller resolves this synchronously before mutating
-                ``agent.active_environment_id``, otherwise the lookup races
-                against the route handler that flips active_environment_id to
-                ``env_id`` and the source can no longer be found.
+        Background task of ``activate_environment``: a switch, or without
+        ``switch`` only a start. Uses its own database session to avoid conflicts.
         """
-        # Create new database session for background task
+        copy_missing = False
         with create_session() as session:
             try:
-                # Get agent and target environment
                 agent = session.get(Agent, agent_id)
                 target_env = session.get(AgentEnvironment, env_id)
 
                 if not agent or not target_env:
                     raise AgentEnvironmentError("Agent or Environment not found")
 
-                # Get all environments for this agent
-                all_envs = EnvironmentService.list_agent_environments(session, agent_id)
-                lifecycle_manager = EnvironmentService.get_lifecycle_manager()
-
-                source_env = (
-                    session.get(AgentEnvironment, source_env_id)
-                    if source_env_id
-                    else None
-                )
-
-                missing_copy = False
-                with queued_bring_up(env_id) as queued:
-                    # Stop the other environments first, one lock at a time and before
-                    # the target's: two opposite activations would deadlock. One that
-                    # is being stopped or updated is waited for, as it may be the copy
-                    # source. A bring-up is not: switching away from a slow one must
-                    # not take as long as that one.
-                    for other_id in [env.id for env in all_envs if env.id != env_id]:
-                        other = session.get(
-                            AgentEnvironment, other_id, populate_existing=True
-                        )
-                        if other is None or (
-                            other.status != "running"
-                            and holder_kind(other_id) not in ("stop", "suspend", "update")
-                        ):
-                            continue
-                        if not queued.dismissed_by:
-                            # A heartbeat for the status repair: nothing else writes
-                            # the target's row until its own start.
-                            _touch_progress(target_env, "Stopping other environments...")
-                            session.add(target_env)
-                            session.commit()
-                        try:
-                            if await lifecycle_manager.stop_environment(
-                                session, other, only_if_running=True
-                            ):
-                                other.is_active = False
-                                session.add(other)
-                        except Exception as e:
-                            # Log but continue
-                            logger.warning(f"Failed to stop environment {other_id}: {e}")
-
-                    # Start target environment (this updates status internally).
-                    # A copied workspace needs its own bring-up (setup check);
-                    # otherwise a concurrent one that got there first is enough.
-                    try:
-                        await lifecycle_manager.start_environment(
-                            session,
-                            target_env,
-                            agent,
-                            reuse_if_running=source_env is None,
-                            copy_workspace_from=source_env,
-                            queued=queued,
-                        )
-                    except BringUpCancelled as e:
-                        # A user's stop or rebuild does not undo the choice of the
-                        # active environment.
-                        if e.by == "delete":
-                            raise
-                        logger.info(f"Activation of environment {env_id}: {e}")
-                        # The copy belongs to that choice, not to the start. A start
-                        # that was already running had made it.
-                        missing_copy = e.queued and source_env is not None
-
-                if missing_copy:
-                    await lifecycle_manager.take_over_workspace(
-                        session, target_env, agent, source_env
+                if switch is not None:
+                    # False: the user has activated another one since.
+                    copy_missing = not await EnvironmentService._switch_environment(
+                        session, agent, target_env, switch
                     )
-
-                # Update is_active flags for all environments that still exist
-                for env in EnvironmentService.list_agent_environments(
-                    session, agent_id
-                ):
-                    env.is_active = (env.id == env_id)
-                    env.updated_at = datetime.now(UTC)
-                    session.add(env)
-
-                # Update agent's active_environment_id
-                agent.active_environment_id = env_id
-                session.add(agent)
-
-                session.commit()
+                else:
+                    await EnvironmentService.get_lifecycle_manager().start_environment(
+                        session, target_env, agent, reuse_if_running=True
+                    )
 
             except (BringUpWaitTimeout, BringUpCancelled) as e:
                 # The other operation owns the row; "error" here would overwrite
                 # its status. If it is dead, the status repair sweep settles it.
                 logger.error(f"Activation of environment {env_id} gave up: {e}")
+                copy_missing = True
 
             except Exception as e:
                 logger.error(f"Activation of environment {env_id} failed: {e}")
                 session.rollback()
+                copy_missing = True
                 # A failed start has written its own status. Only the "starting"
                 # of the request is ours to settle, and only if nobody is at work.
                 with suppress(EnvironmentBusy):
-                    async with bring_up_lock(env_id, "repair", on_busy="skip"):
+                    async with bring_up_lock(
+                        env_id,
+                        "repair",
+                        on_busy="skip",
+                        queued=Holder("repair", skip=True, switching=switch is not None),
+                    ):
                         with create_session() as error_session:
                             target_env = error_session.get(AgentEnvironment, env_id)
                             if target_env and target_env.status == "starting":
@@ -695,6 +547,115 @@ class EnvironmentService:
                                 )
                                 error_session.add(target_env)
                                 error_session.commit()
+
+            finally:
+                # Also when the task is cancelled (a backend reload): no await.
+                if switch is not None:
+                    try:
+                        session.rollback()
+                        give_back(session, switch)
+                    finally:
+                        switch.end()
+
+            if switch is not None and copy_missing:
+                EnvironmentService._forward_parked_sessions(session, agent_id, env_id)
+
+    @staticmethod
+    def _forward_parked_sessions(
+        session: Session, agent_id: UUID, env_id: UUID
+    ) -> None:
+        """Let messages that waited for ``env_id`` go to the active environment.
+
+        Nothing else delivers them once the switch to ``env_id`` is off.
+        """
+        from app.services.sessions.session_service import SessionService
+
+        agent = session.get(Agent, agent_id, populate_existing=True)
+        if agent and agent.active_environment_id not in (None, env_id):
+            SessionService.resume_parked_sessions(session, env_id)
+
+    @staticmethod
+    async def _switch_environment(
+        session: Session,
+        agent: Agent,
+        target_env: AgentEnvironment,
+        switch: WorkspaceSwitch,
+    ) -> bool:
+        """
+        Make the target the agent's environment in use.
+
+        The start is queued on the target first, so a stop of the target during
+        step 1 is not undone by step 2.
+
+        Steps:
+        1. Stop all other running environments
+        2. Copy the current workspace to the target (``workspace_switch``) and
+           start it, under the target's lock
+
+        Returns:
+            False if a later switch replaced this one.
+        """
+        env_id = target_env.id
+        lifecycle_manager = EnvironmentService.get_lifecycle_manager()
+        all_envs = EnvironmentService.list_agent_environments(session, agent.id)
+
+        with queued_bring_up(env_id) as queued:
+            # Stop the other environments first, one lock at a time and before
+            # the target's: two opposite activations would deadlock. One that
+            # is being stopped, updated or deleted is waited for, as it may be
+            # the copy source; one being created only if it is flagged (the click
+            # flags the one messages went to). A bring-up is not: switching away
+            # from a slow one must not take as long as that one.
+            for other_id in [env.id for env in all_envs if env.id != env_id]:
+                if not switch.is_latest():
+                    break  # the other one may be the new choice
+                other = session.get(AgentEnvironment, other_id, populate_existing=True)
+                if other is None:
+                    continue
+                kind = holder_kind(other_id)
+                if (
+                    other.status != "running"
+                    and kind not in ("stop", "suspend", "update", "delete")
+                    and not (kind == "create" and other.is_active)
+                ):
+                    continue
+                if not queued.dismissed_by:
+                    # A heartbeat for the status repair: nothing else writes
+                    # the target's row until its own start.
+                    _touch_progress(target_env, "Stopping other environments...")
+                    session.add(target_env)
+                    session.commit()
+                try:
+                    await lifecycle_manager.stop_environment(
+                        session,
+                        other,
+                        only_if_running=True,
+                        still_wanted=switch.is_latest,
+                    )
+                except Exception as e:
+                    # Log but continue
+                    logger.warning(f"Failed to stop environment {other_id}: {e}")
+
+            # A concurrent bring-up that got there first is enough.
+            try:
+                return await lifecycle_manager.start_environment(
+                    session,
+                    target_env,
+                    agent,
+                    reuse_if_running=True,
+                    switch=switch,
+                    queued=queued,
+                )
+            except BringUpCancelled as e:
+                # A user's stop or rebuild does not undo the choice of the
+                # active environment.
+                if e.by == "delete":
+                    raise
+                logger.info(f"Activation of environment {env_id}: {e}")
+
+        # The copy belongs to that choice, not to the start.
+        await lifecycle_manager.take_over_workspace(session, target_env, switch)
+        return switch.is_latest()
 
     @staticmethod
     def _resolve_credentials(
@@ -1196,7 +1157,8 @@ class EnvironmentService:
         4. Delete DB record
 
         Raises:
-            AgentEnvironmentError: 409 when another operation is in the way; 503
+            AgentEnvironmentError: 409 when another operation is in the way, or a
+                switch has not copied this environment's workspace yet; 503
                 when the container may still exist (the row then stays, as
                 ``error``, so the delete can be repeated).
         """
@@ -1204,6 +1166,21 @@ class EnvironmentService:
         if not environment:
             return False
 
+        def refuse_uncopied_work() -> None:
+            if holds_uncopied_work(session, environment):
+                advice = (
+                    "Try again when the switch is done."
+                    if is_switching(environment.agent_id)
+                    else "Activate an environment first."
+                )
+                raise AgentEnvironmentError(
+                    "This environment holds work that has not been copied to the "
+                    f"agent's active environment. {advice}",
+                    status_code=409,
+                )
+
+        # Also before the lock: asking for it already cancels a bring-up.
+        refuse_uncopied_work()
         agent = session.get(Agent, environment.agent_id)
         lifecycle_manager = EnvironmentService.get_lifecycle_manager()
 
@@ -1216,6 +1193,8 @@ class EnvironmentService:
                 ),
                 audited_operation(environment, agent, ACTION_DELETE),
             ):
+                refuse_uncopied_work()
+
                 # Stop container if running
                 if environment.status == "running":
                     try:
@@ -1260,24 +1239,22 @@ class EnvironmentService:
         return list(session.exec(statement).all())
 
     @staticmethod
-    async def activate_environment(session: Session, agent_id: UUID, env_id: UUID) -> AgentEnvironment:
+    async def activate_environment(
+        session: Session, agent_id: UUID, env_id: UUID, *, switch: bool = False
+    ) -> AgentEnvironment:
         """
-        Activate environment: starts it, sets as active, stops other environments.
+        Start the environment in the background; with ``switch``, make it the
+        agent's environment in use.
 
-        Business logic:
-        1. Validate environment exists and belongs to agent
-        2. Set target environment status to "starting" immediately
-        3. Spawn background task to:
-           - Stop all other running environments
-           - Start target environment
-           - Update is_active flags
-        4. Return immediately (non-blocking)
+        ``switch`` (the user's Activate) points the agent at it now; the task then
+        stops the other environments, copies the current workspace to it and
+        starts it. Without it (webapp, Agent API) the environment is only woken:
+        no copy, and the others are left alone.
 
-        Note: The actual start/stop happens asynchronously.
         Use GET /environments/{id}/status to track progress.
         """
         # Get agent
-        agent = session.get(Agent, agent_id)
+        agent = session.get(Agent, agent_id, populate_existing=True)
         if not agent:
             raise AgentNotFoundError(f"Agent {agent_id} not found")
 
@@ -1286,40 +1263,30 @@ class EnvironmentService:
         if not target_env or target_env.agent_id != agent_id:
             raise EnvironmentNotFoundError("Environment not found for this agent")
 
-        # Resolve the workspace copy source NOW, while we still hold a clean
-        # view of the agent. The HTTP handler flips ``agent.active_environment_id``
-        # to ``env_id`` immediately after we return, which would race the
-        # background task's lookup and lose the previous env as a copy source.
-        source_env_id = None
-        # Waking the environment in use (webapp, Agent API) is not a switch: a copy
-        # would overwrite its workspace. Both must agree, as a failed switch leaves
-        # them apart: the new environment is then not ``is_active`` yet, and the
-        # old one may still be although the new one has been used since.
-        in_use = target_env.is_active and agent.active_environment_id in (None, env_id)
-        if not in_use:
-            all_envs = EnvironmentService.list_agent_environments(session, agent_id)
-            source_env = EnvironmentService._find_source_environment_for_workspace_copy(
-                session, agent_id, env_id, all_envs
-            )
-            source_env_id = source_env.id if source_env else None
+        claim_current(session, agent, env_id)
 
         # Update target environment status immediately
         _set_status(target_env, "starting", "Preparing to activate environment...")
         session.add(target_env)
-        session.commit()
-        session.refresh(target_env)
+        workspace_switch = None
+        if switch:
+            workspace_switch = begin_switch(session, agent, target_env)
+        else:
+            session.commit()
 
+        # Nothing that can fail may come between: only the task ends the switch.
         # Spawn background task to activate environment
         # This allows the API to return immediately while activation happens asynchronously
         create_task_with_error_logging(
             bind_env_action_context(
                 EnvironmentService._activate_environment_background(
-                    agent_id, env_id, source_env_id
+                    agent_id, env_id, workspace_switch
                 )
             ),
             "activate_environment",
         )
 
+        session.refresh(target_env)
         return target_env
 
     @staticmethod

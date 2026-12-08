@@ -315,6 +315,12 @@ async def lifespan(app: FastAPI):
     # a job firing mid-run would mutate the dev DB from inside a test). In
     # production ``TESTING`` is False, so every scheduler starts as before.
     if not settings.TESTING:
+        # First: a scheduler could use an environment that never got its workspace.
+        from app.services.environments.workspace_switch import (
+            recover_interrupted_switches,
+        )
+
+        recover_interrupted_switches()
         start_file_cleanup_scheduler()
         start_suspension_scheduler()
         start_bundle_auto_update_scheduler()

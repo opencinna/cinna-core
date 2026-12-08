@@ -981,10 +981,13 @@ class AgentService:
                 session.refresh(environment)
 
                 if environment.status == "running":
-                    # Set agent's active environment
-                    agent.active_environment_id = environment.id
-                    session.add(agent)
-                    session.commit()
+                    # Set agent's active environment, unless the user has
+                    # switched to another one
+                    session.refresh(agent)
+                    if agent.active_environment_id is None:
+                        agent.active_environment_id = environment.id
+                        session.add(agent)
+                        session.commit()
 
                     yield {
                         "step": "environment_ready",

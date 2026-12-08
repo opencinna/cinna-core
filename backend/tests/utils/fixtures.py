@@ -82,6 +82,9 @@ CREATE_SESSION_TARGETS_BASE = [
     # collected background task (see BACKGROUND_TASK_TARGETS_BASE); its own
     # session must land on the test transaction whenever a test drains it.
     "app.services.environments.admin_environment_service.create_session",
+    # recover_interrupted_switches() opens its own session; test_workspace_switch.py
+    # runs it directly and it must land on the test transaction.
+    "app.services.environments.workspace_switch.create_session",
 ]
 
 CREATE_SESSION_TARGETS_AGENT = CREATE_SESSION_TARGETS_BASE + [

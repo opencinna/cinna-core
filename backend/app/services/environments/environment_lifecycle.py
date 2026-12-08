@@ -28,6 +28,7 @@ from app.utils import detect_anthropic_credential_type
 from .adapters.base import EnvironmentAdapter, EnvInitConfig
 from .adapters.docker_adapter import DockerEnvironmentAdapter
 from .bring_up_lock import (
+    BRING_UP_KINDS,
     ENDING_KINDS,
     BringUpCancelled,
     EnvironmentBusy,
@@ -35,6 +36,7 @@ from .bring_up_lock import (
     HolderKind,
     OnBusy,
     bring_up_lock,
+    holder_kind,
     no_cancel,
     run_cancellable,
     run_to_end,
@@ -64,6 +66,16 @@ from .env_audit.context import current_env_action
 from .env_audit.operation import audited_operation
 from .env_audit.output_capture import capture_pre_removal_tail
 from .env_audit.writer import EnvAuditWriter
+from .workspace_switch import (
+    PENDING_KEY,
+    WorkspaceCopyError,
+    WorkspaceSwitch,
+    awaits_copy,
+    find_source,
+    give_back,
+    hand_over,
+    set_pending,
+)
 from .workspace_setup import (
     AGENT_ENV_SETUP_SCRIPT,
     SETUP_REASON_FILES_CHANGED,
@@ -164,6 +176,18 @@ def _core_outdated(instance_dir: Path) -> bool:
     next start or activate replace the core.
     """
     return not (instance_dir / "app" / "core" / "agent_token.py").exists()
+
+
+def _set_running(environment: AgentEnvironment, message: str) -> None:
+    """End a bring-up with ``running``, the status that lets messages in.
+
+    Not if the agent was switched to the environment meanwhile: it has to get its
+    workspace first. The switch takes over from ``starting``.
+    """
+    if awaits_copy(environment.id):
+        _set_status(environment, "starting", "Waiting for the workspace to be copied...")
+    else:
+        _set_status(environment, "running", message)
 
 
 def _touch_progress(environment: AgentEnvironment, message: str) -> None:
@@ -1402,7 +1426,35 @@ class EnvironmentLifecycleManager:
                 ) from e
             if parked:
                 await SessionService.unpark_sessions(db_session, parked)
+            if held is not None and not held.switching:
+                self._settle_switch_before(db_session, environment, held)
             yield held
+
+    @staticmethod
+    def _settle_switch_before(
+        db_session: Session, environment: AgentEnvironment, holder: Holder
+    ) -> None:
+        """Deal with an ended switch to the environment before bringing it up.
+
+        Raises:
+            BringUpCancelled: the request waited for the switch, and messages go to
+                another environment now. They are sent on there.
+        """
+        if holder.met_switch and holder.kind in BRING_UP_KINDS:
+            agent = db_session.get(Agent, environment.agent_id, populate_existing=True)
+            if agent is not None and agent.active_environment_id != environment.id:
+                from app.services.sessions.session_service import SessionService
+
+                SessionService.resume_parked_sessions(db_session, environment.id)
+                raise BringUpCancelled(holder.kind, "switch", queued=True)
+        if holder.kind in (*BRING_UP_KINDS, "rebuild") and (
+            environment.config or {}
+        ).get(PENDING_KEY):
+            # From here on it may hold work of its own: a later start of the
+            # backend must not point the agent away from it.
+            set_pending(environment, False)
+            db_session.add(environment)
+            db_session.commit()
 
     async def _run_bring_up[T](
         self,
@@ -1567,7 +1619,7 @@ class EnvironmentLifecycleManager:
         agent: Agent,
         *,
         reuse_if_running: bool = False,
-        copy_workspace_from: AgentEnvironment | None = None,
+        switch: WorkspaceSwitch | None = None,
         queued: Holder | None = None,
     ) -> bool:
         """Start the environment (audited ``start``; see the impl).
@@ -1580,28 +1632,36 @@ class EnvironmentLifecycleManager:
                 when another bring-up has already made it ``running`` (and the
                 container is still there), return True without a second one.
                 Leave False when starting in order to apply changes.
-            copy_workspace_from: Replace the workspace with this environment's
-                before starting, under the same lock. Its own lock is not taken.
-                A failed copy does not stop the start.
+            switch: Take over the agent's current workspace before starting,
+                under the same lock (``_take_over_workspace_locked``).
             queued: The request of an enclosing ``queued_bring_up``.
+
+        Returns:
+            False if a later switch replaced this one: not started.
 
         Raises:
             BringUpCancelled: a user's stop, suspend, restart, rebuild or delete
                 cancelled it.
+            WorkspaceCopyError: ``switch`` could not copy; ``error``, not started.
         """
         async with self.exclusive(
             db_session, environment, "start", queued=queued
         ) as holder:
             reused = reuse_if_running and await self._is_already_up(environment)
+            if reused and switch is not None:
+                # Copies nothing, as the environment is running.
+                await self._take_over_workspace_locked(db_session, environment, switch)
             started = reused or await self._run_bring_up(
                 db_session,
                 environment,
                 agent,
                 holder,
                 self._start_environment_locked(
-                    db_session, environment, agent, copy_workspace_from
+                    db_session, environment, agent, switch
                 ),
             )
+            if switch is not None and not started:
+                return False
             self._record_use(db_session, environment)
         if reused:
             return await self._announce_reuse(environment, agent)
@@ -1612,55 +1672,135 @@ class EnvironmentLifecycleManager:
         db_session: Session,
         environment: AgentEnvironment,
         agent: Agent,
-        copy_workspace_from: AgentEnvironment | None = None,
+        switch: WorkspaceSwitch | None = None,
     ) -> bool:
         """``start_environment`` for a caller that holds the lock."""
-        if copy_workspace_from is not None:
+        if switch is not None:
             # A cancel cannot stop the copying thread; the next operation must
             # not meet it.
             with no_cancel(environment.id):
+                if not await self._take_over_workspace_locked(
+                    db_session, environment, switch
+                ):
+                    return False
+        async with audited_operation(environment, agent, ACTION_START):
+            return await self._start_environment_unaudited(
+                db_session, environment, agent
+            )
+
+    async def _take_over_workspace_locked(
+        self,
+        db_session: Session,
+        environment: AgentEnvironment,
+        switch: WorkspaceSwitch,
+    ) -> bool:
+        """Make the environment the holder of the agent's current workspace.
+
+        The copy source is chosen here, not at the click: an earlier switch may
+        have ended in between. Its lock is not taken. See ``workspace_switch``.
+
+        Nothing is copied over an environment that is current already, nor over
+        one that is ``running`` (the click wrote ``starting``, and ``_set_running``
+        keeps it): messages may have been processed in it.
+
+        Returns:
+            False if a later switch replaced this one.
+
+        Raises:
+            WorkspaceCopyError: the old environment is still the current one.
+        """
+        while switch.is_latest():
+            if environment.is_active:
+                switch.needs_copy = False
+                return True
+            source = None
+            if environment.status == "running":
+                logger.warning(
+                    f"Environment {environment.id} came up during the switch to it: "
+                    "its workspace is kept, not replaced by the previous one"
+                )
+            else:
+                source = find_source(db_session, switch.agent_id, switch.target_id)
+            if source is None:
+                hand_over(db_session, None, environment)
+                return True
+
+            source_id, source_name = source.id, source.instance_name
+            if holder_kind(environment.id) == "start":  # else it is not started
                 _set_status(
                     environment,
                     "starting",
                     "Copying workspace from the previous environment...",
                 )
                 db_session.add(environment)
+            db_session.commit()
+            # Again: an operation that was running at the click may have written
+            # an older ``config`` over it.
+            db_session.refresh(environment)
+            set_pending(environment, True)
+            db_session.add(environment)
+            db_session.commit()
+            try:
+                await self.copy_workspace_between_environments(source, environment)
+            except Exception as e:
+                message = (
+                    f"Could not copy the workspace from '{source_name}', "
+                    f"so the switch was not made: {e}"
+                )
+                logger.error(f"Switch to environment {environment.id}: {message}")
+                # First: a message must not start a half-copied environment.
+                give_back(db_session, switch)
+                await self._stop_unstarted_locked(db_session, environment)
+                _set_status(environment, "error", message[:1000])
+                db_session.add(environment)
                 db_session.commit()
-                await self._copy_workspace_best_effort(copy_workspace_from, environment)
-        async with audited_operation(environment, agent, ACTION_START):
-            return await self._start_environment_unaudited(
-                db_session, environment, agent
+                raise WorkspaceCopyError(message) from e
+            source = db_session.get(
+                AgentEnvironment, source_id, populate_existing=True
             )
+            if switch.is_latest() and (source is None or source.is_active):
+                hand_over(db_session, source, environment)
+                return True
 
-    async def _copy_workspace_best_effort(
-        self, source: AgentEnvironment, target: AgentEnvironment
+        if not switch.is_repeated():
+            await self._stop_unstarted_locked(db_session, environment)
+        return False
+
+    async def _stop_unstarted_locked(
+        self, db_session: Session, environment: AgentEnvironment
     ) -> None:
+        """Settle the ``starting`` of a click whose start is not going to happen.
+
+        The container may have been running before the click.
+        """
+        if environment.status != "starting":
+            return
         try:
-            await self.copy_workspace_between_environments(source, target)
+            await self._stop_environment_locked(db_session, environment)
         except Exception as e:
-            logger.warning(f"Failed to copy workspace between environments: {e}")
+            logger.warning(f"Failed to stop environment {environment.id}: {e}")
 
     async def take_over_workspace(
         self,
         db_session: Session,
         environment: AgentEnvironment,
-        agent: Agent,
-        source: AgentEnvironment,
+        switch: WorkspaceSwitch,
     ) -> None:
-        """Copy the workspace for a switch whose start was dismissed while queued.
+        """Make the copy of a switch whose start was cancelled, if it is missing.
 
         The environment is the active one all the same, so it needs the
-        workspace. It is not started, unless somebody else has started it since:
-        then again, for the setup check. A user's operation does not cancel it.
+        workspace. It is not started. A user's operation does not cancel it.
         """
-        async with self.exclusive(db_session, environment, "update"):
-            if environment.status == "running":
-                await self._start_environment_locked(
-                    db_session, environment, agent, source
-                )
-            else:
-                # A cancel cannot stop the copying thread.
-                await run_to_end(self._copy_workspace_best_effort(source, environment))
+        async with self.exclusive(
+            db_session,
+            environment,
+            "update",
+            queued=Holder("update", switching=True),
+        ):
+            # A cancel cannot stop the copying thread.
+            await run_to_end(
+                self._take_over_workspace_locked(db_session, environment, switch)
+            )
 
     async def _start_environment_unaudited(
         self,
@@ -1827,7 +1967,7 @@ class EnvironmentLifecycleManager:
             await self._record_runtime_manifest(db_session, environment)
 
             # Update status
-            _set_status(environment, "running", "Environment is running")
+            _set_running(environment, "Environment is running")
             environment.last_health_check = datetime.now(UTC)
             db_session.add(environment)
             db_session.commit()
@@ -1865,6 +2005,7 @@ class EnvironmentLifecycleManager:
         environment: AgentEnvironment,
         *,
         only_if_running: bool = False,
+        still_wanted: Callable[[], bool] | None = None,
         on_busy: OnBusy = "wait",
     ) -> bool:
         """Stop the environment (audited ``stop``; see the impl).
@@ -1872,15 +2013,19 @@ class EnvironmentLifecycleManager:
         Args:
             only_if_running: Leave an environment alone that is not ``running``
                 once the lock is ours.
+            still_wanted: Asked once the lock is ours; False leaves the
+                environment alone.
             on_busy: ``cancel`` for a user's own stop: it cancels a running
                 bring-up or rebuild instead of waiting for it.
 
         Returns:
-            True if stopped, False if ``only_if_running`` found nothing to do.
+            True if stopped, False if there was nothing to do.
         """
         env_id = environment.id
         async with self.exclusive(db_session, environment, "stop", on_busy):
             if only_if_running and environment.status != "running":
+                return False
+            if still_wanted is not None and not still_wanted():
                 return False
             stopped = await self._stop_environment_locked(db_session, environment)
         if on_busy == "cancel":
@@ -2273,7 +2418,7 @@ class EnvironmentLifecycleManager:
             await self._record_runtime_manifest(db_session, environment)
 
             # Update status
-            _set_status(environment, "running", "Environment activated")
+            _set_running(environment, "Environment activated")
             environment.last_health_check = datetime.now(UTC)
             environment.last_activity_at = datetime.now(UTC)
             db_session.add(environment)
@@ -2923,7 +3068,7 @@ class EnvironmentLifecycleManager:
 
                 await self._record_runtime_manifest(db_session, environment)
 
-                _set_status(environment, "running", "Environment rebuilt and restarted")
+                _set_running(environment, "Environment rebuilt and restarted")
                 environment.last_health_check = datetime.now(UTC)
                 db_session.add(environment)
                 db_session.commit()
@@ -4375,7 +4520,11 @@ MODEL_CONVERSATION={model_conversation}
             target_env: Target environment to copy to
 
         Returns:
-            True if copy successful
+            True if copied, False if the source has no instance folder.
+
+        Raises:
+            OSError: the copy is incomplete; it stops at the first top-level
+                entry that fails.
         """
         from app.services.environments.workspace_classification import (
             WORKSPACE_ROOT_REL,
@@ -4391,8 +4540,7 @@ MODEL_CONVERSATION={model_conversation}
             return False
 
         if not target_dir.exists():
-            logger.warning(f"Target environment directory not found: {target_dir}")
-            return False
+            raise FileNotFoundError(f"Instance folder not found: {target_dir}")
 
         source_workspace = source_dir / WORKSPACE_ROOT_REL
         target_workspace = target_dir / WORKSPACE_ROOT_REL
@@ -4404,17 +4552,19 @@ MODEL_CONVERSATION={model_conversation}
             # agent-controlled (denylist-bypass / host-exfil guard).
             for src in iter_env_migration_toplevel(source_workspace):
                 dst = target_workspace / src.name
-                try:
-                    if src.is_dir():
-                        if dst.exists():
-                            shutil.rmtree(dst)
-                        safe_copytree(src, dst)
-                    else:
-                        dst.parent.mkdir(parents=True, exist_ok=True)
-                        shutil.copy2(src, dst)
-                    logger.info(f"Copied {src.name} to target environment")
-                except Exception as e:
-                    logger.error(f"Failed to copy {src.name}: {e}")
+                if not (src.is_dir() or src.is_file()):
+                    continue  # a socket, pipe or device
+                if dst.is_dir() and not dst.is_symlink():
+                    shutil.rmtree(dst)
+                else:
+                    # Also a symlink: copying must not write through it.
+                    dst.unlink(missing_ok=True)
+                if src.is_dir():
+                    safe_copytree(src, dst)
+                else:
+                    dst.parent.mkdir(parents=True, exist_ok=True)
+                    shutil.copy2(src, dst)
+                logger.info(f"Copied {src.name} to target environment")
 
         # Run blocking I/O operation in thread pool executor
         await asyncio.to_thread(_copy_sync)

@@ -71,16 +71,16 @@ Data management fields:
 - `_sync_dynamic_data()` - Sync prompts, credentials, plugins to running container
 - `_sync_plugins_to_environment()` - Sync installed plugins via HTTP API
 - `_setup_new_container()` - One-time setup for new containers (install workspace packages)
-- `copy_workspace_between_environments()` - Copy workspace folders between environment instance directories
+- `copy_workspace_between_environments()` - Copy workspace folders between environment instance directories; raises when the copy is incomplete
 - `_update_environment_config()` - Regenerate auth token, resolve AI credentials, generate .env
 
 ### EnvironmentService (`backend/app/services/environments/environment_service.py`)
 
 - `create_environment()` - Entry point for environment creation
-- `activate_environment()` - Activate environment for agent. Resolves the workspace copy source synchronously here (before flipping `agent.active_environment_id`) and passes `source_env_id` to the background task to avoid the race
+- `activate_environment(switch=False)` - Start an environment in the background. `switch=True` (the Activate route) also sets `agent.active_environment_id` and registers a `WorkspaceSwitch` (`workspace_switch.begin()`); without it (webapp, Agent API) only a wake
 - `rebuild_environment()` - Entry point for rebuild
-- `_activate_environment_background()` - Background task for activation; receives `source_env_id` from the caller and uses it directly
-- `_find_source_environment_for_workspace_copy()` - Pick best source env by priority: (1) current active env if `!= target`, (2) most-recent non-target env in `running`/`suspended`/`stopped`, (3) most-recent session env
+- `_activate_environment_background()` / `_switch_environment()` - Background task: stop the others, then `start_environment(switch=)`. However it ends, `give_back()` returns `active_environment_id` to the old environment if the copy was not made
+- `workspace_switch.py` - `find_source()`, `claim_current()`, `hand_over()`, `give_back()`; `EnvironmentLifecycleManager._take_over_workspace_locked()` chooses the source and copies under the target's lock. `awaits_copy()` keeps everything but the switch from bringing the target up (checked in `bring_up_lock`, `_set_running()` and the status repair). `recover_interrupted_switches()` runs first at startup (`main.py`): agents whose target still carries `config["workspace_switch_pending"]` and is not `is_active` go back to the `is_active` environment. `holds_uncopied_work()` is the 409 of `delete_environment`
 
 ### Workspace Copy Helpers (`backend/app/services/environments/workspace_copy.py`)
 

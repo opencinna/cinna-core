@@ -93,6 +93,13 @@ interface EnvironmentCardProps {
    */
   isPrimary?: boolean
   /**
+   * True when the agent's primary environment is ``is_active``. On a
+   * non-primary ``is_active`` card that means both environments are flagged
+   * (left behind by an interrupted switch), so Delete is offered with a
+   * warning. Mid-switch the primary is not flagged and Delete stays hidden.
+   */
+  primaryIsActive?: boolean
+  /**
    * When true, the card hides developer-only mutation controls
    * (Activate, Suspend, Rebuild, Delete).  Used by the agent-user
    * view of the environments tab so users can see the active env
@@ -124,6 +131,7 @@ export function EnvironmentCard({
   agentId,
   onActivate,
   isPrimary = false,
+  primaryIsActive = false,
   readOnly = false,
   canFollowLogs = false,
   canOpenTerminal = false,
@@ -155,7 +163,11 @@ export function EnvironmentCard({
       showSuccessToast("Environment has been deleted")
     },
     onError: (error: any) => {
-      showErrorToast(error.message || "Failed to delete environment")
+      // Mutation errors: the server's reason (e.g. a 409) is in body.detail;
+      // message is only the generic status text.
+      showErrorToast(
+        error.body?.detail || error.message || "Failed to delete environment"
+      )
     },
     onSettled: () => {
       queryClient.invalidateQueries({ queryKey: ["environments", agentId] })
@@ -168,7 +180,9 @@ export function EnvironmentCard({
       showSuccessToast("Environment rebuild started. This may take a few minutes.")
     },
     onError: (error: any) => {
-      showErrorToast(error.message || "Failed to rebuild environment")
+      showErrorToast(
+        error.body?.detail || error.message || "Failed to rebuild environment"
+      )
     },
     onSettled: () => {
       queryClient.invalidateQueries({ queryKey: ["environments", agentId] })
@@ -181,7 +195,9 @@ export function EnvironmentCard({
       showSuccessToast("Environment suspended successfully")
     },
     onError: (error: any) => {
-      showErrorToast(error.message || "Failed to suspend environment")
+      showErrorToast(
+        error.body?.detail || error.message || "Failed to suspend environment"
+      )
     },
     onSettled: () => {
       queryClient.invalidateQueries({ queryKey: ["environments", agentId] })
@@ -258,8 +274,21 @@ export function EnvironmentCard({
     }
   }
 
+  // Delete is offered on a non-workspace env, or on a non-primary one when the
+  // primary is flagged too (both flagged: neither was copied over the other, so
+  // each may hold its own work).
+  const canDelete = !environment.is_active || (!isPrimary && primaryIsActive)
+  const holdsUnsyncedWork = environment.is_active
+
   const handleDelete = () => {
-    if (confirm("Delete this environment? This action cannot be undone.")) {
+    if (
+      confirm(
+        "Delete this environment? This action cannot be undone." +
+          (holdsUnsyncedWork
+            ? "\n\nThis environment may hold work that the main one doesn't have."
+            : "")
+      )
+    ) {
       deleteMutation.mutate()
     }
   }
@@ -361,7 +390,7 @@ export function EnvironmentCard({
                   <RefreshCw className={cn("h-4 w-4", rebuildMutation.isPending && "animate-spin")} />
                   Rebuild
                 </DropdownMenuItem>
-                {!environment.is_active && (
+                {canDelete && (
                   <>
                     <DropdownMenuSeparator />
                     <DropdownMenuItem

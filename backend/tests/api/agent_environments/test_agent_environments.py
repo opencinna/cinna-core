@@ -702,18 +702,17 @@ def _agent_with_two_environments(client: TestClient, headers: dict) -> tuple[str
     return agent["id"], active_id, other_id
 
 
-@pytest.mark.parametrize("started_again", [False, True])
 def test_stop_of_the_target_while_activate_stops_another_environment(
     client: TestClient,
     superuser_token_headers: dict[str, str],
     patch_environment_adapter,
-    started_again: bool,
 ) -> None:
     """
     1. Activate stops the old environment; meanwhile the user stops the new one:
        it is not started
     2. It is the active one all the same, with the old one's workspace
-    3. Started again by the user before that copy: the copy gets its own bring-up
+
+    Started again before that copy: see ``test_workspace_switch``.
     """
     lm, headers = patch_environment_adapter, superuser_token_headers
     adapter = lm._test_adapter
@@ -724,9 +723,8 @@ def test_stop_of_the_target_while_activate_stops_another_environment(
         steps.append("stop")
         if steps == ["stop"]:
             assert bring_up_lock.holder_kind(uuid.UUID(old_id)) == "stop"
-            for action in ["stop"] + ["start"] * started_again:
-                r = client.post(f"{_BASE}/{new_id}/{action}", headers=headers)
-                assert r.status_code == 200, r.text
+            r = client.post(f"{_BASE}/{new_id}/stop", headers=headers)
+            assert r.status_code == 200, r.text
         return True
 
     async def start() -> bool:
@@ -748,12 +746,8 @@ def test_stop_of_the_target_while_activate_stops_another_environment(
         drain_tasks()
 
     old, new = (get_environment(client, headers, i) for i in (old_id, new_id))
-    if started_again:
-        assert steps == ["stop", "stop", "start", "copy", "start"]
-        assert (new["status"], new["is_active"]) == ("running", True)
-    else:
-        assert steps == ["stop", "stop", "copy"]
-        assert (new["status"], new["is_active"]) == ("stopped", True)
+    assert steps == ["stop", "stop", "copy"]
+    assert (new["status"], new["is_active"]) == ("stopped", True)
     assert (old["status"], old["is_active"]) == ("stopped", False)
 
 
@@ -764,9 +758,9 @@ def test_activate_copies_a_workspace_only_for_a_switch(
     db: Session,
 ) -> None:
     """
-    1. Waking the active environment (webapp, Agent API) copies nothing over it
-    2. A switch that fails to start is still copied when it is repeated
-    3. So is the way back, though the old environment never lost its flag
+    1. Activating the active environment copies nothing over it
+    2. A switch that fails to start has been copied: repeating it copies nothing
+    3. The way back is copied
     """
     lm, headers = patch_environment_adapter, superuser_token_headers
     agent_id, old_id, new_id = _agent_with_two_environments(client, headers)
@@ -782,7 +776,7 @@ def test_activate_copies_a_workspace_only_for_a_switch(
         return get_environment(client, headers, env_id)["status"]
 
     with patch.object(lm, "copy_workspace_between_environments", copy):
-        # ── Phase 1: wake ─────────────────────────────────────────────────
+        # ── Phase 1: the same one ─────────────────────────────────────────
         set_environment_status(db, old_id, "suspended")
         assert activate(old_id) == "running"
         assert copies == []
@@ -793,12 +787,12 @@ def test_activate_copies_a_workspace_only_for_a_switch(
         with patch.object(lm._test_adapter, "start", broken):
             assert activate(new_id) == "error"
             assert activate(new_id) == "error"
-        assert copies == [(old_id, new_id)] * 2
+        assert copies == [(old_id, new_id)]
 
         # ── Phase 3: back to the old one ──────────────────────────────────
-        assert get_environment(client, headers, old_id)["is_active"] is True
+        assert get_environment(client, headers, old_id)["is_active"] is False
         assert activate(old_id) == "running"
-    assert copies[2:] == [(new_id, old_id)]
+    assert copies[1:] == [(new_id, old_id)]
 
 
 def test_activation_that_fails_after_the_start_keeps_the_running_status(
@@ -812,19 +806,23 @@ def test_activation_that_fails_after_the_start_keeps_the_running_status(
     env_id = list_environments(client, headers, agent["id"])["data"][0]["id"]
     service = "app.services.environments.environment_service.EnvironmentService"
 
-    for failing, expected in (("get_lifecycle_manager", "error"), (None, "running")):
+    for failing, expected in (
+        ("get_lifecycle_manager", "error"),
+        ("give_back", "running"),
+    ):
         r = client.post(
             f"{settings.API_V1_STR}/agents/{agent['id']}/environments/{env_id}/activate",
             headers=headers,
         )
         assert r.status_code == 200, r.text
-        if failing:
+        if failing == "get_lifecycle_manager":
             with patch(f"{service}.{failing}", side_effect=RuntimeError("boom")):
                 drain_tasks()
         else:
-            # The second listing is the one that updates the active flags.
-            with patch(
-                f"{service}.list_agent_environments", side_effect=[[], RuntimeError("boom")]
+            # The first step after the start.
+            with (
+                patch.object(environment_service, failing, side_effect=RuntimeError("boom")),
+                pytest.raises(RuntimeError, match="boom"),
             ):
                 drain_tasks()
         assert get_environment(client, headers, env_id)["status"] == expected

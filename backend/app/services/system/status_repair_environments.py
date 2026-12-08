@@ -81,6 +81,7 @@ from app.services.environments.admin_environment_service import (
 )
 from app.services.environments.adapters.base import EnvironmentAdapter
 from app.services.environments.bring_up_lock import EnvironmentBusy, bring_up_lock
+from app.services.environments.workspace_switch import awaits_copy
 from app.services.environments.environment_lifecycle import _set_status
 from app.services.environments.environment_service import EnvironmentService
 from app.services.environments.template_image_service import template_image_service
@@ -363,7 +364,8 @@ async def _repair_to_running(
     # A user clicking Activate *during* the sync still writes "starting" at once;
     # the activation itself comes after us and ends in the same terminal state
     # (status "running", ENVIRONMENT_ACTIVATED emitted), re-draining the sessions.
-    if environment.status != claim.status:
+    # Until it has copied the workspace, nobody may use the environment.
+    if environment.status != claim.status or awaits_copy(environment.id):
         logger.debug(
             "Status repair: environment %s moved to %r during repair — skipping",
             environment.id,

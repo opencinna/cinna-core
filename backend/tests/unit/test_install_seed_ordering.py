@@ -40,6 +40,7 @@ def _run_background(*, bundle_snapshot_path, auto_start, call_log):
     env = MagicMock()
     env.status = "stopped"  # so the auto_start branch fires start_environment
     agent = MagicMock()
+    agent.active_environment_id = None  # no active env yet: auto-start may fire
 
     session = MagicMock()
     session.get.side_effect = lambda model, _id: env if "Environment" in model.__name__ else agent

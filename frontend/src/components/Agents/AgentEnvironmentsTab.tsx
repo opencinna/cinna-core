@@ -120,7 +120,9 @@ export function AgentEnvironmentsTab({ agentId }: AgentEnvironmentsTabProps) {
       showSuccessToast("Environment activated successfully.")
     },
     onError: (error: any) => {
-      showErrorToast(error.message || "Failed to activate environment")
+      showErrorToast(
+        error.body?.detail || error.message || "Failed to activate environment"
+      )
     },
     onSettled: () => {
       queryClient.invalidateQueries({ queryKey: ["environments", agentId] })
@@ -260,6 +262,7 @@ export function AgentEnvironmentsTab({ agentId }: AgentEnvironmentsTabProps) {
               environment={env}
               agentId={agentId}
               isPrimary={env.id === activeEnvironment?.id}
+              primaryIsActive={!!activeEnvironment?.is_active}
               onActivate={isDeveloper ? () => handleActivate(env.id) : undefined}
               readOnly={!isDeveloper}
               canFollowLogs={canFollowLogs}

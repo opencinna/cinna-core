@@ -115,6 +115,7 @@ from app.services.environments.env_audit.catalog import (
     TRIGGER_CLI_REBUILD,
     TRIGGER_CLI_RESTART,
 )
+from app.services.environments.workspace_switch import prefer_in_use
 from app.services.events.security_event_service import SecurityEventService
 from app.utils import client_ip
 
@@ -443,7 +444,7 @@ class AccountCLIService:
         env_stmt = select(AgentEnvironment).where(
             AgentEnvironment.agent_id == agent.id,
             AgentEnvironment.is_active == True,  # noqa: E712
-        )
+        ).order_by(prefer_in_use(agent))
         environment = db.exec(env_stmt).first()
 
         now = datetime.now(UTC)

@@ -471,6 +471,7 @@ def _resolve_cli_context(db: Session, raw_token: str) -> CLIContext:
     from app.models import Agent, AgentEnvironment
     from app.models.cli.cli_token import CLIToken
     from app.services.cli.cli_auth import CLIAuthError, CLIAuthService
+    from app.services.environments.workspace_switch import prefer_in_use
 
     # Decode JWT
     try:
@@ -510,7 +511,7 @@ def _resolve_cli_context(db: Session, raw_token: str) -> CLIContext:
     env_stmt = select(AgentEnvironment).where(
         AgentEnvironment.agent_id == agent.id,
         AgentEnvironment.is_active == True,  # noqa: E712
-    )
+    ).order_by(prefer_in_use(agent))
     environment = db.exec(env_stmt).first()
 
     # Roll expiry + mark env activity so the suspension scheduler holds off

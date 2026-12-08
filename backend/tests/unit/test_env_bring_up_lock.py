@@ -1544,6 +1544,18 @@ class TestMultiStepOperations:
         assert rig.rows[rig.env_id] == ("stopped" if stopped else status)
         assert rig.calls == (["stop"] if stopped else [])
 
+    def test_stop_that_is_no_longer_wanted(self, emit):
+        rig = Rig(status="running")
+
+        def still_wanted():
+            assert holder_kind(rig.env_id) == "stop"
+            return False
+
+        assert not asyncio.run(
+            rig.mgr.stop_environment(rig.db, rig.env(), still_wanted=still_wanted)
+        )
+        assert rig.calls == []
+
     def test_wake_tells_who_brought_the_environment_up(self, emit):
         rig = Rig(status="suspended")
 
@@ -1554,36 +1566,24 @@ class TestMultiStepOperations:
         asyncio.run(main())
         assert rig.calls == ["wake"]
 
-    def test_workspace_is_copied_under_the_lock_before_the_start(self, emit):
-        rig = Rig(status="running")
-        source = _env()
-
-        async def copy(source_env, target_env):
-            assert source_env is source
-            assert holder_kind(rig.env_id) == "start"
-            assert rig.rows[rig.env_id] == "starting"
-            rig.calls.append("copy")
-            raise OSError("disk full")  # does not stop the start
-
-        rig.mgr.copy_workspace_between_environments = copy  # type: ignore[method-assign]
-        assert asyncio.run(rig.start(rig.env(), copy_workspace_from=source)) is True
-        assert rig.calls == ["copy", "start"]
-
     def test_stop_waits_for_the_workspace_copy_and_prevents_the_start(
         self, failed_attempts, emit
     ):
+        """Switches end to end: tests/api/agent_environments/test_workspace_switch.py"""
         rig = Rig(status="stopped")
 
         async def main():
             copying, finish = asyncio.Event(), asyncio.Event()
 
-            async def copy(_source, _target):
+            async def take_over(_db, _environment, _switch):
+                assert holder_kind(rig.env_id) == "start"
                 copying.set()
                 await asyncio.wait_for(finish.wait(), WAIT)
                 rig.calls.append("copied")
+                return True
 
-            rig.mgr.copy_workspace_between_environments = copy  # type: ignore[method-assign]
-            start = asyncio.create_task(rig.start(rig.env(), copy_workspace_from=_env()))
+            rig.mgr._take_over_workspace_locked = take_over  # type: ignore[method-assign]
+            start = asyncio.create_task(rig.start(rig.env(), switch=MagicMock()))
             await asyncio.wait_for(copying.wait(), WAIT)
             stop = asyncio.create_task(rig.user("stop", rig.env()))
             await _wait_for(failed_attempts["event"])
