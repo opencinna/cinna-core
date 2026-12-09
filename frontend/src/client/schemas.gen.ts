@@ -26657,6 +26657,347 @@ be added without a breaking change. Validated in the service, not here, so
 the service stays the sole enforcement point.`
 } as const;
 
+export const GitPullResultSchema = {
+    properties: {
+        id: {
+            type: 'string',
+            format: 'uuid',
+            title: 'Id'
+        },
+        name: {
+            type: 'string',
+            title: 'Name'
+        },
+        description: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Description'
+        },
+        workflow_prompt: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Workflow Prompt'
+        },
+        entrypoint_prompt: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Entrypoint Prompt'
+        },
+        refiner_prompt: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Refiner Prompt'
+        },
+        router_trigger_prompt: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Router Trigger Prompt'
+        },
+        status_refresh_command: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Status Refresh Command',
+            default: '/run:status'
+        },
+        is_active: {
+            type: 'boolean',
+            title: 'Is Active'
+        },
+        active_environment_id: {
+            anyOf: [
+                {
+                    type: 'string',
+                    format: 'uuid'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Active Environment Id'
+        },
+        ui_color_preset: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Ui Color Preset'
+        },
+        show_on_dashboard: {
+            type: 'boolean',
+            title: 'Show On Dashboard'
+        },
+        conversation_mode_ui: {
+            type: 'string',
+            title: 'Conversation Mode Ui'
+        },
+        agent_sdk_config: {
+            anyOf: [
+                {
+                    additionalProperties: true,
+                    type: 'object'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Agent Sdk Config'
+        },
+        a2a_config: {
+            anyOf: [
+                {
+                    additionalProperties: true,
+                    type: 'object'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'A2A Config'
+        },
+        example_prompts: {
+            items: {
+                type: 'string'
+            },
+            type: 'array',
+            title: 'Example Prompts',
+            default: []
+        },
+        inactivity_period_limit: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Inactivity Period Limit'
+        },
+        webapp_enabled: {
+            type: 'boolean',
+            title: 'Webapp Enabled',
+            default: false
+        },
+        agent_api_enabled: {
+            type: 'boolean',
+            title: 'Agent Api Enabled',
+            default: false
+        },
+        agent_api_identity_enabled: {
+            type: 'boolean',
+            title: 'Agent Api Identity Enabled',
+            default: false
+        },
+        agent_api_external_access_enabled: {
+            type: 'boolean',
+            title: 'Agent Api External Access Enabled',
+            default: false
+        },
+        has_mcp_connectors: {
+            type: 'boolean',
+            title: 'Has Mcp Connectors',
+            default: false
+        },
+        has_webhooks: {
+            type: 'boolean',
+            title: 'Has Webhooks',
+            default: false
+        },
+        git_versioning_enabled: {
+            type: 'boolean',
+            title: 'Git Versioning Enabled',
+            default: false
+        },
+        created_at: {
+            type: 'string',
+            format: 'date-time',
+            title: 'Created At'
+        },
+        updated_at: {
+            type: 'string',
+            format: 'date-time',
+            title: 'Updated At'
+        },
+        owner_id: {
+            type: 'string',
+            format: 'uuid',
+            title: 'Owner Id'
+        },
+        user_workspace_id: {
+            anyOf: [
+                {
+                    type: 'string',
+                    format: 'uuid'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'User Workspace Id'
+        },
+        bundle_id: {
+            type: 'string',
+            title: 'Bundle Id'
+        },
+        bundle_uuid: {
+            anyOf: [
+                {
+                    type: 'string',
+                    format: 'uuid'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Bundle Uuid'
+        },
+        installed_revision_id: {
+            anyOf: [
+                {
+                    type: 'string',
+                    format: 'uuid'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Installed Revision Id'
+        },
+        installed_revision_number: {
+            anyOf: [
+                {
+                    type: 'integer'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Installed Revision Number'
+        },
+        installed_revision_version: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Installed Revision Version'
+        },
+        is_publisher_install: {
+            type: 'boolean',
+            title: 'Is Publisher Install',
+            default: false
+        },
+        update_mode: {
+            type: 'string',
+            title: 'Update Mode',
+            default: 'manual'
+        },
+        pending_update: {
+            type: 'boolean',
+            title: 'Pending Update',
+            default: false
+        },
+        pending_update_at: {
+            anyOf: [
+                {
+                    type: 'string',
+                    format: 'date-time'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Pending Update At'
+        },
+        last_sync_at: {
+            anyOf: [
+                {
+                    type: 'string',
+                    format: 'date-time'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Last Sync At'
+        },
+        last_update_status: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Last Update Status'
+        },
+        publish_settings: {
+            additionalProperties: true,
+            type: 'object',
+            title: 'Publish Settings',
+            default: {}
+        },
+        warnings: {
+            items: {
+                type: 'string'
+            },
+            type: 'array',
+            title: 'Warnings',
+            default: []
+        }
+    },
+    type: 'object',
+    required: ['id', 'name', 'description', 'workflow_prompt', 'entrypoint_prompt', 'refiner_prompt', 'is_active', 'active_environment_id', 'ui_color_preset', 'show_on_dashboard', 'conversation_mode_ui', 'created_at', 'updated_at', 'owner_id', 'user_workspace_id', 'bundle_id'],
+    title: 'GitPullResult',
+    description: `Response of \`\`POST /agents/{agent_id}/git/pull\`\`: the pulled agent plus
+the pull's non-blocking warnings (each a sentence naming the agent), e.g.
+a \`\`cinna-agent.json\`\` \`\`sync\`\` section changed both locally and in git.`
+} as const;
+
 export const GitPushRequestSchema = {
     properties: {
         commit_message: {

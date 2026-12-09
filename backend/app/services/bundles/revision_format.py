@@ -136,6 +136,17 @@ class V3WriteResult(NamedTuple):
     dropped_paths: list[str]
 
 
+class KitSyncPull(NamedTuple):
+    """How a git pull treats the workspace manifest's ``sync`` section
+    (:meth:`RevisionFormat.resolve_pulled_kit_sync`)."""
+
+    #: The remote's section replaces the local one (removed when it has none).
+    take_remote: bool
+    #: Both sides changed it to different values since the baseline; the local
+    #: one is kept and the pull reports a warning.
+    conflict: bool
+
+
 class RevisionFormatError(Exception):
     """Raised when a revision manifest is missing, malformed, or unsupported."""
 
@@ -493,6 +504,33 @@ class RevisionFormat:
         return merged
 
     @staticmethod
+    def resolve_pulled_kit_sync(
+        baseline_kit: dict | None, local_kit: dict | None, remote_kit: dict | None
+    ) -> KitSyncPull:
+        """Three-way rule for the workspace manifest's ``sync`` on a git pull.
+
+        ``baseline_kit`` is the ``cinna-agent.json`` in the last synced
+        revision snapshot's ``workspace/`` (what git held after the last pull,
+        or what the last commit wrote); ``None`` when there is none, and then
+        the local section stays. Otherwise: local unchanged and remote changed
+        takes the remote's (also its removal); local changed keeps local, and
+        if the remote changed it to something else too, that is a conflict.
+        An absent key is a value of its own; sections compare as parsed JSON.
+        A missing ``local_kit`` keeps nothing (the apply copies the incoming
+        manifest in), so it reports no conflict either.
+        """
+        if baseline_kit is None or local_kit is None:
+            return KitSyncPull(take_remote=False, conflict=False)
+        base = _kit_sync_value(baseline_kit)
+        local = _kit_sync_value(local_kit)
+        remote = _kit_sync_value(remote_kit or {})
+        if remote == base:
+            return KitSyncPull(take_remote=False, conflict=False)
+        if local == base:
+            return KitSyncPull(take_remote=True, conflict=False)
+        return KitSyncPull(take_remote=False, conflict=local != remote)
+
+    @staticmethod
     def write_v3_tree(
         *,
         env_workspace_root: Path | None,
@@ -662,6 +700,14 @@ def _kit_agent_gitignore() -> str:
         return path.read_text(encoding="utf-8")
     except OSError as exc:
         raise RevisionFormatError(f"Kit agent gitignore {path} is missing: {exc}") from exc
+
+
+def _kit_sync_value(kit: dict) -> str | None:
+    """A kit manifest's ``sync`` section in canonical JSON; ``None`` when the
+    key is absent (distinct from ``"sync": null``, which is ``"null"``)."""
+    if "sync" not in kit:
+        return None
+    return json.dumps(kit["sync"], sort_keys=True, default=str)
 
 
 def load_kit_manifest_file(path: Path) -> dict | None:

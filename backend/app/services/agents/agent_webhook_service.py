@@ -847,12 +847,16 @@ class AgentWebhookService:
                 duration_ms=int((time.perf_counter() - start) * 1000),
             )
 
+        # A pull's non-blocking warnings (e.g. a ``cinna-agent.json`` ``sync``
+        # conflict) go into the log row, the only place a GitOps caller sees.
+        command_output: str | None = None
         try:
-            await GitSourceService.pull_update(
+            outcome = await GitSourceService.pull_update(
                 session=db_session, agent_id=agent.id, owner=owner
             )
             status = "success"
             error_message = None
+            command_output = "\n".join(outcome.warnings) or None
         except Exception as exc:  # noqa: BLE001 — surfaced via the error log
             logger.info(
                 "webhook %s: git pull failed for agent %s: %s",
@@ -882,6 +886,7 @@ class AgentWebhookService:
             payload_received=payload_text,
             payload_content_type=payload_content_type,
             error_message=error_message,
+            command_output=command_output,
             duration_ms=int((time.perf_counter() - start) * 1000),
         )
 

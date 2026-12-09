@@ -1057,6 +1057,7 @@ def test_git_source_webhook_lifecycle(
     assert latest_log["webhook_type"] == "git_source"
     # No-op pull → status="success" (pull returned without error)
     assert latest_log["status"] == "success"
+    assert latest_log["command_output"] is None  # no pull warnings
     assert latest_log["duration_ms"] is not None
 
     # Also verify the source is still connected after the no-op pull.

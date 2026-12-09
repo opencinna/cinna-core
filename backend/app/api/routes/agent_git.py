@@ -263,6 +263,14 @@ class GitPullRequest(SQLModel):
     )
 
 
+class GitPullResult(AgentPublic):
+    """Response of ``POST /agents/{agent_id}/git/pull``: the pulled agent plus
+    the pull's non-blocking warnings (each a sentence naming the agent), e.g.
+    a ``cinna-agent.json`` ``sync`` section changed both locally and in git."""
+
+    warnings: list[str] = []
+
+
 # ── Error mapping ────────────────────────────────────────────────────────
 
 
@@ -603,7 +611,7 @@ def get_git_diff(
 
 @router.post(
     "/{agent_id}/git/pull",
-    response_model=AgentPublic,
+    response_model=GitPullResult,
     dependencies=[Depends(require_developer)],
 )
 async def pull_git_source(
@@ -611,17 +619,18 @@ async def pull_git_source(
     session: SessionDep,
     current_user: CurrentUser,
     request: GitPullRequest | None = None,
-) -> AgentPublic:
+) -> GitPullResult:
     """Pull the latest remote revision onto the install (reuses apply-update).
 
     The body is optional: a bodiless pull (the GitOps webhook path) keeps the
     fail-loud semantics — local changes a pull would overwrite return a
     recoverable 409 with ``detail.code == "local_changes"`` and the blocking
     field list. Send ``conflict_resolution`` (``keep_local`` / ``take_remote``)
-    to resolve instead of failing; see :class:`GitPullRequest`.
+    to resolve instead of failing; see :class:`GitPullRequest`. A pull that
+    succeeds with something to say returns it in ``warnings``.
     """
     try:
-        install = await GitSourceService.pull_update(
+        outcome = await GitSourceService.pull_update(
             session=session,
             agent_id=agent_id,
             owner=current_user,
@@ -668,7 +677,8 @@ async def pull_git_source(
         GitOperationError,
     ) as exc:
         raise _map_git_error(exc)
-    return AgentService.to_public_with_clone_info(session, install)
+    public = AgentService.to_public_with_clone_info(session, outcome.install)
+    return GitPullResult(**public.model_dump(), warnings=outcome.warnings)
 
 
 # ── Push ───────────────────────────────────────────────────────────────

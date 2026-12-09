@@ -6246,6 +6246,61 @@ export type GitPullRequest = {
 };
 
 /**
+ * Response of ``POST /agents/{agent_id}/git/pull``: the pulled agent plus
+ * the pull's non-blocking warnings (each a sentence naming the agent), e.g.
+ * a ``cinna-agent.json`` ``sync`` section changed both locally and in git.
+ */
+export type GitPullResult = {
+    id: string;
+    name: string;
+    description: (string | null);
+    workflow_prompt: (string | null);
+    entrypoint_prompt: (string | null);
+    refiner_prompt: (string | null);
+    router_trigger_prompt?: (string | null);
+    status_refresh_command?: (string | null);
+    is_active: boolean;
+    active_environment_id: (string | null);
+    ui_color_preset: (string | null);
+    show_on_dashboard: boolean;
+    conversation_mode_ui: string;
+    agent_sdk_config?: ({
+    [key: string]: unknown;
+} | null);
+    a2a_config?: ({
+    [key: string]: unknown;
+} | null);
+    example_prompts?: Array<(string)>;
+    inactivity_period_limit?: (string | null);
+    webapp_enabled?: boolean;
+    agent_api_enabled?: boolean;
+    agent_api_identity_enabled?: boolean;
+    agent_api_external_access_enabled?: boolean;
+    has_mcp_connectors?: boolean;
+    has_webhooks?: boolean;
+    git_versioning_enabled?: boolean;
+    created_at: string;
+    updated_at: string;
+    owner_id: string;
+    user_workspace_id: (string | null);
+    bundle_id: string;
+    bundle_uuid?: (string | null);
+    installed_revision_id?: (string | null);
+    installed_revision_number?: (number | null);
+    installed_revision_version?: (string | null);
+    is_publisher_install?: boolean;
+    update_mode?: string;
+    pending_update?: boolean;
+    pending_update_at?: (string | null);
+    last_sync_at?: (string | null);
+    last_update_status?: (string | null);
+    publish_settings?: {
+        [key: string]: unknown;
+    };
+    warnings?: Array<(string)>;
+};
+
+/**
  * Body of ``POST /agents/{agent_id}/git/push``.
  */
 export type GitPushRequest = {
@@ -12229,7 +12284,7 @@ export type AgentGitPullGitSourceData = {
     requestBody?: (GitPullRequest | null);
 };
 
-export type AgentGitPullGitSourceResponse = (AgentPublic);
+export type AgentGitPullGitSourceResponse = (GitPullResult);
 
 export type AgentGitPushGitSourceData = {
     agentId: string;

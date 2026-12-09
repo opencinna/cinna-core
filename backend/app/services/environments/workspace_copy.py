@@ -63,6 +63,8 @@ _V1_FLAT_FILES: tuple[tuple[str, str], ...] = (
 # other readers (dashboard component refs, desktop trust) know the agent by.
 # An apply keeps the local value of each key the local manifest holds.
 _WORKSPACE_OWNED_KIT_KEYS = ("sync", "id")
+# What stays local when a git pull takes the remote's ``sync`` section.
+_PULL_OWNED_KIT_KEYS = ("id",)
 
 
 def copy_env_to_env(
@@ -258,7 +260,9 @@ def _seed_plugins_tree(src_plugins: Path, dst_plugins: Path) -> None:
             logger.error("Failed to seed plugin entry %s: %s", child.name, e)
 
 
-def replace_bundle_content(snapshot_path: Path, env_id: UUID) -> None:
+def replace_bundle_content(
+    snapshot_path: Path, env_id: UUID, *, take_incoming_kit_sync: bool = False
+) -> None:
     """Apply a new revision's snapshot onto an existing install env workspace.
 
     Unlike a fresh seed, apply-update must remove **stale bundle-owned**
@@ -284,7 +288,10 @@ def replace_bundle_content(snapshot_path: Path, env_id: UUID) -> None:
 
     The workspace's ``cinna-agent.json`` survives: a snapshot without one
     leaves it as it was, a snapshot with one is merged into it (see
-    :func:`_keep_workspace_kit_manifest`).
+    :func:`_keep_workspace_kit_manifest`). ``take_incoming_kit_sync`` lets
+    the snapshot's ``sync`` section win too (absent there means removed); a
+    git pull sets it when the three-way rule says so
+    (``RevisionFormat.resolve_pulled_kit_sync``). ``id`` always stays local.
     """
     instances_dir = Path(settings.ENV_INSTANCES_DIR)
     dst_root = instances_dir / str(env_id)
@@ -304,7 +311,14 @@ def replace_bundle_content(snapshot_path: Path, env_id: UUID) -> None:
     # else legacy: no prune
 
     if local_kit is not None:
-        _keep_workspace_kit_manifest(kit_path, local_kit)
+        _keep_workspace_kit_manifest(
+            kit_path,
+            local_kit,
+            owned_keys=(
+                _PULL_OWNED_KIT_KEYS if take_incoming_kit_sync
+                else _WORKSPACE_OWNED_KIT_KEYS
+            ),
+        )
 
 
 def _read_regular_file(path: Path) -> bytes | None:
@@ -326,13 +340,19 @@ def _parse_json_object(raw: bytes | None) -> dict | None:
     return loaded if isinstance(loaded, dict) else None
 
 
-def _keep_workspace_kit_manifest(kit_path: Path, local_raw: bytes) -> None:
+def _keep_workspace_kit_manifest(
+    kit_path: Path,
+    local_raw: bytes,
+    *,
+    owned_keys: tuple[str, ...] = _WORKSPACE_OWNED_KIT_KEYS,
+) -> None:
     """Put the workspace's own ``cinna-agent.json`` back after an apply.
 
     * The snapshot shipped none (or an unreadable one): the local file is
       restored byte for byte.
     * The snapshot shipped one: the incoming manifest wins, except for the
-      :data:`_WORKSPACE_OWNED_KIT_KEYS` the local manifest holds.
+      ``owned_keys`` (default :data:`_WORKSPACE_OWNED_KIT_KEYS`) the local
+      manifest holds.
     * The local file is not a JSON object: the incoming one is kept as is.
     """
     incoming_raw = _read_regular_file(kit_path)
@@ -350,7 +370,7 @@ def _keep_workspace_kit_manifest(kit_path: Path, local_raw: bytes) -> None:
         if local is None:
             return
         merged = dict(incoming)
-        for key in _WORKSPACE_OWNED_KIT_KEYS:
+        for key in owned_keys:
             if key in local:
                 merged[key] = local[key]
         kit_path.write_text(

@@ -861,3 +861,33 @@ def test_with_workspace_sync_takes_only_the_sync_section() -> None:
     assert "sync" not in RevisionFormat.with_workspace_sync(remote, {"name": "Local"})
     assert RevisionFormat.with_workspace_sync(remote, None) is remote
     assert RevisionFormat.with_workspace_sync(None, workspace) is None
+
+
+def test_resolve_pulled_kit_sync_is_three_way_against_the_baseline() -> None:
+    """A v3 pull takes the remote's ``sync`` only when the local one is unchanged
+    since the baseline; an absent key is a value; sections compare as JSON."""
+    resolve = RevisionFormat.resolve_pulled_kit_sync
+    a = {"sync": {"auto": ["a/"], "on_request": ["x/"]}}
+    a_reordered = {"sync": {"on_request": ["x/"], "auto": ["a/"]}}
+    b = {"sync": {"auto": ["b/"]}}
+    c = {"sync": {"auto": ["c/"]}}
+    absent: dict = {}
+
+    # Local unchanged, remote changed (or removed): take the remote's.
+    assert resolve(a, a_reordered, b) == (True, False)
+    assert resolve(a, a, absent) == (True, False)
+    assert resolve(absent, absent, b) == (True, False)
+    # Local changed, remote unchanged: keep local.
+    assert resolve(a, b, a_reordered) == (False, False)
+    assert resolve(a, absent, a) == (False, False)
+    # Both changed: differently is a conflict, identically is not.
+    assert resolve(a, b, c) == (False, True)
+    assert resolve(a, absent, b) == (False, True)
+    assert resolve(a, b, {"sync": {"auto": ["b/"]}}) == (False, False)
+    # ``"sync": null`` is not the same value as no key.
+    assert resolve(absent, absent, {"sync": None}) == (True, False)
+    # No baseline manifest, or no local manifest: keep local, no conflict.
+    assert resolve(None, a, b) == (False, False)
+    assert resolve(a, None, b) == (False, False)
+    # A remote without a readable manifest counts as one without ``sync``.
+    assert resolve(a, a, None) == (True, False)

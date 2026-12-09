@@ -46,7 +46,7 @@ import uuid
 from contextlib import contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Callable, Iterator
+from typing import Callable, Iterator, NamedTuple
 
 from sqlalchemy import func
 from sqlalchemy.exc import IntegrityError
@@ -73,6 +73,7 @@ from app.services.bundles.revision_format import (
     GIT_MANIFEST_FILENAME,
     KIT_MANIFEST_FILENAME,
     TREE_LAYOUT_KEY,
+    KitSyncPull,
     RevisionFormat,
     RevisionFormatError,
     load_kit_manifest_file,
@@ -285,6 +286,14 @@ def _classify_change(live: object, baseline: object) -> str | None:
 #
 # These are mapped to HTTP status codes by the route layer and to webhook error
 # logs by the GitOps dispatcher — so the service NEVER raises ``HTTPException``.
+
+
+class GitPullOutcome(NamedTuple):
+    """What :meth:`GitSourceService.pull_update` returns."""
+
+    install: Agent
+    #: Sentences the pull reports without failing (each names the agent).
+    warnings: list[str]
 
 
 class GitSourceError(Exception):
@@ -1609,8 +1618,12 @@ class GitSourceService:
         agent_id: uuid.UUID,
         owner: User,
         conflict_resolution: str | None = None,
-    ) -> Agent:
+    ) -> GitPullOutcome:
         """Pull the latest remote revision onto the install. Per-agent locked.
+
+        Returns the install plus the pull's warnings (today only the
+        ``cinna-agent.json`` ``sync`` conflict, see
+        :meth:`_resolve_pulled_kit_sync`).
 
         ``conflict_resolution`` (one of :data:`GIT_PULL_RESOLUTIONS`) decides what
         happens when local state a pull would overwrite has drifted:
@@ -1642,7 +1655,7 @@ class GitSourceService:
         owner: User,
         *,
         conflict_resolution: str | None = None,
-    ) -> Agent:
+    ) -> GitPullOutcome:
         source = GitSourceService._resolve_source_owned(session, agent_id, owner)
         # On any failure below, stamp ERROR + last_error on the source so the UI
         # can surface it (N2), then re-raise the original error unchanged.
@@ -1682,6 +1695,7 @@ class GitSourceService:
             pulled_sha: str
             blocking: list[dict] = []
             backup_revision: AgentBundleRevision | None = None
+            kit_sync = KitSyncPull(take_remote=False, conflict=False)
             # Deliberate scope decision: unlike the polled read paths (which release
             # the pooled connection before the remote git I/O), this write path holds
             # it across the network work. It is a low-frequency POST that legitimately
@@ -1700,7 +1714,7 @@ class GitSourceService:
                     source.last_error = None
                     session.add(source)
                     session.commit()
-                    return install
+                    return GitPullOutcome(install=install, warnings=[])
 
                 # Dirty guard (manifest/DB side): local prompt / metadata edits
                 # since the last sync block the pull unless the caller picked a
@@ -1740,6 +1754,12 @@ class GitSourceService:
                     if bundle is None:
                         raise GitSourceValidationError(
                             "The backing bundle is missing; re-checkout the agent."
+                        )
+
+                    # Before the backup below: it would become the baseline.
+                    if RevisionFormat.is_v3_manifest(manifest):
+                        kit_sync = GitSourceService._resolve_pulled_kit_sync(
+                            session, source, install, env, src
                         )
 
                     if conflict_resolution is not None:
@@ -1812,6 +1832,7 @@ class GitSourceService:
                 revision,
                 bundle=bundle,
                 preserve_fields=preserve_fields,
+                take_incoming_kit_sync=kit_sync.take_remote,
             )
 
             source.last_synced_commit = pulled_sha
@@ -1859,7 +1880,45 @@ class GitSourceService:
                 blocked_labels or "none",
                 backup_revision.revision_number if backup_revision else "none",
             )
-        return install
+        warnings: list[str] = []
+        if kit_sync.conflict:
+            warnings.append(
+                f"Agent '{install.name}': the live-sync scope (the \"sync\" "
+                f"section of {KIT_MANIFEST_FILENAME}) changed both here and in "
+                "git. The local one was kept; commit to replace the remote's."
+            )
+            logger.warning("git pull: agent %s — %s", agent_id, warnings[-1])
+        return GitPullOutcome(install=install, warnings=warnings)
+
+    @staticmethod
+    def _resolve_pulled_kit_sync(
+        session: Session,
+        source: AgentGitSource,
+        install: Agent,
+        env: AgentEnvironment,
+        src: Path,
+    ) -> KitSyncPull:
+        """Apply :meth:`RevisionFormat.resolve_pulled_kit_sync` to this pull.
+
+        Baseline: the ``workspace/`` manifest of the last synced revision
+        snapshot (none when the snapshot is gone or predates the v3 view
+        carrying it). Local: the env workspace's. Remote: the pulled view's.
+        Must run before a backup revision is persisted, which would otherwise
+        become the baseline.
+        """
+        synced = GitSourceService._resolve_synced_revision(session, source, install)
+        baseline_kit = (
+            load_kit_manifest_file(
+                Path(synced.snapshot_path) / "workspace" / KIT_MANIFEST_FILENAME
+            )
+            if synced is not None and synced.snapshot_path else None
+        )
+        local_kit = load_kit_manifest_file(
+            Path(settings.ENV_INSTANCES_DIR) / str(env.id)
+            / WORKSPACE_ROOT_REL / KIT_MANIFEST_FILENAME
+        )
+        remote_kit = load_kit_manifest_file(src / "workspace" / KIT_MANIFEST_FILENAME)
+        return RevisionFormat.resolve_pulled_kit_sync(baseline_kit, local_kit, remote_kit)
 
     # ── Push (publish) ───────────────────────────────────────────────
 
@@ -3199,6 +3258,7 @@ class GitSourceService:
         *,
         bundle: AgentBundle,
         preserve_fields: set[str] | None = None,
+        take_incoming_kit_sync: bool = False,
     ) -> None:
         """Apply a revision's snapshot onto the install's active env.
 
@@ -3213,6 +3273,7 @@ class GitSourceService:
                 env,
                 bundle=bundle,
                 preserve_fields=preserve_fields,
+                take_incoming_kit_sync=take_incoming_kit_sync,
             )
 
     @staticmethod
@@ -3224,6 +3285,7 @@ class GitSourceService:
         *,
         bundle: AgentBundle,
         preserve_fields: set[str] | None = None,
+        take_incoming_kit_sync: bool = False,
     ) -> None:
         """``_apply_revision_to_install`` for a caller that holds the lock of ``env``.
 
@@ -3251,6 +3313,9 @@ class GitSourceService:
         resolution is out of scope), and the prompt-sync baseline reset below
         still runs, which is what makes a preserved DB value actually win over
         the file the snapshot just wrote.
+
+        ``take_incoming_kit_sync`` is passed to ``replace_bundle_content``: the
+        revision's ``cinna-agent.json`` ``sync`` wins over the workspace's.
         """
         preserve = preserve_fields or set()
         from app.services.environments.environment_service import EnvironmentService
@@ -3276,7 +3341,11 @@ class GitSourceService:
                 )
 
         if env is not None:
-            replace_bundle_content(Path(revision.snapshot_path), env.id)
+            replace_bundle_content(
+                Path(revision.snapshot_path),
+                env.id,
+                take_incoming_kit_sync=take_incoming_kit_sync,
+            )
             # The snapshot just overwrote the env prompt files; reset the
             # prompt-sync baselines so the next start treats the DB as
             # authoritative and does not pull the fresh env files back.

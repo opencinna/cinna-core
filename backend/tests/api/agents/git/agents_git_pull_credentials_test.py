@@ -198,7 +198,7 @@ def test_git_pull_replaces_the_workspace_under_the_environment_lock(
     assert get_environment(client, headers, env_id)["status"] == "running"
     kinds: list = []
 
-    def replace(_snapshot, copied_id) -> None:
+    def replace(_snapshot, copied_id, **_kwargs) -> None:
         kinds.append(bring_up_lock.holder_kind(copied_id))
 
     with patch("app.services.environments.workspace_copy.replace_bundle_content", replace):

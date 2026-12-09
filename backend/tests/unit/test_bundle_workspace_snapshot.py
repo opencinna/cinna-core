@@ -841,3 +841,42 @@ def test_hash_workspace_tree_stable_across_empty_dir(tmp_path: Path) -> None:
     assert PublishService.hash_workspace_tree(ws_with_empty) == PublishService.hash_workspace_tree(ws_without), (
         "Empty directories must not affect the hash_workspace_tree digest"
     )
+
+
+def test_replace_bundle_content_take_incoming_kit_sync_keeps_only_the_id(
+    tmp_path: Path,
+) -> None:
+    """A git pull that takes the remote's ``sync`` (``take_incoming_kit_sync``)
+    replaces the local section, or drops it when the incoming manifest has
+    none; the local ``id`` stays either way."""
+    from app.services.environments.workspace_copy import replace_bundle_content as _replace
+
+    incoming = {
+        "contract_version": "1.38.0",
+        "id": "11111111-2222-4333-8444-555555555555",
+        "name": "Remote",
+        "sync": {"auto": ["app-data/remote/"]},
+    }
+    without_sync = {k: v for k, v in incoming.items() if k != "sync"}
+    snap_with = tmp_path / "snap_with"
+    _make_v2_snapshot(snap_with, {"cinna-agent.json": json.dumps(incoming)})
+    snap_without = tmp_path / "snap_without"
+    _make_v2_snapshot(snap_without, {"cinna-agent.json": json.dumps(without_sync)})
+
+    env_a = uuid.UUID("aaaaaaaa-bbbb-cccc-dddd-000000000005")
+    env_b = uuid.UUID("aaaaaaaa-bbbb-cccc-dddd-000000000006")
+    for env_id in (env_a, env_b):
+        _make_install_workspace(
+            tmp_path / str(env_id), {"cinna-agent.json": json.dumps(_LOCAL_KIT)}
+        )
+
+    with patch.object(settings, "ENV_INSTANCES_DIR", str(tmp_path)):
+        _replace(snap_with, env_a, take_incoming_kit_sync=True)
+        _replace(snap_without, env_b, take_incoming_kit_sync=True)
+
+    def _kit(env_id: uuid.UUID) -> dict:
+        path = tmp_path / str(env_id) / WORKSPACE_ROOT_REL / "cinna-agent.json"
+        return json.loads(path.read_text())
+
+    assert _kit(env_a) == {**incoming, "id": _LOCAL_KIT["id"]}
+    assert _kit(env_b) == {**without_sync, "id": _LOCAL_KIT["id"]}

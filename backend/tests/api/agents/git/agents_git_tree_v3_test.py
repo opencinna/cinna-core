@@ -14,6 +14,7 @@ import json
 from pathlib import Path
 from unittest.mock import patch
 
+import pytest
 from fastapi.testclient import TestClient
 
 from app.core.config import settings
@@ -39,6 +40,8 @@ from tests.api.agents.git.agents_git_source_test import (
     _git_source_url,
     _make_agent_repo_tree,
     _seed_env_workspace,
+    _webhook_logs_url,
+    _webhooks_git_url,
     _write_tree,
 )
 from tests.utils.utils import random_lower_string
@@ -456,14 +459,23 @@ def _write_workspace_kit(ws: Path, **fields) -> None:
     (ws / "cinna-agent.json").write_text(json.dumps(kit))
 
 
-def _pull(client: TestClient, headers: dict, agent_id: str, clone: Path, sha: str) -> None:
+def _pull(
+    client: TestClient,
+    headers: dict,
+    agent_id: str,
+    clone: Path,
+    sha: str,
+    *,
+    body: dict | None = None,
+) -> dict:
     with (
         patch(_LS_REMOTE, return_value=sha),
         patch(_CLONE_CTX, _fake_clone_ctx(clone, sha)),
         patch(_GET_HASH, return_value=sha),
     ):
-        r = client.post(_git_pull_url(agent_id), headers=headers)
+        r = client.post(_git_pull_url(agent_id), headers=headers, json=body)
     assert r.status_code == 200, r.text
+    return r.json()
 
 
 def _checkout_v3_with_remote_sync(
@@ -514,7 +526,8 @@ def test_v3_pull_keeps_the_workspace_kit_manifest_and_its_sync_section(
         v2_dir, bundle_id, description="Edited upstream",
         extra_kit={"sync": _REMOTE_SYNC},
     )
-    _pull(client, headers, agent_id, v2_dir, _SHA_V1)
+    pulled = _pull(client, headers, agent_id, v2_dir, _SHA_V1)
+    assert pulled["warnings"] == [], pulled
     kit = json.loads((ws / "cinna-agent.json").read_text())
     assert kit["sync"] == _LOCAL_SYNC
     assert kit["id"] == _LOCAL_KIT_ID
@@ -630,3 +643,191 @@ def test_v3_baseline_without_workspace_kit_manifest_is_recorded_by_an_unchanged_
     assert dirty["workspace_dirty"] is False, dirty
     status = client.get(_git_status_url(agent_id), headers=headers).json()
     assert status["file_changes"] == [], status
+
+
+# ── v3 pull: three-way rule for the workspace ``sync`` section ─────────────
+# Baseline = the ``sync`` in the last synced revision snapshot's
+# ``workspace/cinna-agent.json`` (here ``_REMOTE_SYNC``, from the setup pull).
+
+_NEW_REMOTE_SYNC = {"auto": ["app-data/new-remote-scope/"]}
+_ABSENT = object()
+
+
+@pytest.mark.parametrize(
+    ("local_sync", "remote_sync", "expected_sync", "warns", "dirty_after"),
+    [
+        pytest.param(_REMOTE_SYNC, _NEW_REMOTE_SYNC, _NEW_REMOTE_SYNC, False, False,
+                     id="local-unchanged-remote-changed-takes-remote"),
+        pytest.param(_REMOTE_SYNC, _ABSENT, _ABSENT, False, False,
+                     id="local-unchanged-remote-removed-removes-it"),
+        pytest.param(_LOCAL_SYNC, _REMOTE_SYNC, _LOCAL_SYNC, False, True,
+                     id="local-changed-remote-unchanged-keeps-local"),
+        pytest.param(_LOCAL_SYNC, _NEW_REMOTE_SYNC, _LOCAL_SYNC, True, True,
+                     id="both-changed-differently-keeps-local-and-warns"),
+        pytest.param(_NEW_REMOTE_SYNC, _NEW_REMOTE_SYNC, _NEW_REMOTE_SYNC, False, False,
+                     id="both-changed-identically-is-quiet"),
+        pytest.param(_ABSENT, _ABSENT, _ABSENT, False, False,
+                     id="both-removed-is-quiet"),
+    ],
+)
+def test_v3_pull_resolves_the_workspace_sync_section_three_way(
+    client: TestClient,
+    superuser_token_headers: dict[str, str],
+    tmp_path: Path,
+    local_sync: object,
+    remote_sync: object,
+    expected_sync: object,
+    warns: bool,
+    dirty_after: bool,
+) -> None:
+    """
+    A v3 pull compares the workspace's and the remote's sync with the baseline's:
+      1. The local sync is set (or removed) with a local id the remote lacks
+      2. The pull applies the three-way rule; the local id always stays
+      3. A conflict is reported as a warning naming the agent, never a failure
+      4. Right after the pull the agent is clean unless the kept local sync
+         differs from git's
+    """
+    headers = superuser_token_headers
+    bundle_id = f"io.test.git.v3three.{random_lower_string()[:6]}"
+    agent_id, ws = _checkout_v3_with_remote_sync(
+        client, headers, tmp_path / "v1", bundle_id
+    )
+    agent_name = client.get(f"{API}/agents/{agent_id}", headers=headers).json()["name"]
+
+    # ── Phase 1: local state ─────────────────────────────────────────────────
+    local_fields = {} if local_sync is _ABSENT else {"sync": local_sync}
+    _write_workspace_kit(ws, **local_fields)
+
+    # ── Phase 2: pull a remote whose sync changed ────────────────────────────
+    remote_dir = tmp_path / "v2"
+    remote_fields = {} if remote_sync is _ABSENT else {"sync": remote_sync}
+    _make_v3_tree(remote_dir, bundle_id, extra_kit=remote_fields)
+    pulled = _pull(client, headers, agent_id, remote_dir, _SHA_V1)
+
+    kit = json.loads((ws / "cinna-agent.json").read_text())
+    if expected_sync is _ABSENT:
+        assert "sync" not in kit, kit
+    else:
+        assert kit["sync"] == expected_sync, kit
+    assert kit["id"] == _LOCAL_KIT_ID
+
+    # ── Phase 3: the warning channel ─────────────────────────────────────────
+    if warns:
+        assert len(pulled["warnings"]) == 1, pulled["warnings"]
+        assert agent_name in pulled["warnings"][0]
+        assert "sync" in pulled["warnings"][0]
+    else:
+        assert pulled["warnings"] == [], pulled["warnings"]
+
+    # ── Phase 4: dirty right after the pull ──────────────────────────────────
+    dirty = client.get(_git_dirty_url(agent_id), headers=headers).json()
+    assert dirty["workspace_dirty"] is dirty_after, dirty
+
+
+def test_v3_pull_with_a_resolution_reads_the_baseline_before_the_backup(
+    client: TestClient,
+    superuser_token_headers: dict[str, str],
+    tmp_path: Path,
+) -> None:
+    """
+    A pull with ``conflict_resolution`` first saves the live agent as a backup
+    revision, which carries the local sync. The baseline must be read before it:
+      1. Local sync changed, remote's unchanged; pull with ``take_remote``
+      2. The backup snapshot holds the local sync (so a late baseline read
+         would see "local unchanged" and take the remote's)
+      3. The local sync is kept, without a warning
+    """
+    headers = superuser_token_headers
+    bundle_id = f"io.test.git.v3backup.{random_lower_string()[:6]}"
+    agent_id, ws = _checkout_v3_with_remote_sync(
+        client, headers, tmp_path / "v1", bundle_id
+    )
+    _write_workspace_kit(ws, sync=_LOCAL_SYNC)
+
+    remote_dir = tmp_path / "v2"
+    _make_v3_tree(remote_dir, bundle_id, extra_kit={"sync": _REMOTE_SYNC})
+    pulled = _pull(
+        client, headers, agent_id, remote_dir, _SHA_V1,
+        body={"conflict_resolution": "take_remote"},
+    )
+
+    storage = Path(settings.BUNDLE_STORAGE_DIR) / bundle_id
+    revisions = sorted(
+        (p for p in storage.iterdir() if p.name.isdigit()), key=lambda p: int(p.name)
+    )
+    backup_kit = json.loads((revisions[-2] / "workspace" / "cinna-agent.json").read_text())
+    assert backup_kit["sync"] == _LOCAL_SYNC, backup_kit
+
+    assert pulled["warnings"] == [], pulled["warnings"]
+    kit = json.loads((ws / "cinna-agent.json").read_text())
+    assert kit["sync"] == _LOCAL_SYNC, kit
+
+
+def test_v3_pull_without_a_baseline_manifest_keeps_the_local_sync(
+    client: TestClient,
+    superuser_token_headers: dict[str, str],
+    tmp_path: Path,
+) -> None:
+    """
+    A baseline snapshot without ``workspace/cinna-agent.json`` (saved before the
+    v3 view carried it) has no say:
+      1. The local sync is unchanged since the setup pull
+      2. A pull of a remote whose sync changed keeps the local one, quietly
+    """
+    headers = superuser_token_headers
+    bundle_id = f"io.test.git.v3nobase.{random_lower_string()[:6]}"
+    agent_id, ws = _checkout_v3_with_remote_sync(
+        client, headers, tmp_path / "v1", bundle_id
+    )
+    storage = Path(settings.BUNDLE_STORAGE_DIR) / bundle_id
+    latest = max((p for p in storage.iterdir() if p.name.isdigit()), key=lambda p: int(p.name))
+    (latest / "workspace" / "cinna-agent.json").unlink()
+
+    remote_dir = tmp_path / "v2"
+    _make_v3_tree(remote_dir, bundle_id, extra_kit={"sync": _NEW_REMOTE_SYNC})
+    pulled = _pull(client, headers, agent_id, remote_dir, _SHA_V1)
+
+    assert pulled["warnings"] == [], pulled["warnings"]
+    kit = json.loads((ws / "cinna-agent.json").read_text())
+    assert kit["sync"] == _REMOTE_SYNC, kit
+
+
+def test_v3_webhook_pull_logs_the_sync_conflict_warning(
+    client: TestClient,
+    superuser_token_headers: dict[str, str],
+    tmp_path: Path,
+) -> None:
+    """
+    A GitOps webhook pull with a sync conflict succeeds and puts the warning in
+    the webhook log's ``command_output`` (the only diagnostic on that path).
+    """
+    headers = superuser_token_headers
+    bundle_id = f"io.test.git.v3hook.{random_lower_string()[:6]}"
+    agent_id, ws = _checkout_v3_with_remote_sync(
+        client, headers, tmp_path / "v1", bundle_id
+    )
+    agent_name = client.get(f"{API}/agents/{agent_id}", headers=headers).json()["name"]
+    _write_workspace_kit(ws, sync=_LOCAL_SYNC)
+    hook = client.post(
+        _webhooks_git_url(agent_id), headers=headers,
+        json={"name": "GitOps", "type": "git_source"},
+    ).json()
+
+    remote_dir = tmp_path / "v2"
+    _make_v3_tree(remote_dir, bundle_id, extra_kit={"sync": _NEW_REMOTE_SYNC})
+    with (
+        patch(_LS_REMOTE, return_value=_SHA_V1),
+        patch(_CLONE_CTX, _fake_clone_ctx(remote_dir, _SHA_V1)),
+        patch(_GET_HASH, return_value=_SHA_V1),
+    ):
+        r = client.post(
+            f"/agent-hooks/{hook['webhook_id']}",
+            headers={"Authorization": f"Bearer {hook['webhook_token']}"},
+        )
+    assert r.status_code == 200, r.text
+
+    log = client.get(_webhook_logs_url(agent_id, hook["id"]), headers=headers).json()["data"][0]
+    assert log["status"] == "success", log
+    assert agent_name in (log["command_output"] or ""), log
+    assert json.loads((ws / "cinna-agent.json").read_text())["sync"] == _LOCAL_SYNC

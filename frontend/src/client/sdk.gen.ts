@@ -3526,11 +3526,12 @@ export class AgentGitService {
      * fail-loud semantics — local changes a pull would overwrite return a
      * recoverable 409 with ``detail.code == "local_changes"`` and the blocking
      * field list. Send ``conflict_resolution`` (``keep_local`` / ``take_remote``)
-     * to resolve instead of failing; see :class:`GitPullRequest`.
+     * to resolve instead of failing; see :class:`GitPullRequest`. A pull that
+     * succeeds with something to say returns it in ``warnings``.
      * @param data The data for the request.
      * @param data.agentId
      * @param data.requestBody
-     * @returns AgentPublic Successful Response
+     * @returns GitPullResult Successful Response
      * @throws ApiError
      */
     public static pullGitSource(data: AgentGitPullGitSourceData): CancelablePromise<AgentGitPullGitSourceResponse> {
