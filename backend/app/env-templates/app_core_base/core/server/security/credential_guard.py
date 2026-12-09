@@ -56,7 +56,8 @@ class CredentialGuard:
         "gtasks_oauth": ["access_token", "refresh_token"],
         "gmeet_oauth_readonly": ["access_token", "refresh_token"],
         "oauth2_app": ["access_token", "refresh_token"],
-        "api_token": ["http_header_value"],
+        # api_token: also params[k] for k in secret_param_keys (update_values).
+        "api_token": ["http_header_value", "http_query_value"],
         "google_service_account": ["private_key", "private_key_id"],
     }
 
@@ -93,8 +94,15 @@ class CredentialGuard:
             cred_data = cred.get("credential_data", {})
             sensitive_fields = self.SENSITIVE_FIELDS.get(cred_type, [])
 
-            for field in sensitive_fields:
-                value = cred_data.get(field)
+            candidates = [cred_data.get(field) for field in sensitive_fields]
+            if cred_type == "api_token":
+                params = cred_data.get("params")
+                if isinstance(params, dict):
+                    candidates.extend(
+                        params.get(key)
+                        for key in cred_data.get("secret_param_keys") or []
+                    )
+            for value in candidates:
                 if isinstance(value, str) and len(value) >= self.MIN_VALUE_LENGTH:
                     new_values.add(value)
 

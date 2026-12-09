@@ -33,6 +33,7 @@ from app.services.credentials.credentials_service import (
     FileCredentialError,
     FileCredentialsTotalError,
 )
+from app.services.credentials.api_token_auth import ApiTokenDataError
 from app.services.credentials.credential_share_service import CredentialShareService
 from app.services.credentials.oauth_app_service import OAuthAppError
 from app.services.credentials.oauth_refresh_service import (
@@ -547,6 +548,8 @@ def create_credential(
             credential_in=credential_in,
             owner_id=current_user.id
         )
+    except ApiTokenDataError as e:
+        raise HTTPException(status_code=422, detail=e.message)
     except FileCredentialError as e:
         raise HTTPException(status_code=422, detail=e.code)
     except OAuthAppError as e:
@@ -602,6 +605,9 @@ async def update_credential(
             is_superuser=current_user.is_superuser
         )
         return _credential_to_public(session, credential)
+    except ApiTokenDataError as e:
+        # Not a ValueError on purpose: it must not become a 400/404 below.
+        raise HTTPException(status_code=422, detail=e.message)
     except FileCredentialError as e:
         raise HTTPException(status_code=422, detail=e.code)
     except FileCredentialsTotalError as e:

@@ -1382,6 +1382,31 @@ class PublishService:
             template_data = {
                 k: v for k, v in template_data.items() if k in allowlist
             }
+        # api_token: stored data keeps the inputs of schemes that are not
+        # active (round-tripped on purpose); the template UI hides them, so
+        # they must not ship either.
+        if cred_type_value == "api_token":
+            from app.services.credentials import api_token_auth
+
+            active = api_token_auth.effective_scheme(full)
+            for scheme_key, owner in (
+                ("api_token_template", "custom"),
+                ("basic_username", "basic"),
+                ("query_param_name", "query"),
+            ):
+                if owner != active:
+                    template_data.pop(scheme_key, None)
+        # api_token: a secret parameter's value never ships in a template;
+        # its key and secret flag do, so the installer sees what to fill.
+        if cred_type_value == "api_token" and isinstance(
+            template_data.get("params"), list
+        ):
+            template_data["params"] = [
+                {**entry, "value": ""}
+                if isinstance(entry, dict) and entry.get("secret") is True
+                else entry
+                for entry in template_data["params"]
+            ]
         return template_data, private_fields
 
     @staticmethod

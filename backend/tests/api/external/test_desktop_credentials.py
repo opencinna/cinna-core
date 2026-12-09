@@ -152,6 +152,11 @@ def test_owner_recipient_stranger_and_superuser_access_across_share_lifecycle(
     assert item["entry"]["credential_data"] == {
         "http_header_name": "Authorization",
         "http_header_value": "Bearer desktop-fixture-secret-123",
+        "http_query_name": None,
+        "http_query_value": None,
+        "auth_scheme": "bearer",
+        "params": {},
+        "secret_param_keys": [],
         "service_uri": "fixture-slot",
     }
     assert item["ssh_key"] is None
@@ -608,6 +613,11 @@ def test_cloud_env_sync_and_desktop_delivery_share_api_token_shape(
     assert cloud["credential_data"] == {
         "http_header_name": "Authorization",
         "http_header_value": "Bearer parity-token-321",
+        "http_query_name": None,
+        "http_query_value": None,
+        "auth_scheme": "bearer",
+        "params": {},
+        "secret_param_keys": [],
         "service_uri": "parity-slot",
     }
     assert cloud["service_uri"] == "parity-slot"
@@ -615,6 +625,58 @@ def test_cloud_env_sync_and_desktop_delivery_share_api_token_shape(
     dh, _ = desktop_session(client, superuser_token_headers)
     desktop_entry = materialize_desktop_credentials(client, dh, [cred["id"]])["items"][0]["entry"]
     assert desktop_entry == cloud
+
+
+def test_desktop_materialize_delivers_basic_and_query_auth_with_params(
+    client: TestClient, superuser_token_headers: dict[str, str]
+) -> None:
+    """
+    api-credential-fields V6 (core side): the Desktop delivery carries the full
+    derived api_token payload for the new schemes, params included.
+    """
+    basic = create_credential_via_api(
+        client, superuser_token_headers, "api_token",
+        {
+            "api_token": "tok",
+            "api_token_type": "basic",
+            "basic_username": "{param.email}",
+            "params": [
+                {"key": "email", "value": "me@org.com", "secret": False},
+                {"key": "acct", "value": "acct-1", "secret": True},
+            ],
+        },
+        service_uri="basic-slot",
+    )
+    query = create_credential_via_api(
+        client, superuser_token_headers, "api_token",
+        {"api_token": "qtok", "api_token_type": "query", "query_param_name": "api_key"},
+        service_uri="query-slot",
+    )
+    dh, _ = desktop_session(client, superuser_token_headers)
+    items = {
+        item["credential_id"] if "credential_id" in item else item["entry"]["id"]: item
+        for item in materialize_desktop_credentials(client, dh, [basic["id"], query["id"]])["items"]
+    }
+    assert items[basic["id"]]["entry"]["credential_data"] == {
+        "http_header_name": "Authorization",
+        "http_header_value": "Basic bWVAb3JnLmNvbTp0b2s=",
+        "http_query_name": None,
+        "http_query_value": None,
+        "auth_scheme": "basic",
+        "params": {"email": "me@org.com", "acct": "acct-1"},
+        "secret_param_keys": ["acct"],
+        "service_uri": "basic-slot",
+    }
+    assert items[query["id"]]["entry"]["credential_data"] == {
+        "http_header_name": None,
+        "http_header_value": None,
+        "http_query_name": "api_key",
+        "http_query_value": "qtok",
+        "auth_scheme": "query",
+        "params": {},
+        "secret_param_keys": [],
+        "service_uri": "query-slot",
+    }
 
 
 # ── Scenario 9: SMTP completeness ───────────────────────────────────────────

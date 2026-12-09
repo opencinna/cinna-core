@@ -105,7 +105,9 @@ _STORED_SECRET_FIELDS_BY_TYPE: dict[str, frozenset[str]] = {
     "email_imap": frozenset({"password"}),
     "email_smtp": frozenset({"password"}),
     "odoo": frozenset({"api_token"}),
-    "api_token": frozenset({"api_token", "http_header_value"}),
+    # Secret ``params`` values need no entry: template publish always blanks
+    # them (``PublishService._template_payload_for``).
+    "api_token": frozenset({"api_token", "http_header_value", "http_query_value"}),
     "ssh_key": frozenset({"private_key", "passphrase"}),
     "agent_api": frozenset({"token"}),
     "mcp_provider": frozenset({"token", "oauth_client_secret", "oauth_refresh_token"}),
@@ -121,7 +123,7 @@ _STORED_SECRET_FIELDS_BY_TYPE: dict[str, frozenset[str]] = {
 #: leaking. Each value must itself be classified in
 #: ``_STORED_SECRET_FIELDS_BY_TYPE`` (guarded by a unit test).
 _DERIVED_SECRET_SOURCES: dict[str, dict[str, str]] = {
-    "api_token": {"http_header_value": "api_token"},
+    "api_token": {"http_header_value": "api_token", "http_query_value": "api_token"},
 }
 
 #: Returned for a type no secret map classifies, so it can never be ``template``.

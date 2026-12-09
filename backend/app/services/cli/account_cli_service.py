@@ -2217,8 +2217,9 @@ class AccountCLIService:
             note = None
             if ct == CredentialType.API_TOKEN:
                 note = (
-                    "Bearer tokens need only 'api_token'; the 'custom' variant also "
-                    "needs 'api_token_template'."
+                    "Bearer needs 'api_token'; 'custom' also 'api_token_template'; "
+                    "'basic' also 'basic_username'; 'query' also 'query_param_name'. "
+                    "Extra parameters are set on the credential page."
                 )
             elif ct == CredentialType.FILE:
                 note = (

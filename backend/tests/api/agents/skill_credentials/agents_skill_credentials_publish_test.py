@@ -652,6 +652,7 @@ def test_template_drops_a_stored_copy_of_the_derived_secret(
         client, publisher_headers, credential_type="api_token",
         credential_data={
             "api_token": "publisher-private-token",
+            "api_token_type": "custom",
             "api_token_template": "Authorization: Bearer {TOKEN}",
             "http_header_value": "Bearer publisher-private-token",
         },

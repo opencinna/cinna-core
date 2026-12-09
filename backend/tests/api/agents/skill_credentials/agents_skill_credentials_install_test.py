@@ -535,7 +535,13 @@ def test_template_materialised_carries_non_private_fields(
     """
     pub, pub_headers = make_developer(client, superuser_token_headers)
     pub_agent, pub_env = make_agent_with_env(client, pub_headers, "Template-Publisher")
-    tmpl_cred = create_random_credential(client, pub_headers, credential_type="api_token")
+    tmpl_cred = create_random_credential(client, pub_headers, credential_type="api_token",
+        credential_data={
+            "api_token_type": "custom",
+            "api_token_template": "Authorization: Bearer {TOKEN}",
+            "api_token": "sk-test-token-789",
+        },
+    )
     update_credential(
         client, pub_headers, tmpl_cred["id"],
         service_uri="slot-template", allow_template_sharing=True,
@@ -576,7 +582,7 @@ def test_template_materialised_carries_non_private_fields(
 
     with_data = get_credential_with_data(client, b_headers, materialised_id)
     data = with_data["credential_data"]
-    assert data.get("api_token_type") == "bearer", (
+    assert data.get("api_token_type") == "custom", (
         "the non-private field must survive materialisation"
     )
     assert data.get("api_token_template") == "Authorization: Bearer {TOKEN}", (

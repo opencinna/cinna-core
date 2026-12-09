@@ -51,6 +51,7 @@ from app.services.bundles.publish_service import PublishService
 from app.services.catalog.catalog_access_service import BUNDLE
 from app.services.catalog.catalog_events import CatalogEvents
 from app.services.catalog.exceptions import CatalogError
+from app.services.credentials.api_token_auth import ApiTokenDataError
 from app.services.credentials.credentials_service import (
     CredentialsService,
     FileCredentialError,
@@ -598,6 +599,8 @@ async def update_setup_credential(
             owner_id=current_user.id,
             is_superuser=current_user.is_superuser,
         )
+    except ApiTokenDataError as e:
+        raise HTTPException(status_code=422, detail=e.message)
     except FileCredentialError as e:
         raise HTTPException(status_code=422, detail=e.code)
     except FileCredentialsTotalError as e:

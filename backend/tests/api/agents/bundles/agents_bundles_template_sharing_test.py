@@ -832,3 +832,103 @@ def test_republish_fails_when_template_flag_removed_but_override_kept(
         or "allow_template_sharing" in detail_lower
         or "ts-unflag-odoo" in detail_lower
     ), f"400 detail should reference template sharing; got: {detail}"
+
+
+def test_publish_api_token_template_blanks_secret_params_and_keeps_the_rest(
+    client: TestClient,
+    superuser_token_headers: dict[str, str],
+) -> None:
+    """api-credential-fields: an api_token template keeps non-secret params,
+    scheme inputs and the secret param's key/flag, but never a secret value.
+
+    1. Publisher's api_token credential: basic scheme, one plain and one
+       secret param; the token itself is a private field
+    2. Publish: template_data.params keeps ``email`` with its value, keeps
+       ``acct`` as ``{secret: true}`` with value ""
+    3. The secret value and the token appear nowhere in the revision
+    """
+    r = client.post(
+        f"{API}/credentials/",
+        headers=superuser_token_headers,
+        json={
+            "name": "ts-api-token-params",
+            "type": "api_token",
+            "allow_sharing": False,
+            "allow_template_sharing": True,
+            "template_private_fields": ["api_token"],
+            "credential_data": {
+                "api_token": "publisher-token-value",
+                "api_token_type": "basic",
+                "basic_username": "{param.email}",
+                "params": [
+                    {"key": "email", "value": "pub@org.com", "secret": False},
+                    {"key": "acct", "value": "publisher-secret-acct", "secret": True},
+                ],
+            },
+        },
+    )
+    assert r.status_code == 200, r.text
+    cred_id = r.json()["id"]
+
+    agent = create_agent_via_api(client, superuser_token_headers, name="TS-ApiTok-Agent")
+    drain_tasks()
+    _link_credential_to_agent(client, superuser_token_headers, agent["id"], cred_id)
+    revision = _publish(client, superuser_token_headers, agent["id"])
+
+    [spec] = revision["required_credential_specs"]
+    assert spec["provided_by"] == "template"
+    data = spec["template_data"]
+    assert data["api_token_type"] == "basic"
+    assert data["basic_username"] == "{param.email}"
+    assert data["params"] == [
+        {"key": "email", "value": "pub@org.com", "secret": False},
+        {"key": "acct", "value": "", "secret": True},
+    ]
+    assert "api_token" not in data
+    assert "publisher-secret-acct" not in str(revision)
+    assert "publisher-token-value" not in str(revision)
+
+
+def test_publish_api_token_template_drops_inputs_of_inactive_schemes(
+    client: TestClient,
+    superuser_token_headers: dict[str, str],
+) -> None:
+    """api-credential-fields: a credential switched from custom to bearer keeps
+    its stored ``api_token_template``, but the template must not ship it.
+
+    1. api_token credential: bearer scheme, stale custom template and basic
+       username and query name still stored
+    2. Publish: template_data has the scheme but none of the inactive inputs
+    """
+    r = client.post(
+        f"{API}/credentials/",
+        headers=superuser_token_headers,
+        json={
+            "name": "ts-api-token-inactive",
+            "type": "api_token",
+            "allow_sharing": False,
+            "allow_template_sharing": True,
+            "template_private_fields": ["api_token"],
+            "credential_data": {
+                "api_token": "publisher-token-value",
+                "api_token_type": "bearer",
+                "api_token_template": "X-Key: abc123",
+                "basic_username": "stale-user",
+                "query_param_name": "stale_q",
+            },
+        },
+    )
+    assert r.status_code == 200, r.text
+    cred_id = r.json()["id"]
+
+    agent = create_agent_via_api(client, superuser_token_headers, name="TS-ApiTokInactive")
+    drain_tasks()
+    _link_credential_to_agent(client, superuser_token_headers, agent["id"], cred_id)
+    revision = _publish(client, superuser_token_headers, agent["id"])
+
+    [spec] = revision["required_credential_specs"]
+    data = spec["template_data"]
+    assert data["api_token_type"] == "bearer"
+    for key in ("api_token_template", "basic_username", "query_param_name"):
+        assert key not in data, f"{key} of an inactive scheme shipped: {data}"
+    assert "abc123" not in str(revision)

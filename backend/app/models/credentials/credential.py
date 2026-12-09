@@ -139,10 +139,28 @@ class GmailOAuthData(SQLModel):
     scope: str | None = None
 
 
+class ApiTokenParam(SQLModel):
+    key: str  # ^[a-z][a-z0-9_]{0,39}$, unique within the credential
+    value: str = ""  # at most 4096 chars
+    secret: bool = False
+
+
 class ApiTokenData(SQLModel):
-    api_token_type: str  # "bearer" or "custom"
-    api_token_template: str = "Authorization: Bearer {TOKEN}"
+    """Reference shape of stored ``api_token`` data (not used for validation).
+
+    Validation and derivation live in
+    ``app.services.credentials.api_token_auth``.
+    """
+
+    api_token_type: str = "bearer"  # "bearer" | "custom" | "basic" | "query"
+    api_token_template: str = "Authorization: Bearer {TOKEN}"  # custom only
     api_token: str
+    basic_username: str | None = None  # basic only; "{param.<key>}" or a literal
+    query_param_name: str | None = None  # query only; ^[A-Za-z0-9_.\-]{1,64}$
+    params: list[ApiTokenParam] = []  # at most 20
+    # Server-owned, written by slot prefill:
+    # [{key, label, description?, required, secret, placeholder?}]
+    declared_fields: list[dict] | None = None
 
 
 class GoogleServiceAccountData(SQLModel):

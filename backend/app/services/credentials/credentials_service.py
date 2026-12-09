@@ -26,6 +26,7 @@ from app.core.ssh_key_utils import (
 )
 from app.models import Credential, Agent, AgentApiTokenKind, AgentEnvironment, AgentCredentialLink, CredentialCreate, CredentialUpdate, CredentialType, User
 from app.models.credentials.oauth_app import OAuthApp
+from app.services.credentials import api_token_auth
 from app.models.improvement.agent_improvement_request import (
     CAPABILITY_TITLE_MAX_CHARS,
     CAPABILITY_TITLE_MIN_CHARS,
@@ -138,7 +139,9 @@ class CredentialsService:
         "gmeet_oauth_readonly": ["access_token", "refresh_token"],
         "gtasks_oauth": ["access_token", "refresh_token"],
         "oauth2_app": ["access_token", "refresh_token"],
-        "api_token": ["http_header_value"],
+        # api_token: secret param values (params[k] for k in secret_param_keys)
+        # are redacted too, in redact_credential_data.
+        "api_token": ["http_header_value", "http_query_value"],
         "google_service_account": ["private_key", "private_key_id"],
         # ssh_key: belt-and-suspenders — these fields are already stripped by the
         # AGENT_ENV_ALLOWED_FIELDS whitelist below, but redaction protects us if a
@@ -170,8 +173,19 @@ class CredentialsService:
         # the ready-to-use header pair. Every entry, whatever its type, also
         # carries a TOP-LEVEL service_uri (and is_placeholder) outside
         # credential_data, which this whitelist never filters; this in-data copy
-        # stays for scripts written against it.
-        "api_token": ["http_header_name", "http_header_value", "service_uri"],
+        # stays for scripts written against it. The rest is the derived payload
+        # of api_token_auth.derive (declared_fields and the raw stored inputs
+        # are never delivered).
+        "api_token": [
+            "http_header_name",
+            "http_header_value",
+            "http_query_name",
+            "http_query_value",
+            "auth_scheme",
+            "service_uri",
+            "params",
+            "secret_param_keys",
+        ],
         "google_service_account": ["file_path", "project_id", "client_email"],
 
         # OAuth credentials: Only expose access token and metadata
@@ -508,56 +522,18 @@ class CredentialsService:
     @staticmethod
     def _process_api_token_credential(credential_data: dict) -> dict:
         """
-        Process API Token credential to generate ready-to-use HTTP header fields.
+        Derive the env-bound payload of an ``api_token`` credential.
 
-        Converts:
-            {
-                "api_token_type": "bearer" | "custom",
-                "api_token_template": "Authorization: Bearer {TOKEN}",  # if custom
-                "api_token": "secret_token"
-            }
-
-        To:
-            {
-                "http_header_name": "Authorization",
-                "http_header_value": "Bearer secret_token"
-            }
-
-        Args:
-            credential_data: Raw credential data with template fields
-
-        Returns:
-            Processed credential data with http_header_name and http_header_value
+        A thin wrapper over ``api_token_auth.derive``: stored inputs
+        (``api_token``, ``api_token_type``, ``api_token_template``,
+        ``basic_username``, ``query_param_name``, ``params``) become
+        ``http_header_name`` / ``http_header_value``, ``http_query_name`` /
+        ``http_query_value``, ``auth_scheme``, ``params`` (``{key: value}``)
+        and ``secret_param_keys``. Bearer and custom header pairs are
+        unchanged from the pre-params derivation; ``service_uri`` is added by
+        ``credential_to_env_dict``.
         """
-        api_token_type = credential_data.get("api_token_type", "bearer")
-        api_token = credential_data.get("api_token", "")
-
-        if api_token_type == "bearer":
-            # Default bearer token
-            return {
-                "http_header_name": "Authorization",
-                "http_header_value": f"Bearer {api_token}"
-            }
-        else:
-            # Custom template
-            template = credential_data.get("api_token_template", "Authorization: Bearer {TOKEN}")
-
-            # Replace {TOKEN} placeholder with actual token
-            header_string = template.replace("{TOKEN}", api_token)
-
-            # Parse header name and value
-            if ":" in header_string:
-                header_name, header_value = header_string.split(":", 1)
-                return {
-                    "http_header_name": header_name.strip(),
-                    "http_header_value": header_value.strip()
-                }
-            else:
-                # Fallback: treat the whole string as header value with Authorization header
-                return {
-                    "http_header_name": "Authorization",
-                    "http_header_value": header_string
-                }
+        return api_token_auth.derive(credential_data)
 
     @staticmethod
     def validate_service_account_json(credential_data: dict) -> None:
@@ -1025,6 +1001,14 @@ class CredentialsService:
             if field in redacted and redacted[field]:
                 # Only redact if the field has an actual value (not empty string, not None)
                 redacted[field] = "***REDACTED***"
+
+        # api_token: secret param values are masked; non-secret params stay in
+        # clear so the agent knows them.
+        if credential_type == "api_token" and isinstance(redacted.get("params"), dict):
+            secret_keys = redacted.get("secret_param_keys") or []
+            for key in secret_keys:
+                if redacted["params"].get(key):
+                    redacted["params"][key] = "***REDACTED***"
 
         return redacted
 
@@ -1785,6 +1769,31 @@ If you need credentials for integrations (email, APIs, databases), ask the user 
                 lines.append("        break")
                 lines.append("```")
                 lines.append("")
+                lines.append(
+                    "`auth_scheme` is `bearer`, `custom`, `basic` or `query`. The "
+                    "header pair above works for bearer, custom and basic; a "
+                    "`query` credential has no header (`http_header_name` is null) "
+                    "and sends `http_query_name`=`http_query_value` as a URL query "
+                    "parameter instead. Extra parameters (an account email, a "
+                    "tenant id, a second secret) are in `params` as `{key: value}`; "
+                    "`secret_param_keys` names the ones to keep out of logs."
+                )
+                lines.append("")
+                slot = cred.get("service_uri")
+                if slot:
+                    lines.append(
+                        "With the slot helpers (environments built since they "
+                        "shipped), one call covers every scheme:"
+                    )
+                    lines.append("")
+                    lines.append("```python")
+                    lines.append("from core.cinna_api import credentials")
+                    lines.append("")
+                    lines.append(f"auth = credentials.api_token_auth({slot!r})  # {{'headers': {{...}}, 'query': {{...}}}}")
+                    lines.append("response = requests.get('https://api.example.com/endpoint', headers=auth['headers'], params=auth['query'])")
+                    lines.append(f"# value = credentials.credential_param({slot!r}, '<key>')  # one extra parameter")
+                    lines.append("```")
+                    lines.append("")
             elif cred_type == "agent_api" and cred.get("unavailable_reason"):
                 lines.append(f"### Agent API Key: {cred_name}")
                 lines.append(f"**ID**: `{cred_id}`")
@@ -2461,6 +2470,16 @@ If you need credentials for integrations (email, APIs, databases), ask the user 
             credential_data = CredentialsService.prepare_file_credential_data(
                 credential_data, None
             )
+        if credential_in.type == CredentialType.API_TOKEN and credential_data:
+            # Server-owned keys (declared_fields) are written only by slot
+            # prefill; a posted copy is dropped. Raises ApiTokenDataError.
+            credential_data = api_token_auth.validate_api_token_data(
+                {
+                    k: v
+                    for k, v in credential_data.items()
+                    if k not in api_token_auth.SERVER_OWNED_KEYS
+                }
+            )
         encrypted_data = encrypt_field(json.dumps(credential_data))
 
         template_private_fields = list(credential_in.template_private_fields or [])
@@ -2759,6 +2778,16 @@ If you need credentials for integrations (email, APIs, databases), ask the user 
                         new_size=data_payload["size"],
                         stored_size=CredentialsService.file_credential_size(stored_file),
                     )
+            # api_token: validate and normalise after the server-owned
+            # carry-forward, so placeholders in the template may name a
+            # declared field. Raises ApiTokenDataError before anything is
+            # written.
+            if (
+                credential.type == CredentialType.API_TOKEN
+                and isinstance(data_payload, dict)
+                and data_payload
+            ):
+                data_payload = api_token_auth.validate_api_token_data(data_payload)
             encrypted_data = encrypt_field(json.dumps(data_payload))
             update_dict.pop("credential_data")
             credential.encrypted_data = encrypted_data
@@ -4207,7 +4236,7 @@ If you need credentials for integrations (email, APIs, databases), ask the user 
 
     # Credential types whose blob holds server-owned fields a generic update
     # must preserve (see apply_server_owned_fields).
-    SERVER_OWNED_FIELD_TYPES = OAUTH_CREDENTIAL_TYPES | {"mcp_provider"}
+    SERVER_OWNED_FIELD_TYPES = OAUTH_CREDENTIAL_TYPES | {"mcp_provider", "api_token"}
 
     @staticmethod
     def _server_owned_fields(
@@ -4227,10 +4256,14 @@ If you need credentials for integrations (email, APIs, databases), ask the user 
           it, since the DCR client is registered with the old endpoint's
           authorization server and the tokens are bound to the old resource.
           In both cases nothing is carried and the user re-authorizes.
+        - ``api_token``: ``declared_fields`` (written by slot prefill; the edit
+          form and the completeness check read it, users never type it).
         - Anything else: nothing.
         """
         if credential_type in CredentialsService.OAUTH_CREDENTIAL_TYPES:
             return stored.keys()
+        if credential_type == "api_token":
+            return api_token_auth.SERVER_OWNED_KEYS
         if credential_type == "mcp_provider":
             if CredentialsService._mcp_provider_oauth_state_kept(stored, payload):
                 return CredentialsService.MCP_PROVIDER_OAUTH_FIELDS
@@ -4288,9 +4321,22 @@ If you need credentials for integrations (email, APIs, databases), ask the user 
 
         ``oauth2_app``: the blob is wholly server-owned, so the stored blob is
         returned as is and posted keys are dropped (users cannot inject tokens).
+
+        ``api_token``: ``declared_fields`` is carried from ``stored``; a posted
+        copy is always dropped.
         """
         if credential_type == "oauth2_app":
             return dict(stored)
+        if credential_type == "api_token":
+            # Stored wins, and a posted copy is dropped even when nothing is
+            # stored: only slot prefill writes declared_fields.
+            owned = CredentialsService._server_owned_fields(
+                credential_type, stored, payload
+            )
+            return {
+                **{k: v for k, v in payload.items() if k not in owned},
+                **{field: stored[field] for field in owned if field in stored},
+            }
         is_dcr_provider = (
             credential_type == "mcp_provider"
             and stored.get("auth_mode") == "oauth_dcr"
@@ -4340,7 +4386,7 @@ If you need credentials for integrations (email, APIs, databases), ask the user 
         "gmeet_oauth_readonly": ["access_token"],
         "gtasks_oauth": ["access_token"],
         "oauth2_app": ["access_token"],
-        "api_token": ["api_token"],  # Base requirement; api_token_template required only for custom type
+        "api_token": ["api_token"],  # Base requirement; per-scheme inputs and declared fields in api_token_auth.missing_fields
         "google_service_account": ["type", "project_id", "private_key", "client_email"],
         "ssh_key": ["public_key", "private_key", "fingerprint", "key_type"],
         "file": ["filename", "content_base64"],
@@ -4368,11 +4414,14 @@ If you need credentials for integrations (email, APIs, databases), ask the user 
             # Unknown credential type - assume complete if it has any data
             return "complete" if credential_data else "incomplete"
 
-        # Special handling for api_token: custom type requires api_token_template
+        # api_token: the scheme's own input (template / basic_username /
+        # query_param_name) and every required declared field must be filled.
         if credential_type == "api_token":
-            api_token_type = credential_data.get("api_token_type", "bearer")
-            if api_token_type == "custom":
-                required_fields = ["api_token", "api_token_template"]
+            return (
+                "incomplete"
+                if api_token_auth.missing_fields(credential_data)
+                else "complete"
+            )
 
         for field in required_fields:
             value = credential_data.get(field)
