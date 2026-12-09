@@ -781,9 +781,11 @@ both lists. The `sync-*` conformance cases pin `errors: []`, plus no warnings fo
 `sync-valid*`: desktop's validator has no `sync` check.
 `test_local_kit_conformance.py` asserts kit.py's warnings over the same files.
 
-Known gap: a v3 git export or bundle update snapshot lacks the root manifest, and
-`workspace_copy._prune_stale_bundle_content` deletes it from the cloud workspace,
-which resets the scope to the defaults.
+On a cloud agent the section lives in the workspace's `cinna-agent.json`. Core
+keeps that file and its `sync` section across bundle updates and git pulls, and a
+v3 git export writes the workspace's `sync` into the remote manifest; see
+[Agent Bundles tech](../../agents/agent_bundles/agent_bundles_tech.md) and
+[Git versioning tech, tree v3](../../agents/agent_git_versioning/agent_git_versioning_tech.md).
 
 ### Contract 1.1.0 — the `skills` role
 

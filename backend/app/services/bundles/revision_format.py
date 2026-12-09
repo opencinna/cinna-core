@@ -44,6 +44,7 @@ from __future__ import annotations
 
 import copy
 import functools
+import hashlib
 import json
 import logging
 import re
@@ -56,6 +57,7 @@ from typing import TYPE_CHECKING, Literal, NamedTuple
 
 from app.services.environments.workspace_classification import (
     BUNDLE_EXCLUDED_TOPLEVEL,
+    KIT_MANIFEST_FILENAME,
     NESTED_EXCLUDED_DIRS,
     NESTED_EXCLUDED_FILE_GLOBS,
     PLUGIN_DERIVED_FILES,
@@ -90,8 +92,10 @@ GIT_MANIFEST_FILENAME = "cinna.agent.json"
 # Reader dispatch order: bundle filename first, then the git filename.
 _MANIFEST_FILENAMES = (BUNDLE_MANIFEST_FILENAME, GIT_MANIFEST_FILENAME)
 
-# Tree v3: the kit agent folder manifest, at the tree root.
-KIT_MANIFEST_FILENAME = "cinna-agent.json"
+# Tree v3: the kit agent folder manifest, at the tree root
+# (``KIT_MANIFEST_FILENAME``, imported above and re-exported from here).
+# Keys a v3 view leaves out of the workspace copy of that manifest.
+_KIT_TREE_ONLY_KEYS = ("bundle",)
 
 # Marker on a v2 manifest read from (or persisted for) a tree v3, kept outside
 # ``metadata`` so no settings diff or restore ever reads it. The workspace diff
@@ -372,8 +376,18 @@ class RevisionFormat:
 
         dest_workspace.mkdir(parents=True, exist_ok=True, mode=0o755)
         # The root manifest is metadata (it becomes the v2 manifest below), the
-        # way ``cinna.agent.json`` sits outside a v2 tree's ``workspace/``.
+        # way ``cinna.agent.json`` sits outside a v2 tree's ``workspace/``. The
+        # workspace still gets a copy without ``bundle``: it is the agent's own
+        # manifest (live-sync scope, id, slug), which an apply merges into the
+        # workspace's existing one instead of replacing it.
         _copy_importable(src, dest_workspace, excludes, skip={KIT_MANIFEST_FILENAME})
+        workspace_kit = {
+            k: v for k, v in kit_manifest.items() if k not in _KIT_TREE_ONLY_KEYS
+        }
+        (dest_workspace / KIT_MANIFEST_FILENAME).write_text(
+            json.dumps(workspace_kit, indent=2, ensure_ascii=False) + "\n",
+            encoding="utf-8",
+        )
 
         bundle = kit_manifest.get("bundle")
         manifest: dict = copy.deepcopy(bundle) if isinstance(bundle, dict) else {}
@@ -417,19 +431,66 @@ class RevisionFormat:
     def project_v3_view(workspace: Path) -> None:
         """Reduce a captured workspace (in place) to what a tree v3 carries.
 
-        Deletes every path ``cloud_import_excludes`` drops and the root
-        ``cinna-agent.json`` — exactly what :meth:`read_v3_tree` leaves out —
-        so a live capture compares equal to a v3 baseline. Only ever call it on
-        a temporary copy, never on an env workspace.
+        Deletes every path ``cloud_import_excludes`` drops — exactly what
+        :meth:`read_v3_tree` leaves out — so a live capture compares equal to a
+        v3 baseline. The root ``cinna-agent.json`` stays: both sides carry one,
+        and the caller compares only its ``sync`` section
+        (:meth:`project_kit_manifest_hashes`). Only ever call it on a temporary
+        copy, never on an env workspace.
         """
         excludes = _cloud_import_excludes(_kit_layout())
         doomed = [workspace / rel for rel in _excluded_paths(workspace, excludes)]
-        doomed.append(workspace / KIT_MANIFEST_FILENAME)
         for path in doomed:
             if path.is_dir() and not path.is_symlink():
                 shutil.rmtree(path, ignore_errors=True)
             elif path.exists() or path.is_symlink():
                 path.unlink(missing_ok=True)
+
+    @staticmethod
+    def project_kit_manifest_hashes(
+        live_files: dict[str, str],
+        live_workspace: Path,
+        baseline_files: dict[str, str],
+        baseline_workspace: Path,
+    ) -> None:
+        """Reduce the root ``cinna-agent.json`` entry of two v3 file-hash maps
+        (in place) to what an export writes from it: its ``sync`` section.
+
+        The export takes only ``sync`` from the workspace manifest
+        (:meth:`with_workspace_sync`); every other key comes from the remote or
+        the agent, so comparing them would leave the agent dirty for good. Each
+        side keeps an entry only when its manifest has a ``sync`` key. A live
+        workspace without a readable manifest has no say (the export keeps the
+        remote's section), so neither side keeps an entry then.
+        """
+        live_files.pop(KIT_MANIFEST_FILENAME, None)
+        baseline_files.pop(KIT_MANIFEST_FILENAME, None)
+        live_kit = load_kit_manifest_file(live_workspace / KIT_MANIFEST_FILENAME)
+        if live_kit is None:
+            return
+        baseline_kit = load_kit_manifest_file(baseline_workspace / KIT_MANIFEST_FILENAME)
+        for files, kit in ((live_files, live_kit), (baseline_files, baseline_kit)):
+            if kit is not None and "sync" in kit:
+                body = json.dumps(kit["sync"], sort_keys=True, default=str)
+                files[KIT_MANIFEST_FILENAME] = hashlib.sha256(
+                    body.encode("utf-8")
+                ).hexdigest()
+
+    @staticmethod
+    def with_workspace_sync(
+        kit_manifest: dict | None, workspace_kit: dict | None
+    ) -> dict | None:
+        """``kit_manifest`` with its ``sync`` section taken from the workspace's
+        manifest: set when the workspace has one, dropped when the workspace
+        manifest has none. Unchanged when the workspace has no manifest."""
+        if kit_manifest is None or workspace_kit is None:
+            return kit_manifest
+        merged = dict(kit_manifest)
+        if "sync" in workspace_kit:
+            merged["sync"] = copy.deepcopy(workspace_kit["sync"])
+        else:
+            merged.pop("sync", None)
+        return merged
 
     @staticmethod
     def write_v3_tree(
@@ -601,6 +662,18 @@ def _kit_agent_gitignore() -> str:
         return path.read_text(encoding="utf-8")
     except OSError as exc:
         raise RevisionFormatError(f"Kit agent gitignore {path} is missing: {exc}") from exc
+
+
+def load_kit_manifest_file(path: Path) -> dict | None:
+    """``path`` parsed as a JSON object; ``None`` when absent, a symlink,
+    unreadable or not an object."""
+    if not path.is_file() or path.is_symlink():
+        return None
+    try:
+        loaded = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+        return None
+    return loaded if isinstance(loaded, dict) else None
 
 
 def _load_kit_manifest(src: Path) -> dict:

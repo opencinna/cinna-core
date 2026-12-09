@@ -120,13 +120,17 @@ def _push(
     *,
     flag: bool,
     remote_sha: str,
+    new_sha: str = _SHA_V2,
 ) -> tuple[dict, set[str]]:
-    """Push with git mocked; return (response json, files the exporter wrote)."""
+    """Push with git mocked; return (response json, files the exporter wrote).
+
+    The push only records a new baseline when ``new_sha`` differs from
+    ``remote_sha`` (otherwise the tree counts as unchanged)."""
     captured: dict[str, set[str]] = {}
 
     def _capture(*_a, **_k):
         captured["files"] = _list_tree(clone_dir)
-        return _SHA_V2
+        return new_sha
 
     with (
         patch.object(settings, "GIT_EXPORT_TREE_V3", flag),
@@ -418,3 +422,211 @@ def test_v3_export_with_empty_or_many_example_prompts_is_not_settings_dirty(
         tree={"docs": {"workflow.md": "# Workflow"}},
         example_prompts=[f"prompt {i}" for i in range(25)],
     )
+
+
+# ── The workspace kit manifest (live-sync scope, kit contract 1.38.0) ──────────
+
+_LOCAL_SYNC = {"auto": ["app-data/memory/"], "on_request": ["files/archive/"]}
+_REMOTE_SYNC = {"auto": ["app-data/remote-scope/"]}
+_LOCAL_KIT_ID = "99999999-8888-4777-8666-555555555555"
+_SHA_V3 = "c" * 40
+_SHA_V4 = "d" * 40
+
+
+def _env_workspace(client: TestClient, headers: dict, agent_id: str) -> Path:
+    agent = client.get(f"{API}/agents/{agent_id}", headers=headers).json()
+    return (
+        Path(settings.ENV_INSTANCES_DIR)
+        / str(agent["active_environment_id"])
+        / "app"
+        / "workspace"
+    )
+
+
+def _write_workspace_kit(ws: Path, **fields) -> None:
+    kit = {
+        "contract_version": "1.38.0",
+        "id": _LOCAL_KIT_ID,
+        "name": "Local name",
+        "slug": "local-slug",
+        "description": "Local description",
+    }
+    kit.update(fields)
+    ws.mkdir(parents=True, exist_ok=True)
+    (ws / "cinna-agent.json").write_text(json.dumps(kit))
+
+
+def _pull(client: TestClient, headers: dict, agent_id: str, clone: Path, sha: str) -> None:
+    with (
+        patch(_LS_REMOTE, return_value=sha),
+        patch(_CLONE_CTX, _fake_clone_ctx(clone, sha)),
+        patch(_GET_HASH, return_value=sha),
+    ):
+        r = client.post(_git_pull_url(agent_id), headers=headers)
+    assert r.status_code == 200, r.text
+
+
+def _checkout_v3_with_remote_sync(
+    client: TestClient, headers: dict, clone_dir: Path, bundle_id: str
+) -> tuple[str, Path]:
+    """Checkout a v3 tree whose kit manifest has a sync section, then pull the
+    same tree at ``_SHA_V2`` so the env workspace holds it (the test env is never
+    built, so checkout alone seeds nothing). Returns ``(agent_id, workspace)``."""
+    _make_v3_tree(clone_dir, bundle_id, extra_kit={"sync": _REMOTE_SYNC})
+    result = _do_checkout(
+        client, headers, clone_dir=clone_dir, sha=_SHA_V1,
+        repo_url=f"https://github.com/example/{bundle_id}.git",
+    )
+    agent_id = result["agent"]["id"]
+    ws = _env_workspace(client, headers, agent_id)
+    ws.mkdir(parents=True, exist_ok=True)
+    _pull(client, headers, agent_id, clone_dir, _SHA_V2)
+    return agent_id, ws
+
+
+def test_v3_pull_keeps_the_workspace_kit_manifest_and_its_sync_section(
+    client: TestClient,
+    superuser_token_headers: dict[str, str],
+    tmp_path: Path,
+) -> None:
+    """
+    A v3 pull merges the remote's kit manifest into the workspace's own:
+      1. A workspace without a kit manifest gets the remote's (minus ``bundle``)
+      2. The developer's sync section and id survive a pull; the remote's other
+         keys (description, slug, ...) are taken
+    """
+    headers = superuser_token_headers
+    bundle_id = f"io.test.git.v3sync.{random_lower_string()[:6]}"
+
+    # ── Phase 1: the remote's manifest arrives ───────────────────────────────
+    agent_id, ws = _checkout_v3_with_remote_sync(
+        client, headers, tmp_path / "v1", bundle_id
+    )
+    seeded = json.loads((ws / "cinna-agent.json").read_text())
+    assert seeded["id"] == _KIT_ID
+    assert seeded["sync"] == _REMOTE_SYNC
+    assert "bundle" not in seeded
+
+    # ── Phase 2: local sync + id survive a pull ──────────────────────────────
+    _write_workspace_kit(ws, sync=_LOCAL_SYNC)
+    v2_dir = tmp_path / "v2"
+    _make_v3_tree(
+        v2_dir, bundle_id, description="Edited upstream",
+        extra_kit={"sync": _REMOTE_SYNC},
+    )
+    _pull(client, headers, agent_id, v2_dir, _SHA_V1)
+    kit = json.loads((ws / "cinna-agent.json").read_text())
+    assert kit["sync"] == _LOCAL_SYNC
+    assert kit["id"] == _LOCAL_KIT_ID
+    assert kit["description"] == "Edited upstream"
+    assert kit["slug"] == "shared-v3-agent"
+    assert "bundle" not in kit
+
+
+def test_v3_workspace_sync_edits_are_dirty_and_reach_git(
+    client: TestClient,
+    superuser_token_headers: dict[str, str],
+    tmp_path: Path,
+) -> None:
+    """
+    The workspace's sync section is what a v3 export writes:
+      1. Right after a pull nothing is dirty
+      2. Editing the workspace sync section is a workspace change (other
+         manifest keys are not compared)
+      3. A push writes the workspace's sync over the remote's; id stays the remote's
+      4. After the push nothing is dirty
+      5. Removing the section locally is a change, and the push drops it in git
+    """
+    headers = superuser_token_headers
+    bundle_id = f"io.test.git.v3push.{random_lower_string()[:6]}"
+    clone_dir = tmp_path / "remote"
+    agent_id, ws = _checkout_v3_with_remote_sync(client, headers, clone_dir, bundle_id)
+
+    # ── Phase 1: clean after the pull ────────────────────────────────────────
+    dirty = client.get(_git_dirty_url(agent_id), headers=headers).json()
+    assert dirty["has_env"] is True, dirty
+    assert dirty["workspace_dirty"] is False, dirty
+
+    # ── Phase 2: only a sync edit is a workspace change ──────────────────────
+    kit = json.loads((ws / "cinna-agent.json").read_text())
+    kit["description"] = "Workspace-only description edit"
+    (ws / "cinna-agent.json").write_text(json.dumps(kit))
+    dirty = client.get(_git_dirty_url(agent_id), headers=headers).json()
+    assert dirty["workspace_dirty"] is False, dirty
+    kit["sync"] = _LOCAL_SYNC
+    (ws / "cinna-agent.json").write_text(json.dumps(kit))
+    dirty = client.get(_git_dirty_url(agent_id), headers=headers).json()
+    assert dirty["workspace_dirty"] is True, dirty
+    status = client.get(_git_status_url(agent_id), headers=headers).json()
+    assert status["file_changes"] == [
+        {"path": "cinna-agent.json", "change_type": "modified"}
+    ], status
+
+    # ── Phase 3: the push carries the workspace's sync ───────────────────────
+    _push(
+        client, headers, agent_id, clone_dir,
+        flag=False, remote_sha=_SHA_V2, new_sha=_SHA_V3,
+    )
+    pushed = json.loads((clone_dir / "cinna-agent.json").read_text())
+    assert pushed["sync"] == _LOCAL_SYNC
+    assert pushed["id"] == _KIT_ID
+    # Only sync travels from the workspace manifest; the description is the agent's.
+    assert pushed["description"] == "A shared v3 agent"
+
+    # ── Phase 4: clean after the push ────────────────────────────────────────
+    dirty = client.get(_git_dirty_url(agent_id), headers=headers).json()
+    assert dirty["workspace_dirty"] is False, dirty
+    status = client.get(_git_status_url(agent_id), headers=headers).json()
+    assert status["file_changes"] == [], status
+
+    # ── Phase 5: removing the section locally ────────────────────────────────
+    kit.pop("sync")
+    (ws / "cinna-agent.json").write_text(json.dumps(kit))
+    status = client.get(_git_status_url(agent_id), headers=headers).json()
+    assert status["file_changes"] == [
+        {"path": "cinna-agent.json", "change_type": "deleted"}
+    ], status
+    _push(
+        client, headers, agent_id, clone_dir,
+        flag=False, remote_sha=_SHA_V3, new_sha=_SHA_V4,
+    )
+    assert "sync" not in json.loads((clone_dir / "cinna-agent.json").read_text())
+    dirty = client.get(_git_dirty_url(agent_id), headers=headers).json()
+    assert dirty["workspace_dirty"] is False, dirty
+
+
+def test_v3_baseline_without_workspace_kit_manifest_is_recorded_by_an_unchanged_commit(
+    client: TestClient,
+    superuser_token_headers: dict[str, str],
+    tmp_path: Path,
+) -> None:
+    """
+    A v3 baseline saved before the view carried the workspace kit manifest:
+      1. With a live sync section equal to the remote's, cinna-agent.json reads added
+      2. A commit whose git tree is unchanged (new sha == remote head) still
+         re-records the baseline, so the agent is clean afterwards
+    """
+    headers = superuser_token_headers
+    bundle_id = f"io.test.git.v3legacy.{random_lower_string()[:6]}"
+    clone_dir = tmp_path / "remote"
+    agent_id, ws = _checkout_v3_with_remote_sync(client, headers, clone_dir, bundle_id)
+    assert json.loads((ws / "cinna-agent.json").read_text())["sync"] == _REMOTE_SYNC
+
+    # ── Phase 1: simulate the legacy baseline ────────────────────────────────
+    storage = Path(settings.BUNDLE_STORAGE_DIR) / bundle_id
+    latest = max((p for p in storage.iterdir() if p.name.isdigit()), key=lambda p: int(p.name))
+    (latest / "workspace" / "cinna-agent.json").unlink()
+    status = client.get(_git_status_url(agent_id), headers=headers).json()
+    assert status["file_changes"] == [
+        {"path": "cinna-agent.json", "change_type": "added"}
+    ], status
+
+    # ── Phase 2: an unchanged-tree commit re-records the baseline ────────────
+    _push(
+        client, headers, agent_id, clone_dir,
+        flag=False, remote_sha=_SHA_V2, new_sha=_SHA_V2,
+    )
+    dirty = client.get(_git_dirty_url(agent_id), headers=headers).json()
+    assert dirty["workspace_dirty"] is False, dirty
+    status = client.get(_git_status_url(agent_id), headers=headers).json()
+    assert status["file_changes"] == [], status

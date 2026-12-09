@@ -667,6 +667,8 @@ The consumer reader dispatches on layout shape: when `snapshot_path/workspace/` 
 
 `replace_bundle_content` additionally runs a prune pass on v2 snapshots: any install-workspace top-level entry that is not in the new snapshot, not in `BUNDLE_EXCLUDED_TOPLEVEL`, not runtime-denylisted, and not `plugins/` is removed. This implements the "snapshot is authoritative for bundle-owned top-level entries" rule (D5). The prune pass is best-effort per entry — a failed removal is logged and does not abort the update.
 
+**The workspace's `cinna-agent.json` survives every apply** (catalog apply-update and git pull, v1 and v2 snapshots). It is the agent's own kit manifest: its `sync` section is the live-sync scope (kit contract 1.38.0) and its `id` is what dashboard component refs and desktop trust know the agent by. `replace_bundle_content` reads the local file before the seed pass and `_keep_workspace_kit_manifest` puts it back afterwards: a snapshot without a manifest (or with an unreadable one) leaves the local file byte for byte; a snapshot with one wins for every key except `_WORKSPACE_OWNED_KIT_KEYS` (`sync`, `id`), which keep the local value when the local manifest holds the key. A local file that is not a JSON object loses to the incoming one; with no local file the incoming one is copied as before. `KIT_MANIFEST_FILENAME` lives in `workspace_classification` (re-exported by `revision_format`).
+
 ## Frontend Components
 
 ### Catalog

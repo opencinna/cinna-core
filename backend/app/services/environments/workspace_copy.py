@@ -19,6 +19,7 @@ Snapshot layouts (see ``workspace_classification.snapshot_layout``):
 ``plugins/`` is always **merged** (never delete-swept) so a consumer's own
 ``source=marketplace`` plugin dirs survive a bundle update.
 """
+import json
 import logging
 import shutil
 from pathlib import Path
@@ -27,6 +28,7 @@ from uuid import UUID
 from app.core.config import settings
 from app.services.environments.workspace_classification import (
     BUNDLE_EXCLUDED_TOPLEVEL,
+    KIT_MANIFEST_FILENAME,
     PLUGIN_DERIVED_FILES,
     PLUGINS_DIRNAME,
     WORKSPACE_ROOT_REL,
@@ -54,6 +56,13 @@ _V1_FLAT_FILES: tuple[tuple[str, str], ...] = (
     ("workspace_requirements.txt", f"{WORKSPACE_ROOT_REL}/workspace_requirements.txt"),
     ("workspace_system_packages.txt", f"{WORKSPACE_ROOT_REL}/workspace_system_packages.txt"),
 )
+
+
+# Keys of the workspace's ``cinna-agent.json`` that belong to the agent, not
+# to the revision: ``sync`` is the developer's live-sync scope, ``id`` is what
+# other readers (dashboard component refs, desktop trust) know the agent by.
+# An apply keeps the local value of each key the local manifest holds.
+_WORKSPACE_OWNED_KIT_KEYS = ("sync", "id")
 
 
 def copy_env_to_env(
@@ -272,6 +281,10 @@ def replace_bundle_content(snapshot_path: Path, env_id: UUID) -> None:
 
     Pruning is best-effort per entry (a failed removal is logged, not raised)
     so one bad entry can't abort the whole update.
+
+    The workspace's ``cinna-agent.json`` survives: a snapshot without one
+    leaves it as it was, a snapshot with one is merged into it (see
+    :func:`_keep_workspace_kit_manifest`).
     """
     instances_dir = Path(settings.ENV_INSTANCES_DIR)
     dst_root = instances_dir / str(env_id)
@@ -282,12 +295,69 @@ def replace_bundle_content(snapshot_path: Path, env_id: UUID) -> None:
         logger.warning("Bundle snapshot path missing: %s", snapshot_path)
         return
 
+    kit_path = dst_root / WORKSPACE_ROOT_REL / KIT_MANIFEST_FILENAME
+    local_kit = _read_regular_file(kit_path)
+
     _seed_overwrite_pass(snapshot_path, dst_root)
+    if snapshot_layout(snapshot_path) == "v2_workspace":
+        _prune_stale_bundle_content(snapshot_path / "workspace", dst_root)
+    # else legacy: no prune
 
-    if snapshot_layout(snapshot_path) != "v2_workspace":
-        return  # legacy: no prune
+    if local_kit is not None:
+        _keep_workspace_kit_manifest(kit_path, local_kit)
 
-    _prune_stale_bundle_content(snapshot_path / "workspace", dst_root)
+
+def _read_regular_file(path: Path) -> bytes | None:
+    if not path.is_file() or path.is_symlink():
+        return None
+    try:
+        return path.read_bytes()
+    except OSError:
+        return None
+
+
+def _parse_json_object(raw: bytes | None) -> dict | None:
+    if raw is None:
+        return None
+    try:
+        loaded = json.loads(raw.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError):
+        return None
+    return loaded if isinstance(loaded, dict) else None
+
+
+def _keep_workspace_kit_manifest(kit_path: Path, local_raw: bytes) -> None:
+    """Put the workspace's own ``cinna-agent.json`` back after an apply.
+
+    * The snapshot shipped none (or an unreadable one): the local file is
+      restored byte for byte.
+    * The snapshot shipped one: the incoming manifest wins, except for the
+      :data:`_WORKSPACE_OWNED_KIT_KEYS` the local manifest holds.
+    * The local file is not a JSON object: the incoming one is kept as is.
+    """
+    incoming_raw = _read_regular_file(kit_path)
+    if incoming_raw == local_raw:
+        return
+    incoming = _parse_json_object(incoming_raw)
+    try:
+        if incoming is None:
+            if kit_path.is_symlink() or kit_path.is_dir():
+                logger.warning("Not restoring %s over a non-file entry", kit_path)
+                return
+            kit_path.write_bytes(local_raw)
+            return
+        local = _parse_json_object(local_raw)
+        if local is None:
+            return
+        merged = dict(incoming)
+        for key in _WORKSPACE_OWNED_KIT_KEYS:
+            if key in local:
+                merged[key] = local[key]
+        kit_path.write_text(
+            json.dumps(merged, indent=2, ensure_ascii=False) + "\n", encoding="utf-8"
+        )
+    except OSError as e:
+        logger.error("Failed to keep the workspace %s: %s", KIT_MANIFEST_FILENAME, e)
 
 
 def _prune_stale_bundle_content(snapshot_workspace: Path, dst_root: Path) -> None:

@@ -547,6 +547,11 @@ def test_read_v3_tree_applies_excludes_and_reads_prompts_from_files(
     # The source clone is never mutated.
     assert (src / "AGENTS.md").is_file()
     assert (src / "credentials" / ".env").is_file()
+    # The workspace gets the kit manifest as its own, without the bundle block.
+    workspace_kit = json.loads((dest / "cinna-agent.json").read_text())
+    assert workspace_kit["id"] == _V3_KIT_ID
+    assert workspace_kit["prompts"]["workflow"] == "docs/WORKFLOW_PROMPT.md"
+    assert "bundle" not in workspace_kit
 
 
 def test_read_v3_tree_without_bundle_block_has_no_bundle_id(tmp_path: Path) -> None:
@@ -806,3 +811,53 @@ def test_v3_write_preserves_a_custom_prompts_map(tmp_path: Path) -> None:
     assert (dest / "prompts" / "main.md").read_text() == "WF text"
     back = RevisionFormat.read_v3_tree(dest, tmp_path / "view" / "workspace")
     assert back["prompts"]["workflow"] == "WF text"
+
+
+def test_project_kit_manifest_hashes_compares_only_the_sync_section(
+    tmp_path: Path,
+) -> None:
+    """The v3 dirty check reduces the root kit manifest to its ``sync`` section;
+    a workspace without a manifest has no say."""
+    live = tmp_path / "live"
+    base = tmp_path / "base"
+    live.mkdir()
+    base.mkdir()
+
+    def _compare(live_kit: dict | None, base_kit: dict | None) -> tuple[dict, dict]:
+        for root, kit in ((live, live_kit), (base, base_kit)):
+            path = root / "cinna-agent.json"
+            path.unlink(missing_ok=True)
+            if kit is not None:
+                path.write_text(json.dumps(kit))
+        live_files = {"cinna-agent.json": "raw-live", "a.txt": "1"}
+        base_files = {"cinna-agent.json": "raw-base", "a.txt": "1"}
+        RevisionFormat.project_kit_manifest_hashes(live_files, live, base_files, base)
+        return live_files, base_files
+
+    sync = {"auto": ["app-data/memory/"]}
+    # Other keys differ, sync equal → equal
+    a, b = _compare({"name": "L", "sync": sync}, {"name": "R", "sync": sync})
+    assert a == b and "cinna-agent.json" in a
+    # sync differs → differs
+    a, b = _compare({"sync": sync}, {"sync": {"auto": []}})
+    assert a != b
+    # Local section removed while the baseline has one → a deletion
+    a, b = _compare({"name": "L"}, {"sync": sync})
+    assert "cinna-agent.json" not in a and "cinna-agent.json" in b
+    # A legacy baseline without a manifest vs a live one without sync → equal
+    a, b = _compare({"name": "L"}, None)
+    assert a == b
+    # No live manifest → neither side compares it
+    a, b = _compare(None, {"sync": sync})
+    assert a == b and "cinna-agent.json" not in a
+
+
+def test_with_workspace_sync_takes_only_the_sync_section() -> None:
+    remote = {"id": _V3_KIT_ID, "name": "Remote", "sync": {"auto": ["r/"]}}
+    workspace = {"id": "other", "name": "Local", "sync": {"auto": ["l/"]}}
+    merged = RevisionFormat.with_workspace_sync(remote, workspace)
+    assert merged == {"id": _V3_KIT_ID, "name": "Remote", "sync": {"auto": ["l/"]}}
+    assert remote["sync"] == {"auto": ["r/"]}  # input untouched
+    assert "sync" not in RevisionFormat.with_workspace_sync(remote, {"name": "Local"})
+    assert RevisionFormat.with_workspace_sync(remote, None) is remote
+    assert RevisionFormat.with_workspace_sync(None, workspace) is None

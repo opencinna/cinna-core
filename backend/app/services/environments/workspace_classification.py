@@ -55,6 +55,12 @@ logger = logging.getLogger(__name__)
 # ``app/workspace/`` relative to ``ENV_INSTANCES_DIR/<env_id>/``.
 WORKSPACE_ROOT_REL = "app/workspace"
 
+# The local agent kit manifest. At a tree-v3 root it describes the shared agent
+# folder; at the workspace root it is the agent's own file, whose ``sync``
+# section is the live-sync scope (kit contract 1.38.0). An update keeps the
+# workspace copy (``workspace_copy.replace_bundle_content``).
+KIT_MANIFEST_FILENAME = "cinna-agent.json"
+
 # Top-level ``app/workspace/`` entries that are NEVER bundle content (denylist).
 # These are per-user persistent data, runtime state, or template artifacts.
 BUNDLE_EXCLUDED_TOPLEVEL: frozenset[str] = frozenset(

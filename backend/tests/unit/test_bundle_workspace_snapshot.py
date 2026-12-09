@@ -421,6 +421,92 @@ def test_replace_bundle_content_prunes_stale_symlink_without_touching_target(
 # ── Scenario 6: v1 legacy snapshot still seeds / applies ─────────────────────
 
 
+_LOCAL_KIT = {
+    "contract_version": "1.38.0",
+    "id": "99999999-8888-4777-8666-555555555555",
+    "name": "Local",
+    "slug": "local",
+    "description": "Local description",
+    "sync": {"auto": ["app-data/memory/"], "on_request": ["files/archive/"]},
+}
+
+
+def test_replace_bundle_content_keeps_workspace_kit_manifest_absent_from_snapshot(
+    tmp_path: Path,
+) -> None:
+    """A bundle update whose snapshot ships no ``cinna-agent.json`` must not
+    prune the workspace's own (its sync section is the live-sync scope)."""
+    from app.services.environments.workspace_copy import replace_bundle_content as _replace
+
+    snap = tmp_path / "snap"
+    _make_v2_snapshot(snap, {"scripts": {"run.sh": "new"}})
+    env_id = uuid.UUID("aaaaaaaa-bbbb-cccc-dddd-000000000001")
+    raw = json.dumps(_LOCAL_KIT)  # compact on purpose: restored byte for byte
+    _make_install_workspace(
+        tmp_path / str(env_id),
+        {"scripts": {"run.sh": "old"}, "cinna-agent.json": raw},
+    )
+
+    with patch.object(settings, "ENV_INSTANCES_DIR", str(tmp_path)):
+        _replace(snap, env_id)
+
+    ws = tmp_path / str(env_id) / WORKSPACE_ROOT_REL
+    assert (ws / "scripts" / "run.sh").read_text() == "new"
+    assert (ws / "cinna-agent.json").read_text() == raw
+
+
+def test_replace_bundle_content_merges_incoming_kit_manifest_keeping_sync_and_id(
+    tmp_path: Path,
+) -> None:
+    """When the snapshot ships a ``cinna-agent.json`` (the publisher's), its keys
+    win except ``sync`` and ``id``, which the workspace's manifest keeps; with no
+    local ``sync`` key the incoming one is taken."""
+    from app.services.environments.workspace_copy import replace_bundle_content as _replace
+
+    incoming = {
+        "contract_version": "1.38.0",
+        "id": "11111111-2222-4333-8444-555555555555",
+        "name": "Publisher",
+        "slug": "publisher",
+        "description": "Publisher description v2",
+        "sync": {"auto": ["app-data/publisher/"]},
+        "credentials": [{"name": "api"}],
+    }
+    snap = tmp_path / "snap"
+    _make_v2_snapshot(snap, {"cinna-agent.json": json.dumps(incoming)})
+
+    env_a = uuid.UUID("aaaaaaaa-bbbb-cccc-dddd-000000000002")
+    _make_install_workspace(
+        tmp_path / str(env_a), {"cinna-agent.json": json.dumps(_LOCAL_KIT)}
+    )
+    no_sync = {k: v for k, v in _LOCAL_KIT.items() if k not in ("sync", "id")}
+    env_b = uuid.UUID("aaaaaaaa-bbbb-cccc-dddd-000000000003")
+    _make_install_workspace(
+        tmp_path / str(env_b), {"cinna-agent.json": json.dumps(no_sync)}
+    )
+    env_c = uuid.UUID("aaaaaaaa-bbbb-cccc-dddd-000000000004")
+    _make_install_workspace(tmp_path / str(env_c), {"cinna-agent.json": "{not json"})
+
+    with patch.object(settings, "ENV_INSTANCES_DIR", str(tmp_path)):
+        for env_id in (env_a, env_b, env_c):
+            _replace(snap, env_id)
+
+    def _kit(env_id: uuid.UUID) -> dict:
+        path = tmp_path / str(env_id) / WORKSPACE_ROOT_REL / "cinna-agent.json"
+        return json.loads(path.read_text())
+
+    merged = _kit(env_a)
+    assert merged["sync"] == _LOCAL_KIT["sync"]
+    assert merged["id"] == _LOCAL_KIT["id"]
+    assert merged["name"] == "Publisher"
+    assert merged["description"] == "Publisher description v2"
+    assert merged["credentials"] == [{"name": "api"}]
+    # No local sync / id keys: the incoming values are taken.
+    assert _kit(env_b) == incoming
+    # An unreadable local manifest does not block the update.
+    assert _kit(env_c) == incoming
+
+
 def test_v1_flat_snapshot_seeds_correctly(tmp_path: Path) -> None:
     """v1-flat snapshot seeds scripts/ into an install workspace correctly."""
     from app.services.environments.workspace_copy import seed_workspace_from_bundle_snapshot as _seed

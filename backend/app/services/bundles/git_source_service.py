@@ -75,6 +75,7 @@ from app.services.bundles.revision_format import (
     TREE_LAYOUT_KEY,
     RevisionFormat,
     RevisionFormatError,
+    load_kit_manifest_file,
 )
 from app.services.environments.env_audit import env_action_default
 from app.services.environments.env_audit.catalog import TRIGGER_BUNDLE_GIT_APPLY
@@ -1135,14 +1136,24 @@ class GitSourceService:
                     env_workspace_root, temp_dir
                 )
                 if baseline_is_v3:
+                    # Per-file maps so the kit manifest can be reduced to its
+                    # ``sync`` section on both sides (see compute_status).
                     RevisionFormat.project_v3_view(temp_dir / "workspace")
-                live_digest = PublishService.hash_workspace_tree(
-                    temp_dir / "workspace"
-                )
-                synced_digest = PublishService.hash_workspace_tree(
-                    synced_workspace
-                )
-                workspace_dirty = live_digest != synced_digest
+                    live_files = GitSourceService._file_hashes(temp_dir / "workspace")
+                    synced_files = GitSourceService._file_hashes(synced_workspace)
+                    RevisionFormat.project_kit_manifest_hashes(
+                        live_files, temp_dir / "workspace",
+                        synced_files, synced_workspace,
+                    )
+                    workspace_dirty = live_files != synced_files
+                else:
+                    live_digest = PublishService.hash_workspace_tree(
+                        temp_dir / "workspace"
+                    )
+                    synced_digest = PublishService.hash_workspace_tree(
+                        synced_workspace
+                    )
+                    workspace_dirty = live_digest != synced_digest
             finally:
                 shutil.rmtree(temp_dir, ignore_errors=True)
 
@@ -1316,6 +1327,12 @@ class GitSourceService:
                 live_files = GitSourceService._file_hashes(
                     temp_dir / "workspace"
                 )
+                if baseline_is_v3:
+                    # Only the manifest's ``sync`` section travels to git.
+                    RevisionFormat.project_kit_manifest_hashes(
+                        live_files, temp_dir / "workspace",
+                        synced_files, synced_workspace,
+                    )
             finally:
                 shutil.rmtree(temp_dir, ignore_errors=True)
             for path in sorted(set(live_files) | set(synced_files)):
@@ -2546,11 +2563,15 @@ class GitSourceService:
             if write_v3:
                 # The remote's kit manifest wins (a teammate's unknown keys and
                 # the folder id survive); else the one an imported agent carries
-                # in its workspace.
-                existing_kit = _load_json_object(
-                    src / KIT_MANIFEST_FILENAME
-                ) or _load_json_object(
+                # in its workspace. The workspace's ``sync`` section (the
+                # live-sync scope the developer edits) always wins over the
+                # remote's.
+                workspace_kit = _load_json_object(
                     env_workspace_root / WORKSPACE_ROOT_REL / KIT_MANIFEST_FILENAME
+                )
+                existing_kit = RevisionFormat.with_workspace_sync(
+                    _load_json_object(src / KIT_MANIFEST_FILENAME) or workspace_kit,
+                    workspace_kit,
                 )
                 dropped_paths = RevisionFormat.write_v3_tree(
                     env_workspace_root=env_workspace_root,
@@ -2604,6 +2625,21 @@ class GitSourceService:
             if head_before is not None and new_sha == head_before:
                 # Nothing changed (existing remote, identical tree): no push, no new
                 # revision — the latest revision already reflects this tree.
+                # Except a v3 baseline saved before the view carried the
+                # workspace ``cinna-agent.json``: re-record it, or a workspace
+                # with a ``sync`` section would read dirty forever.
+                if (
+                    write_v3
+                    and bundle is not None
+                    and GitSourceService._baseline_lacks_kit_manifest(session, bundle)
+                ):
+                    GitSourceService._persist_revision(
+                        session,
+                        bundle=bundle,
+                        src=persist_root,
+                        manifest=manifest,
+                        published_by_user_id=owner.id,
+                    )
                 logger.info(
                     "git capture: agent %s — working tree unchanged, nothing to push",
                     install.id,
@@ -2634,6 +2670,23 @@ class GitSourceService:
         finally:
             if persist_root != src:
                 shutil.rmtree(persist_root, ignore_errors=True)
+
+    @staticmethod
+    def _baseline_lacks_kit_manifest(session: Session, bundle: AgentBundle) -> bool:
+        """Whether the bundle's latest revision snapshot has a ``workspace/``
+        without ``cinna-agent.json`` (a v3 baseline saved before the view
+        carried it). A missing snapshot is not this case: the dirty check
+        re-materialises it from git."""
+        rev = session.exec(
+            select(AgentBundleRevision)
+            .where(AgentBundleRevision.bundle_id == bundle.id)
+            .order_by(AgentBundleRevision.revision_number.desc())
+            .limit(1)
+        ).first()
+        if rev is None or not rev.snapshot_path:
+            return False
+        workspace = Path(rev.snapshot_path) / "workspace"
+        return workspace.is_dir() and not (workspace / KIT_MANIFEST_FILENAME).is_file()
 
     @staticmethod
     def _cleanup_orphan_bundle(session: Session, bundle_uuid: uuid.UUID) -> None:
@@ -3513,13 +3566,7 @@ def _read_and_validate_tree(src: Path, view_parent: Path) -> tuple[Path, dict]:
 
 def _load_json_object(path: Path) -> dict | None:
     """Parse ``path`` as a JSON object; ``None`` when absent or not an object."""
-    if not path.is_file() or path.is_symlink():
-        return None
-    try:
-        loaded = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, UnicodeDecodeError, json.JSONDecodeError):
-        return None
-    return loaded if isinstance(loaded, dict) else None
+    return load_kit_manifest_file(path)
 
 
 def _require_bundle_id(manifest: dict) -> str:
