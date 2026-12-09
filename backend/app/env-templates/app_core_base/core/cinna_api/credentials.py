@@ -29,6 +29,17 @@ life left, otherwise one fetched (and refreshed if needed) from the platform's
 ``POST /api/v1/agent/credentials/{id}/access-token``. Failures raise
 :class:`CredentialRefreshError`, whose message is written for a person.
 
+API tokens
+----------
+An ``api_token`` credential is delivered already derived: a header pair, or a
+query pair for the ``query`` scheme, plus ``params`` (``{key: value}``) and
+``secret_param_keys``. :meth:`_Credentials.api_token_auth` returns
+``{"headers": {...}, "query": {...}}`` for any scheme;
+:meth:`_Credentials.api_token_headers` returns the header pair and refuses a
+``query`` credential; :meth:`_Credentials.credential_param` returns one extra
+parameter. Their failures raise :class:`CredentialError` (a missing or
+placeholder slot still raises :class:`CredentialMissing`).
+
 Secret files
 ------------
 A ``file`` credential's content is synced to
@@ -85,6 +96,20 @@ _SYNTHETIC_TYPES = frozenset({_CURRENT_USER_TYPE, _OWNER_IDENTITY_TYPE})
 
 _AGENT_API_TYPE = "agent_api"
 _FILE_TYPE = "file"
+_API_TOKEN_TYPE = "api_token"
+_FILL_IN_FIX = "Fix: open the agent's Credentials tab and fill in the token."
+
+
+def _uses_query_auth(data: dict) -> bool:
+    """A delivered ``api_token`` payload that authenticates by query parameter.
+
+    ``auth_scheme`` says so; a payload without one (an older platform) is a
+    query credential only when it carries a query pair and no header.
+    """
+    scheme = data.get("auth_scheme")
+    if scheme is not None:
+        return scheme == "query"
+    return bool(data.get("http_query_name")) and not data.get("http_header_name")
 
 
 #: Human words for an issued agent_api key the platform synced token-less
@@ -183,6 +208,16 @@ class CredentialMissing(Exception):
                 "with the id from credentials/README.md."
             )
         return message
+
+
+class CredentialError(Exception):
+    """A linked credential cannot be used the way the script asks.
+
+    Raised by the ``api_token`` helpers: a ``query`` credential asked for a
+    header, a missing extra parameter, a credential of another type, or one
+    synced without a token value. ``str(exc)`` names the slot and keys only,
+    never a value: relay it verbatim.
+    """
 
 
 _REFRESH_ERROR_MESSAGES = {
@@ -639,6 +674,74 @@ class _Credentials:
         file fresh.
         """
         return self._require_slot_in(self._load(), slot)
+
+    def api_token_auth(self, slot: str) -> dict[str, dict[str, str]]:
+        """
+        Return ``{"headers": {name: value} | {}, "query": {name: value} | {}}``
+        for the ``api_token`` credential of ``slot``, whatever its scheme:
+        bearer, custom and basic fill ``headers``, query fills ``query``.
+        Send both as they are. Raises :class:`CredentialMissing` for a missing
+        or placeholder slot and :class:`CredentialError` for a credential of
+        another type or one without a token value. Reads the file fresh.
+        """
+        data = self._api_token_data(slot)
+        header, header_value = data.get("http_header_name"), data.get("http_header_value")
+        query, query_value = data.get("http_query_name"), data.get("http_query_value")
+        if header and header_value:
+            return {"headers": {str(header): str(header_value)}, "query": {}}
+        if query and query_value:
+            return {"headers": {}, "query": {str(query): str(query_value)}}
+        raise CredentialError(f"credential '{slot}' has no token value. {_FILL_IN_FIX}")
+
+    def api_token_headers(self, slot: str) -> dict[str, str]:
+        """
+        Return ``{header name: header value}`` for the ``api_token`` credential
+        of ``slot``. A ``query`` credential has no header and raises
+        :class:`CredentialError` (use :meth:`api_token_auth`); this never
+        returns an empty dict. Reads the file fresh.
+        """
+        data = self._api_token_data(slot)
+        if _uses_query_auth(data):
+            raise CredentialError(
+                f"credential '{slot}' uses query auth; use api_token_auth()"
+            )
+        header, value = data.get("http_header_name"), data.get("http_header_value")
+        if not header or not value:
+            raise CredentialError(f"credential '{slot}' has no token value. {_FILL_IN_FIX}")
+        return {str(header): str(value)}
+
+    def credential_param(
+        self, slot: str, key: str, required: bool = True
+    ) -> str | None:
+        """
+        Return the extra parameter ``key`` of the credential for ``slot``
+        (``credential_data.params``), or None when it is missing or empty and
+        ``required`` is false. A required missing key raises
+        :class:`CredentialError`. A missing or placeholder slot raises
+        :class:`CredentialMissing`. Reads the file fresh.
+        """
+        data = self.require_slot(slot).get("credential_data")
+        params = data.get("params") if isinstance(data, dict) else None
+        value = params.get(key) if isinstance(params, dict) else None
+        if value is None or value == "":
+            if required:
+                raise CredentialError(
+                    f"credential '{slot}' has no parameter '{key}'. "
+                    "Add it under Advanced parameters."
+                )
+            return None
+        return str(value)
+
+    def _api_token_data(self, slot: str) -> dict:
+        """The delivered ``credential_data`` of the ``api_token`` credential for ``slot``."""
+        entry = self.require_slot(slot)
+        if entry.get("type") != _API_TOKEN_TYPE:
+            raise CredentialError(
+                f"credential '{slot}' is of type '{entry.get('type')}', "
+                f"not '{_API_TOKEN_TYPE}'."
+            )
+        data = entry.get("credential_data")
+        return data if isinstance(data, dict) else {}
 
     def agent_api_session(self, slot: str) -> Any:
         """

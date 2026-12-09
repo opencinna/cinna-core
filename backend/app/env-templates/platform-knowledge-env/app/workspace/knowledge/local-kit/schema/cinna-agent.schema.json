@@ -218,7 +218,42 @@
             "x-scope": "portable",
             "x-import": "used for matching only"
           },
-          "optional": {"type": "boolean", "x-scope": "portable", "x-import": "ignored"}
+          "optional": {"type": "boolean", "x-scope": "portable", "x-import": "ignored"},
+          "auth": {
+            "description": "An `api_token` slot only (contract 1.39.0): how the token is sent. `scheme` maps to `api_token_type`, `template` (custom) to `api_token_template`, `username` (basic, required for it) to `basic_username`, `query_param` (query, required for it) to `query_param_name`. `template` and `username` may hold `{TOKEN}` and `{param.<key>}`, where `<key>` is one of this slot's `declared_fields`. `kit.py validate` warns on a malformed value; a host that ignores it runs the slot as a plain token slot.",
+            "type": "object",
+            "required": ["scheme"],
+            "additionalProperties": true,
+            "properties": {
+              "scheme": {"enum": ["bearer", "custom", "basic", "query"]},
+              "template": {"type": "string", "maxLength": 255},
+              "username": {"type": "string", "maxLength": 255},
+              "query_param": {"type": "string", "pattern": "^[A-Za-z0-9_.\\-]{1,64}$"}
+            },
+            "x-scope": "portable",
+            "x-import": "ignored"
+          },
+          "declared_fields": {
+            "description": "An `api_token` slot only (contract 1.39.0): the extra parameters the slot needs besides the token, in the order the user is asked for them. The plugin.json key `fields` under another name, because `fields` here is the list of payload field names. Scripts read one with `credential_param(slot, key)`; in credentials/.env it is `<env_prefix>PARAM_<KEY in upper case>`. Never holds a secret value: a `secret` field has no `default`.",
+            "type": "array",
+            "maxItems": 20,
+            "items": {
+              "type": "object",
+              "required": ["key"],
+              "additionalProperties": true,
+              "properties": {
+                "key": {"type": "string", "pattern": "^[a-z][a-z0-9_]{0,39}$"},
+                "label": {"description": "Defaults to `key`.", "type": "string", "maxLength": 255},
+                "description": {"type": "string", "maxLength": 1024},
+                "required": {"description": "Defaults to true.", "type": "boolean"},
+                "secret": {"description": "Defaults to false. A secret value is masked in forms and redacted in logs.", "type": "boolean"},
+                "default": {"description": "Non-secret fields only.", "type": "string", "maxLength": 255},
+                "placeholder": {"type": "string", "maxLength": 255}
+              }
+            },
+            "x-scope": "portable",
+            "x-import": "ignored"
+          }
         }
       }
     },

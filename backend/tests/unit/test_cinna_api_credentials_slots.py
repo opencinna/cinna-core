@@ -612,3 +612,159 @@ def test_unknown_unavailable_reason_message_names_the_reason(tmp_path, monkeypat
         credentials_module.credentials.require_slot("crm-api")
     assert exc.value.reason == "key_from_the_future"
     assert "unavailable (key_from_the_future" in str(exc.value)
+
+
+# ---------------------------------------------------------------------------
+# api_token_auth / api_token_headers / credential_param (contract 1.39.0)
+# ---------------------------------------------------------------------------
+
+_BASIC_B64 = "Basic bWVAb3JnLmNvbTp0b2s="  # base64("me@org.com:tok")
+
+
+def _token_entry(data: dict, *, slot: str = "billing", type_: str = "api_token",
+                 placeholder: bool = False) -> dict:
+    return {"id": "1", "type": type_, "service_uri": slot,
+            "is_placeholder": placeholder, "credential_data": data}
+
+
+def _token_slot(tmp_path, monkeypatch, data: dict, **kw):
+    _write_credentials(tmp_path, monkeypatch, [_token_entry(data, **kw)])
+    return credentials_module.credentials
+
+
+class TestApiTokenAuth:
+
+    def test_bearer_header(self, tmp_path, monkeypatch):
+        sdk = _token_slot(tmp_path, monkeypatch, {
+            "http_header_name": "Authorization", "http_header_value": "Bearer t",
+            "http_query_name": None, "http_query_value": None,
+            "auth_scheme": "bearer", "params": {}, "secret_param_keys": []})
+        assert sdk.api_token_auth("billing") == {
+            "headers": {"Authorization": "Bearer t"}, "query": {}}
+        assert sdk.api_token_headers("billing") == {"Authorization": "Bearer t"}
+
+    def test_basic_header_is_passed_through_byte_exact(self, tmp_path, monkeypatch):
+        sdk = _token_slot(tmp_path, monkeypatch, {
+            "http_header_name": "Authorization", "http_header_value": _BASIC_B64,
+            "auth_scheme": "basic", "params": {}})
+        assert sdk.api_token_headers("billing") == {"Authorization": _BASIC_B64}
+
+    def test_query_goes_to_query_and_headers_helper_refuses(self, tmp_path, monkeypatch):
+        sdk = _token_slot(tmp_path, monkeypatch, {
+            "http_header_name": None, "http_header_value": None,
+            "http_query_name": "api_key", "http_query_value": "t",
+            "auth_scheme": "query", "params": {}})
+        assert sdk.api_token_auth("billing") == {
+            "headers": {}, "query": {"api_key": "t"}}
+        with pytest.raises(credentials_module.CredentialError) as exc:
+            sdk.api_token_headers("billing")
+        assert str(exc.value) == "credential 'billing' uses query auth; use api_token_auth()"
+
+    def test_old_shape_payload_is_a_header_pair(self, tmp_path, monkeypatch):
+        # V10: no auth_scheme, no params (a platform older than 1.39.0).
+        sdk = _token_slot(tmp_path, monkeypatch, {
+            "http_header_name": "X-API-Key", "http_header_value": "old"})
+        assert sdk.api_token_auth("billing") == {
+            "headers": {"X-API-Key": "old"}, "query": {}}
+        assert sdk.api_token_headers("billing") == {"X-API-Key": "old"}
+        assert sdk.credential_param("billing", "x", required=False) is None
+
+    def test_old_shape_query_pair_without_scheme_is_query_auth(self, tmp_path, monkeypatch):
+        sdk = _token_slot(tmp_path, monkeypatch, {
+            "http_query_name": "k", "http_query_value": "v"})
+        assert sdk.api_token_auth("billing")["query"] == {"k": "v"}
+        with pytest.raises(credentials_module.CredentialError, match="uses query auth"):
+            sdk.api_token_headers("billing")
+
+    @pytest.mark.parametrize("data", [
+        {}, {"http_header_name": "Authorization", "http_header_value": ""},
+        {"auth_scheme": "query", "http_query_name": "k", "http_query_value": ""},
+    ])
+    def test_no_token_value_message(self, tmp_path, monkeypatch, data):
+        sdk = _token_slot(tmp_path, monkeypatch, data)
+        expected = ("credential 'billing' has no token value. "
+                    "Fix: open the agent's Credentials tab and fill in the token.")
+        with pytest.raises(credentials_module.CredentialError) as exc:
+            sdk.api_token_auth("billing")
+        assert str(exc.value) == expected
+        if data.get("auth_scheme") != "query":
+            with pytest.raises(credentials_module.CredentialError) as exc:
+                sdk.api_token_headers("billing")
+            assert str(exc.value) == expected
+
+    def test_another_type_is_refused(self, tmp_path, monkeypatch):
+        sdk = _token_slot(tmp_path, monkeypatch, {"password": "x"}, type_="database")
+        for call in (sdk.api_token_auth, sdk.api_token_headers):
+            with pytest.raises(credentials_module.CredentialError) as exc:
+                call("billing")
+            assert str(exc.value) == "credential 'billing' is of type 'database', not 'api_token'."
+
+    def test_missing_slot_still_raises_credential_missing(self, tmp_path, monkeypatch):
+        _write_credentials(tmp_path, monkeypatch, [])
+        for call in (
+            lambda: credentials_module.credentials.api_token_auth("billing"),
+            lambda: credentials_module.credentials.api_token_headers("billing"),
+            lambda: credentials_module.credentials.credential_param("billing", "k"),
+            lambda: credentials_module.credentials.credential_param("billing", "k", required=False),
+        ):
+            with pytest.raises(credentials_module.CredentialMissing):
+                call()
+
+    def test_placeholder_slot_still_raises_credential_missing(self, tmp_path, monkeypatch):
+        sdk = _token_slot(tmp_path, monkeypatch, {"http_header_name": "A",
+                                                  "http_header_value": "B"}, placeholder=True)
+        for call in (lambda: sdk.api_token_auth("billing"),
+                     lambda: sdk.api_token_headers("billing"),
+                     lambda: sdk.credential_param("billing", "k")):
+            with pytest.raises(credentials_module.CredentialMissing):
+                call()
+
+    def test_credential_error_is_not_credential_missing(self):
+        assert not issubclass(credentials_module.CredentialError,
+                              credentials_module.CredentialMissing)
+        assert not issubclass(credentials_module.CredentialMissing,
+                              credentials_module.CredentialError)
+
+    def test_credential_error_is_exported_from_the_package(self):
+        assert core.cinna_api.CredentialError is credentials_module.CredentialError
+
+    def test_reads_the_file_fresh(self, tmp_path, monkeypatch):
+        sdk = _token_slot(tmp_path, monkeypatch, {
+            "http_header_name": "A", "http_header_value": "1"})
+        assert sdk.api_token_headers("billing") == {"A": "1"}
+        _write_credentials(tmp_path, monkeypatch, [_token_entry({
+            "http_header_name": "A", "http_header_value": "2"})])
+        assert sdk.api_token_headers("billing") == {"A": "2"}
+
+
+class TestCredentialParam:
+
+    def _sdk(self, tmp_path, monkeypatch, params):
+        return _token_slot(tmp_path, monkeypatch, {
+            "http_header_name": "A", "http_header_value": "B",
+            "auth_scheme": "custom", "params": params,
+            "secret_param_keys": ["signing"]})
+
+    def test_returns_the_value_secret_or_not(self, tmp_path, monkeypatch):
+        sdk = self._sdk(tmp_path, monkeypatch, {"org_id": "org-7", "signing": "s3"})
+        assert sdk.credential_param("billing", "org_id") == "org-7"
+        assert sdk.credential_param("billing", "signing") == "s3"
+
+    def test_missing_key_message_is_verbatim(self, tmp_path, monkeypatch):
+        sdk = self._sdk(tmp_path, monkeypatch, {"org_id": "org-7"})
+        with pytest.raises(credentials_module.CredentialError) as exc:
+            sdk.credential_param("billing", "region")
+        assert str(exc.value) == (
+            "credential 'billing' has no parameter 'region'. "
+            "Add it under Advanced parameters.")
+
+    @pytest.mark.parametrize("params", [{}, {"region": ""}, {"region": None}, None, []])
+    def test_missing_or_empty_is_none_when_not_required(self, tmp_path, monkeypatch, params):
+        sdk = self._sdk(tmp_path, monkeypatch, params)
+        assert sdk.credential_param("billing", "region", required=False) is None
+        with pytest.raises(credentials_module.CredentialError):
+            sdk.credential_param("billing", "region")
+
+    def test_non_string_value_is_returned_as_a_string(self, tmp_path, monkeypatch):
+        sdk = self._sdk(tmp_path, monkeypatch, {"retries": 3})
+        assert sdk.credential_param("billing", "retries") == "3"

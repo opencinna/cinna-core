@@ -227,6 +227,16 @@ CREDENTIAL_TYPES = (
 )
 # Contract 1.30.0: a `file` slot's optional `filename`, the platform's basename rule.
 CREDENTIAL_FILENAME_RE = re.compile(r"^[A-Za-z0-9._-]{1,128}$")
+# Contract 1.39.0: an api_token slot's `auth` and `declared_fields`. The same
+# rules the platform applies to a plugin's `.cinna-plugin/plugin.json`
+# `credentials[].auth` / `.fields`.
+API_TOKEN_AUTH_SCHEMES = ("bearer", "custom", "basic", "query")
+API_TOKEN_FIELD_KEY_RE = re.compile(r"^[a-z][a-z0-9_]{0,39}$")
+API_TOKEN_QUERY_PARAM_RE = re.compile(r"^[A-Za-z0-9_.\-]{1,64}$")
+API_TOKEN_PLACEHOLDER_RE = re.compile(r"\{param\.([^}]*)\}")
+API_TOKEN_MAX_FIELDS = 20
+API_TOKEN_TEXT_MAX = 255
+API_TOKEN_DESCRIPTION_MAX = 1024
 SCHEDULE_TYPES = ("static_prompt", "script_trigger")
 
 PROMPT_KEYS = ("workflow", "entrypoint", "refiner")
@@ -2010,6 +2020,7 @@ def _validate_credentials(credentials: object, report: Report) -> None:
                 "bearer token declare only \"api_token\"; for a custom header add "
                 "\"api_token_type\" (set to custom)."
             )
+        _validate_api_token_declaration(slot, label, credential_type, report)
         # Guard against a value having been pasted into the manifest. This stays an
         # ERROR, and it is the one place this validator is deliberately stricter
         # than the desktop's, which has no equivalent check: demoting a
@@ -2034,6 +2045,119 @@ def _validate_credentials(credentials: object, report: Report) -> None:
                     "never holds credential values. Remove the key and put the value in "
                     "credentials/.env."
                 )
+
+
+def _api_token_declared_keys(declared: object, label: str, report: Report) -> set[str]:
+    """Warn on a malformed `declared_fields`; return the well-formed keys."""
+    where = f"`{label}.declared_fields`"
+    if not isinstance(declared, list):
+        report.warn(f"{MANIFEST_NAME}: {where} must be an array of field objects; it is ignored.")
+        return set()
+    if len(declared) > API_TOKEN_MAX_FIELDS:
+        report.warn(f"{MANIFEST_NAME}: {where} declares more than {API_TOKEN_MAX_FIELDS} fields.")
+    keys: set[str] = set()
+    for position, field in enumerate(declared):
+        field_label = f"`{label}.declared_fields[{position}]"
+        if not isinstance(field, dict):
+            report.warn(f"{MANIFEST_NAME}: {field_label}` must be an object with a `key`.")
+            continue
+        key = field.get("key")
+        if not isinstance(key, str) or not API_TOKEN_FIELD_KEY_RE.match(key):
+            report.warn(
+                f"{MANIFEST_NAME}: {field_label}.key` must match ^[a-z][a-z0-9_]{{0,39}}$ "
+                "(lowercase letters, digits and _, starting with a letter)."
+            )
+            continue
+        if key in keys:
+            report.warn(f"{MANIFEST_NAME}: {field_label}.key` {key!r} is declared twice.")
+        keys.add(key)
+        for name, limit in (
+            ("label", API_TOKEN_TEXT_MAX),
+            ("description", API_TOKEN_DESCRIPTION_MAX),
+            ("placeholder", API_TOKEN_TEXT_MAX),
+            ("default", API_TOKEN_TEXT_MAX),
+        ):
+            value = field.get(name)
+            if value is not None and (not isinstance(value, str) or len(value) > limit):
+                report.warn(
+                    f"{MANIFEST_NAME}: {field_label}.{name}` must be text of at most "
+                    f"{limit} characters."
+                )
+        for name in ("required", "secret"):
+            value = field.get(name)
+            if value is not None and not isinstance(value, bool):
+                report.warn(f"{MANIFEST_NAME}: {field_label}.{name}` must be true or false.")
+        if field.get("secret") is True and field.get("default") is not None:
+            report.warn(
+                f"{MANIFEST_NAME}: {field_label}.default` is set on a secret field; a "
+                "secret never has a default in the manifest. Remove it."
+            )
+    return keys
+
+
+def _validate_api_token_auth(auth: object, label: str, keys: set[str], report: Report) -> None:
+    """Warn on a malformed `auth` of an api_token slot (contract 1.39.0)."""
+    where = f"`{label}.auth"
+    if not isinstance(auth, dict):
+        report.warn(f"{MANIFEST_NAME}: {where}` must be an object with a `scheme`; it is ignored.")
+        return
+    scheme = auth.get("scheme")
+    if scheme not in API_TOKEN_AUTH_SCHEMES:
+        report.warn(
+            f"{MANIFEST_NAME}: {where}.scheme` must be one of: "
+            f"{', '.join(API_TOKEN_AUTH_SCHEMES)}."
+        )
+        return
+    for name in ("template", "username", "query_param"):
+        value = auth.get(name)
+        if value is not None and (not isinstance(value, str) or len(value) > API_TOKEN_TEXT_MAX):
+            report.warn(
+                f"{MANIFEST_NAME}: {where}.{name}` must be text of at most "
+                f"{API_TOKEN_TEXT_MAX} characters."
+            )
+    if scheme == "basic" and not (isinstance(auth.get("username"), str) and auth["username"].strip()):
+        report.warn(f"{MANIFEST_NAME}: {where}.username` is required for the scheme 'basic'.")
+    if scheme == "query":
+        query_param = auth.get("query_param")
+        if not (isinstance(query_param, str) and query_param.strip()):
+            report.warn(f"{MANIFEST_NAME}: {where}.query_param` is required for the scheme 'query'.")
+        elif not API_TOKEN_QUERY_PARAM_RE.match(query_param):
+            report.warn(
+                f"{MANIFEST_NAME}: {where}.query_param` must match ^[A-Za-z0-9_.\\-]{{1,64}}$."
+            )
+    # The placeholder rule: {TOKEN} and {param.<key>} only, and <key> must be a
+    # declared field. Only the scheme's own input is rendered.
+    rendered = {"custom": "template", "basic": "username"}.get(scheme)
+    template = auth.get(rendered) if rendered else None
+    if isinstance(template, str):
+        unknown = [k for k in API_TOKEN_PLACEHOLDER_RE.findall(template) if k not in keys]
+        if unknown:
+            report.warn(
+                f"{MANIFEST_NAME}: {where}.{rendered}` references unknown param "
+                f"{unknown[0]!r}; declare it as a field of this slot's declared_fields."
+            )
+
+
+def _validate_api_token_declaration(
+    slot: dict, label: str, credential_type: object, report: Report
+) -> None:
+    """`auth` and `declared_fields` of a slot (contract 1.39.0). WARNINGS only: a
+    host that ignores both keys still runs the slot as a plain token slot."""
+    auth = slot.get("auth")
+    declared = slot.get("declared_fields")
+    if auth is None and declared is None:
+        return
+    if credential_type != "api_token":
+        for name, value in (("auth", auth), ("declared_fields", declared)):
+            if value is not None:
+                report.warn(
+                    f"{MANIFEST_NAME}: `{label}.{name}` is used only by an `api_token` "
+                    f"slot; it is ignored for type {credential_type!r}."
+                )
+        return
+    keys = _api_token_declared_keys(declared, label, report) if declared is not None else set()
+    if auth is not None:
+        _validate_api_token_auth(auth, label, keys, report)
 
 
 def _validate_schedules(schedules: object, report: Report) -> None:

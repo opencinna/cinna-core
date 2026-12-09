@@ -26,12 +26,17 @@ Use one call either way::
     password = get_credential("Odoo", "password")
     odoo = get_credential("Odoo")            # every field of the slot, as a dict
 
-An ``api_token`` slot arrives as a ready header pair, locally and in the cloud
-alike; send it as it is, never build the header from the raw token::
+An ``api_token`` slot arrives derived, locally and in the cloud alike: a header
+pair, or a query pair for the ``query`` scheme. Send it as it is, never build
+the header from the raw token; extra parameters (an account email, a region)
+come from ``credential_param``::
 
-    from cinna_credentials import api_token_headers
+    from cinna_credentials import api_token_auth, api_token_headers, credential_param
 
-    resp = requests.get(url, headers=api_token_headers("vendor-api"))
+    auth = api_token_auth("vendor-api")          # any scheme
+    resp = requests.get(url, headers=auth["headers"], params=auth["query"])
+    resp = requests.get(url, headers=api_token_headers("vendor-api"))  # header schemes
+    region = credential_param("vendor-api", "region")
 
 A library that needs a service-account key file gets a path::
 
@@ -84,7 +89,7 @@ from pathlib import Path
 from typing import Any
 
 AGENT_ROOT = Path(__file__).resolve().parents[1]
-HELPER_VERSION = "1.35.1"
+HELPER_VERSION = "1.39.0"
 CLOUD_CREDENTIALS = AGENT_ROOT / "credentials" / "credentials.json"
 LOCAL_ENV = AGENT_ROOT / "credentials" / ".env"
 MANIFEST = AGENT_ROOT / "cinna-agent.json"
@@ -713,6 +718,9 @@ def agent_root() -> Path:
 
 
 def _coerce(field: str, raw: str) -> Any:
+    if field.startswith("param_"):
+        # Applies to every type (a ``param_port`` stays text too); harmless.
+        return raw  # an api_token parameter (<P>PARAM_<KEY>) is always text
     if field == "port" or field.endswith("_port"):
         try:
             return int(raw.strip())
@@ -738,11 +746,18 @@ def _local_payload(name: str) -> dict[str, Any] | None:
 
 
 # --------------------------------------------------------------------------- #
-# api_token: one header pair, whichever runtime delivered the slot              #
+# api_token: one derived payload, whichever runtime delivered the slot          #
 # --------------------------------------------------------------------------- #
 
 _API_TOKEN_TYPE = "api_token"
 _DEFAULT_TOKEN_TEMPLATE = "Authorization: Bearer {TOKEN}"
+_TOKEN_SCHEMES = ("bearer", "custom", "basic", "query")
+_PARAM_KEY = re.compile(r"^[a-z][a-z0-9_]{0,39}$")
+# One pass over both placeholder kinds, so a substituted value is never
+# re-scanned for placeholders.
+_PLACEHOLDER = re.compile(r"\{TOKEN\}|\{param\.([a-z][a-z0-9_]{0,39})\}")
+# Keys only a delivered (already derived) payload carries.
+_DELIVERED_KEYS = ("auth_scheme", "http_header_name", "http_query_name")
 
 
 def _slot_type(name: str) -> str | None:
@@ -752,61 +767,218 @@ def _slot_type(name: str) -> str | None:
     return declared if isinstance(declared, str) else None
 
 
-def _api_token_header(data: dict[str, Any]) -> tuple[str, str]:
-    """``(header name, header value)`` exactly as the platform derives them.
+def _render(template: str, token: str, params: dict[str, str]) -> str:
+    """Replace ``{TOKEN}`` and ``{param.<key>}``; an absent param renders as ``""``."""
 
-    No ``api_token_type`` (or ``bearer``) is ``Authorization: Bearer <token>``.
-    Any other type, an empty one included, renders ``api_token_template``
-    (default ``Authorization: Bearer {TOKEN}``) with ``{TOKEN}`` replaced and
-    splits it at the first colon; a template without one is the whole value of
-    an ``Authorization`` header.
-    """
-    token = str(data.get("api_token") or "")
-    if data.get("api_token_type", "bearer") == "bearer":
-        return "Authorization", f"Bearer {token}"
-    rendered = str(data.get("api_token_template", _DEFAULT_TOKEN_TEMPLATE)).replace("{TOKEN}", token)
+    def substitute(match: re.Match[str]) -> str:
+        key = match.group(1)
+        return token if key is None else params.get(key, "")
+
+    return _PLACEHOLDER.sub(substitute, template)
+
+
+def _split_header(rendered: str) -> tuple[str, str]:
+    """``"Name: value"`` split at the first colon; no colon is an Authorization value."""
     if ":" in rendered:
         header, value = rendered.split(":", 1)
         return header.strip(), value.strip()
     return "Authorization", rendered
 
 
-def _with_api_token_header(payload: dict[str, Any]) -> dict[str, Any]:
-    """Add ``http_header_name`` / ``http_header_value`` to a raw ``api_token``
-    payload (the ``.env`` shape). A payload that already carries the pair — what
-    the cloud and an attached credential deliver — is returned unchanged."""
-    if "http_header_name" in payload or payload.get("api_token") in (None, ""):
+def _derive_api_token(data: dict[str, Any]) -> dict[str, Any]:
+    """The delivered payload for raw ``api_token`` data, exactly as the platform
+    derives it (``derive`` in core's ``api_token_auth``).
+
+    No ``api_token_type`` is ``bearer``; an unknown one, an empty one included,
+    is ``custom``. ``custom`` renders ``api_token_template`` (default
+    ``Authorization: Bearer {TOKEN}``) and splits it at the first colon;
+    ``basic`` is ``Authorization: Basic base64(username:token)`` with
+    ``basic_username`` rendered; ``query`` has no header, only the query pair.
+    ``params`` is a list of ``{key, value, secret}``.
+    """
+    scheme = data.get("api_token_type", "bearer")
+    scheme = scheme if scheme in _TOKEN_SCHEMES else "custom"
+    token = "" if data.get("api_token") is None else str(data.get("api_token"))
+    params: dict[str, str] = {}
+    secret_keys: list[str] = []
+    raw = data.get("params")
+    for item in raw if isinstance(raw, list) else []:
+        if not isinstance(item, dict) or not isinstance(item.get("key"), str):
+            continue
+        key = item["key"]
+        params[key] = "" if item.get("value") is None else str(item.get("value"))
+        if item.get("secret") is True and key not in secret_keys:
+            secret_keys.append(key)
+
+    header: str | None = None
+    value: str | None = None
+    query: str | None = None
+    query_value: str | None = None
+    if scheme == "bearer":
+        header, value = "Authorization", f"Bearer {token}"
+    elif scheme == "custom":
+        template = data.get("api_token_template", _DEFAULT_TOKEN_TEMPLATE)
+        template = _DEFAULT_TOKEN_TEMPLATE if template is None else str(template)
+        header, value = _split_header(_render(template, token, params))
+    elif scheme == "basic":
+        username = _render(str(data.get("basic_username") or ""), token, params)
+        encoded = base64.b64encode(f"{username}:{token}".encode()).decode("ascii")
+        header, value = "Authorization", f"Basic {encoded}"
+    else:
+        query, query_value = data.get("query_param_name") or None, token
+    return {
+        "http_header_name": header,
+        "http_header_value": value,
+        "http_query_name": query,
+        "http_query_value": query_value,
+        "auth_scheme": scheme,
+        "params": params,
+        "secret_param_keys": secret_keys,
+    }
+
+
+def _declared_secret_keys(name: str) -> set[str]:
+    """Keys the slot's ``declared_fields`` mark ``secret`` in cinna-agent.json."""
+    declared = _slot(name).get("declared_fields")
+    return {
+        field["key"]
+        for field in (declared if isinstance(declared, list) else [])
+        if isinstance(field, dict) and isinstance(field.get("key"), str) and field.get("secret") is True
+    }
+
+
+def _with_api_token_auth(payload: dict[str, Any], secret_keys: set[str] | frozenset[str] = frozenset()) -> dict[str, Any]:
+    """Derive a raw ``api_token`` payload (the ``.env`` shape) into the delivered one.
+
+    A payload that carries ``auth_scheme``, ``http_header_name`` or
+    ``http_query_name`` was delivered (cloud, attached) and is returned
+    unchanged. Otherwise each ``param_<key>`` field (``<P>PARAM_<KEY>`` in
+    ``.env``) moves into ``params``, secret when ``secret_keys`` names it, and
+    the header or query pair is added when there is a token.
+    """
+    if any(key in payload for key in _DELIVERED_KEYS):
         return payload
-    header, value = _api_token_header(payload)
-    return {**payload, "http_header_name": header, "http_header_value": value}
+    raw: dict[str, Any] = {}
+    listed = payload.get("params")
+    params = [dict(item) for item in listed if isinstance(item, dict)] if isinstance(listed, list) else []
+    for key, value in payload.items():
+        param_key = key[len("param_"):] if key.startswith("param_") else None
+        if param_key and _PARAM_KEY.match(param_key):
+            params.append({"key": param_key, "value": str(value), "secret": param_key in secret_keys})
+        elif key != "params":
+            raw[key] = value
+    derived = _derive_api_token({**raw, "params": params})
+    if raw.get("api_token") in (None, ""):
+        for key in ("http_header_name", "http_header_value", "http_query_name", "http_query_value"):
+            del derived[key]
+    return {**raw, **derived}
 
 
-def api_token_headers(name: str) -> dict[str, str]:
-    """``{header name: header value}`` for an ``api_token`` slot, ready to send.
+def _uses_query_auth(cfg: dict[str, Any]) -> bool:
+    scheme = cfg.get("auth_scheme")
+    if scheme is not None:
+        return scheme == "query"
+    return bool(cfg.get("http_query_name")) and not cfg.get("http_header_name")
+
+
+def _no_token_error(name: str, cfg: dict[str, Any]) -> CredentialError:
+    declared = _slot_type(name)
+    if _slot(name) and declared != _API_TOKEN_TYPE:
+        return CredentialError(
+            f"credential {name!r} is of type {declared!r}, not {_API_TOKEN_TYPE!r}."
+        )
+    if cfg.get("http_header_name") or cfg.get("http_query_name"):
+        # A delivered pair (cloud or attached) with no value: .env is not
+        # where this one is fixed.
+        return CredentialError(
+            f"credential {name!r} has no token value. Fill in the attached credential."
+        )
+    return CredentialError(
+        f"credential {name!r} has no token. "
+        f"Set {_env_prefix(name)}API_TOKEN in credentials/.env."
+    )
+
+
+def api_token_auth(name: str) -> dict[str, dict[str, str]]:
+    """``{"headers": {name: value} | {}, "query": {name: value} | {}}`` for an
+    ``api_token`` slot of any scheme, ready to send: bearer, custom and basic
+    fill ``headers``, query fills ``query``.
 
     Raises :class:`CredentialError` when the slot is not configured or has no
     token. The message names the slot and never contains a value.
     """
     cfg = require_credential(name)
+    header, value = cfg.get("http_header_name"), cfg.get("http_header_value")
+    query, query_value = cfg.get("http_query_name"), cfg.get("http_query_value")
+    if header and value:
+        return {"headers": {str(header): str(value)}, "query": {}}
+    if query and query_value:
+        return {"headers": {}, "query": {str(query): str(query_value)}}
+    raise _no_token_error(name, cfg)
+
+
+def api_token_headers(name: str) -> dict[str, str]:
+    """``{header name: header value}`` for an ``api_token`` slot, ready to send.
+
+    Raises :class:`CredentialError` when the slot is not configured, has no
+    token, or uses query auth (then use :func:`api_token_auth`); never returns
+    an empty dict. The message names the slot and never contains a value.
+    """
+    cfg = require_credential(name)
+    if _uses_query_auth(cfg):
+        raise CredentialError(f"credential '{name}' uses query auth; use api_token_auth()")
     header = cfg.get("http_header_name")
     value = cfg.get("http_header_value")
     if not header or not value:
-        declared = _slot_type(name)
-        if _slot(name) and declared != _API_TOKEN_TYPE:
-            raise CredentialError(
-                f"credential {name!r} is of type {declared!r}, not {_API_TOKEN_TYPE!r}."
-            )
-        if header:
-            # A delivered pair (cloud or attached) with no value: .env is not
-            # where this one is fixed.
-            raise CredentialError(
-                f"credential {name!r} has no token value. Fill in the attached credential."
-            )
-        raise CredentialError(
-            f"credential {name!r} has no token. "
-            f"Set {_env_prefix(name)}API_TOKEN in credentials/.env."
-        )
+        raise _no_token_error(name, cfg)
     return {str(header): str(value)}
+
+
+def credential_param(name: str, key: str, required: bool = True) -> str | None:
+    """One extra parameter of a credential slot (``params[key]``), as a string.
+
+    A missing or empty key raises :class:`CredentialError` when ``required``
+    (the message names the slot and the key, never a value; from
+    ``credentials/.env`` it also names the variable) and returns None otherwise.
+    """
+    payload, from_env = _resolve(name)
+    if not payload:
+        if required:
+            raise _not_configured_error(name)
+        return None
+    params = payload.get("params")
+    value = params.get(key) if isinstance(params, dict) else None
+    if value is None or value == "":
+        if not required:
+            return None
+        message = f"credential '{name}' has no parameter '{key}'. Add it under Advanced parameters."
+        if from_env:
+            message += f" In credentials/.env set {_env_prefix(name)}PARAM_{key.upper()}."
+        raise CredentialError(message)
+    return str(value)
+
+
+def _resolve(name: str) -> tuple[dict[str, Any] | None, bool]:
+    """``(payload, from_env)``: the slot's payload and whether credentials/.env
+    or the environment supplied it (rather than a delivered entry)."""
+    payload = _cloud_payload(name)
+    from_env = payload is None
+    if from_env:
+        payload = _local_payload(name)
+    if payload and _slot_type(name) == _API_TOKEN_TYPE:
+        payload = _with_api_token_auth(payload, _declared_secret_keys(name))
+    return payload, from_env
+
+
+def _not_configured_error(name: str) -> CredentialError:
+    hint = unavailable_reason(name)
+    if hint:
+        return CredentialError(f"credential {name!r} is unavailable: {hint}.")
+    return CredentialError(
+        f"credential {name!r} is not configured. "
+        f"Set {_env_prefix(name)}<FIELD> in credentials/.env "
+        f"(see credentials/README.md)."
+    )
 
 
 def get_credential(
@@ -825,21 +997,10 @@ def get_credential(
     (:class:`CredentialLocked`) or a broker error raises even with
     ``required=False``: a default is never a stand-in for a declined credential.
     """
-    payload = _cloud_payload(name)
-    if payload is None:
-        payload = _local_payload(name)
-    if payload and _slot_type(name) == _API_TOKEN_TYPE:
-        payload = _with_api_token_header(payload)
+    payload, _ = _resolve(name)
     if not payload:
         if required:
-            hint = unavailable_reason(name)
-            if hint:
-                raise CredentialError(f"credential {name!r} is unavailable: {hint}.")
-            raise CredentialError(
-                f"credential {name!r} is not configured. "
-                f"Set {_env_prefix(name)}<FIELD> in credentials/.env "
-                f"(see credentials/README.md)."
-            )
+            raise _not_configured_error(name)
         return default
     if field is None:
         return payload

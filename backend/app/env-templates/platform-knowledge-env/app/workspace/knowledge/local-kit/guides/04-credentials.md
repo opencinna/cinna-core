@@ -68,6 +68,56 @@ APIs take a plain bearer token, and that slot declares one field and one variabl
 and `api_token_template` only when the API wants another header (see the
 `api_token` row below).
 
+### An API token with parameters or another auth scheme
+
+Some APIs want more than a bearer token: HTTP Basic auth with an account email
+as the username, the token as a query parameter, or an extra value such as a
+region or a client secret. Since contract 1.39.0 an `api_token` slot says so with
+two optional keys:
+
+```json
+{
+  "name": "vendor-api",
+  "type": "api_token",
+  "description": "Read access to the vendor's REST API.",
+  "env_prefix": "VENDOR_",
+  "fields": ["api_token"],
+  "auth": {"scheme": "basic", "username": "{param.email}"},
+  "declared_fields": [
+    {"key": "email", "label": "Account email", "required": true, "secret": false,
+     "placeholder": "name@company.com"}
+  ]
+}
+```
+
+- `auth.scheme` is `bearer` (the default), `custom` (with `template`, e.g.
+  `X-API-Key: {TOKEN}`), `basic` (with `username`, required) or `query` (with
+  `query_param`, required, e.g. `api_key`). `template` and `username` may hold
+  `{TOKEN}` and `{param.<key>}`; nothing else is syntax.
+- `declared_fields` lists the extra parameters, in the order the user is asked
+  for them. `key` is lower case (`^[a-z][a-z0-9_]{0,39}$`), `label` defaults to
+  the key, `required` defaults to true, `secret` to false. A secret field never
+  has a `default`. In a plugin's `.cinna-plugin/plugin.json` the same list is
+  called `fields`; here `fields` already is the list of payload field names.
+- `kit.py validate` warns on a malformed `auth` or `declared_fields` and on a
+  `{param.<key>}` that is not a declared field.
+
+The matching `.env` names are `<P>API_TOKEN_TYPE` (the scheme),
+`<P>API_TOKEN_TEMPLATE`, `<P>BASIC_USERNAME`, `<P>QUERY_PARAM_NAME`, and
+`<P>PARAM_<KEY in upper case>` for each parameter:
+
+```
+VENDOR_API_TOKEN=
+VENDOR_API_TOKEN_TYPE=basic
+VENDOR_BASIC_USERNAME={param.email}
+VENDOR_PARAM_EMAIL=
+```
+
+A parameter is secret when its declared field says `"secret": true`; the value is
+masked in forms and redacted from cloud output; scripts must not print it. On an
+unconfigured slot `credential_param(slot, key, required=False)` returns `None` in
+the kit but raises `CredentialMissing` in the cloud env SDK.
+
 ### A slot that arrived with a plugin or skill
 
 When the agent's **own** scripts or dashboard components read a credential slot that
@@ -110,7 +160,7 @@ cloud. These are the values `type` may take:
 | `email_imap` | `host`, `port`, `login`, `password`, `is_ssl` | Reading mail. |
 | `email_smtp` | `host`, `port`, `username`, `password`, `from_email`, `use_tls`, `use_ssl` | Sending mail. |
 | `odoo` | `url`, `database_name`, `login`, `api_token` | Odoo XML-RPC / JSON-RPC. |
-| `api_token` | `api_token`; for a custom header also `api_token_type`, `api_token_template` | Generic HTTP API. A bearer token needs only `api_token`: no type means `Authorization: Bearer <token>`. For another header set `api_token_type` to `custom` and `api_token_template` to its shape with `{TOKEN}`, e.g. `X-API-Key: {TOKEN}`. Scripts receive `http_header_name` and `http_header_value`, see §4. |
+| `api_token` | `api_token`; for a custom header also `api_token_type`, `api_token_template` | Generic HTTP API. A bearer token needs only `api_token`: no type means `Authorization: Bearer <token>`. For another header set `api_token_type` to `custom` and `api_token_template` to its shape with `{TOKEN}`, e.g. `X-API-Key: {TOKEN}`. For HTTP Basic auth or a query parameter, and for extra parameters, see "An API token with parameters or another auth scheme" in §1. Scripts receive `http_header_name` and `http_header_value` (or `http_query_name` and `http_query_value` for the `query` scheme) and `params`, see §4. |
 | `google_service_account` | the service-account JSON fields (`project_id`, `private_key`, `client_email`, …) | Server-to-server Google access. |
 | `ssh_key` | `public_key`, `private_key`, `fingerprint`, `key_type` | SSH / git access. |
 | `gmail_oauth`, `gmail_oauth_readonly` | `access_token`, `token_type`, `expires_at`, `scope`, `granted_user_email`, `granted_user_name` | Cloud, and Cinna Desktop when the credential is created in Cinna Desktop (New in Attach credential) or on the platform and attached. |
@@ -246,6 +296,28 @@ headers = api_token_headers("vendor-api")   # {"Authorization": "Bearer …"}
 #     headers = {cfg["http_header_name"]: cfg["http_header_value"]}
 resp = requests.get(url, headers=headers, timeout=30)
 ```
+
+`api_token_auth` works for every scheme, the `query` one included, which has no
+header (`api_token_headers` refuses it with "uses query auth; use
+api_token_auth()"). Extra parameters come from `credential_param`:
+
+```python
+from cinna_credentials import api_token_auth, credential_param
+
+auth = api_token_auth("vendor-api")   # {"headers": {...} or {}, "query": {...} or {}}
+region = credential_param("vendor-api", "region")                     # raises when missing
+team = credential_param("vendor-api", "team", required=False)         # None when missing
+resp = requests.get(url, headers=auth["headers"], params=auth["query"], timeout=30)
+```
+
+A missing required parameter raises `CredentialError` with "credential
+'vendor-api' has no parameter 'region'. Add it under Advanced parameters." (from
+`credentials/.env` it also names the variable). The delivered payload carries
+`auth_scheme`, `params` (`{key: value}`, secrets included) and
+`secret_param_keys`; never print a value whose key is in `secret_param_keys`. In a
+cloud agent's own app code the same helpers are methods:
+`credentials.api_token_auth(slot)`, `credentials.credential_param(slot, key)`
+(`from cinna_api import credentials, CredentialError`).
 
 An OAuth slot (the Google types and `oauth2_app`) is used through a fresh access
 token. In the agent's own scripts:

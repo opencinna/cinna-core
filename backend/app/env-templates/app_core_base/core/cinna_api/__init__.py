@@ -59,6 +59,7 @@ from pydantic import BaseModel, Field
 from .caller import Caller, caller
 from .credentials import (
     CapabilityRequestRateLimited,
+    CredentialError,
     CredentialMissing,
     CredentialRefreshError,
     credentials,
@@ -73,6 +74,7 @@ __all__ = [
     "api",
     "credentials",
     "CapabilityRequestRateLimited",
+    "CredentialError",
     "CredentialMissing",
     "CredentialRefreshError",
     "caller",

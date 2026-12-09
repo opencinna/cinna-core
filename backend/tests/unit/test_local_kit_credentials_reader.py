@@ -227,11 +227,11 @@ import threading
 from contextlib import contextmanager
 
 
-def test_helper_version_is_1_35_1_and_not_ahead_of_the_contract_minor(reader) -> None:
+def test_helper_version_is_1_39_0_and_not_ahead_of_the_contract_minor(reader) -> None:
     # HELPER_VERSION names the contract the helper last changed in; later
     # contracts that leave the helper alone do not move it. Its patch number may
     # run ahead: the desktop offers an update only when the version differs.
-    assert reader.HELPER_VERSION == "1.35.1"
+    assert reader.HELPER_VERSION == "1.39.0"
     if KIT_SOURCE == "docs":
         contract = (SCRIPT.parents[3] / "CONTRACT_VERSION").read_text().strip()
         as_tuple = lambda v: tuple(int(p) for p in v.split("."))  # noqa: E731
@@ -509,8 +509,10 @@ def test_derivation_matches_core_process_api_token_credential(reader) -> None:
         {"api_token_type": "", "api_token_template": "X-Key: {TOKEN}", "api_token": "t"},
         {"api_token_type": "", "api_token_template": "", "api_token": "t"},
     ):
-        derived = reader._with_api_token_header(dict(data))
-        assert {k: derived[k] for k in ("http_header_name", "http_header_value")} == transform(data)
+        derived = reader._with_api_token_auth(dict(data))
+        pair = ("http_header_name", "http_header_value")
+        core_derived = transform(data)
+        assert {k: derived[k] for k in pair} == {k: core_derived[k] for k in pair}
 
 
 def test_attached_header_pair_passes_through_unchanged(reader, monkeypatch) -> None:
@@ -549,6 +551,241 @@ def test_api_token_headers_refuses_another_type(reader, monkeypatch) -> None:
     with pytest.raises(reader.CredentialError) as exc:
         reader.api_token_headers("Mailbox")
     assert "not 'api_token'" in str(exc.value)
+
+
+# ---------------------------------------------------------------------------
+# api_token parameters and auth schemes (contract 1.39.0)
+# ---------------------------------------------------------------------------
+
+_BASIC_B64 = "Basic bWVAb3JnLmNvbTp0b2s="  # base64("me@org.com:tok")
+
+
+def _slot_with(**extra) -> dict:
+    return {**_VENDOR_SLOT, **extra}
+
+
+def _env_slot(reader, text: str, **slot_extra) -> None:
+    reader.MANIFEST.write_text(json.dumps({"credentials": [_slot_with(**slot_extra)]}))
+    reader.LOCAL_ENV.write_text(text)
+
+
+def _delivered(reader, data: dict) -> None:
+    _write(reader, [_VENDOR_SLOT],
+           [{"name": "vendor-api", "type": "api_token", "service_uri": "vendor-api",
+             "credential_data": data}])
+
+
+def test_env_basic_scheme_builds_the_byte_exact_basic_header(reader) -> None:
+    _env_slot(reader, "VENDOR_API_TOKEN=tok\nVENDOR_API_TOKEN_TYPE=basic\n"
+                      "VENDOR_BASIC_USERNAME=me@org.com\n")
+    assert reader.api_token_headers("vendor-api") == {"Authorization": _BASIC_B64}
+    assert reader.api_token_auth("vendor-api") == {
+        "headers": {"Authorization": _BASIC_B64}, "query": {}}
+
+
+def test_env_basic_username_may_reference_a_param(reader) -> None:
+    _env_slot(reader, "VENDOR_API_TOKEN=tok\nVENDOR_API_TOKEN_TYPE=basic\n"
+                      "VENDOR_BASIC_USERNAME={param.email}\nVENDOR_PARAM_EMAIL=me@org.com\n")
+    assert reader.api_token_headers("vendor-api") == {"Authorization": _BASIC_B64}
+
+
+def test_env_query_scheme_goes_to_query_and_headers_refuse(reader) -> None:
+    _env_slot(reader, "VENDOR_API_TOKEN=tok-1\nVENDOR_API_TOKEN_TYPE=query\n"
+                      "VENDOR_QUERY_PARAM_NAME=api_key\n")
+    assert reader.api_token_auth("vendor-api") == {
+        "headers": {}, "query": {"api_key": "tok-1"}}
+    with pytest.raises(reader.CredentialError) as exc:
+        reader.api_token_headers("vendor-api")
+    assert str(exc.value) == "credential 'vendor-api' uses query auth; use api_token_auth()"
+    assert "tok-1" not in str(exc.value)
+
+
+def test_env_query_without_token_reports_query_auth_before_missing_token(reader) -> None:
+    _env_slot(reader, "VENDOR_API_TOKEN_TYPE=query\nVENDOR_QUERY_PARAM_NAME=api_key\n")
+    with pytest.raises(reader.CredentialError) as exc:
+        reader.api_token_headers("vendor-api")
+    assert "uses query auth" in str(exc.value)
+    # api_token_auth has nothing to send: the missing-token error names the variable.
+    with pytest.raises(reader.CredentialError) as exc:
+        reader.api_token_auth("vendor-api")
+    assert "VENDOR_API_TOKEN" in str(exc.value)
+
+
+def test_env_params_fold_into_credential_param_and_custom_template(reader) -> None:
+    _env_slot(reader, "VENDOR_API_TOKEN=tok-1\nVENDOR_API_TOKEN_TYPE=custom\n"
+                      "VENDOR_API_TOKEN_TEMPLATE=X-Key: {TOKEN}:{param.org_id}\n"
+                      "VENDOR_PARAM_ORG_ID=org-7\nVENDOR_PARAM_REGION=eu\n")
+    assert reader.api_token_headers("vendor-api") == {"X-Key": "tok-1:org-7"}
+    assert reader.credential_param("vendor-api", "org_id") == "org-7"
+    assert reader.credential_param("vendor-api", "region") == "eu"
+    cfg = reader.require_credential("vendor-api")
+    assert cfg["params"] == {"org_id": "org-7", "region": "eu"}
+    assert cfg["secret_param_keys"] == []
+    assert cfg["auth_scheme"] == "custom"
+
+
+def test_env_declared_secret_field_marks_the_param_secret(reader) -> None:
+    _env_slot(reader, "VENDOR_API_TOKEN=tok\nVENDOR_PARAM_ORG_ID=org-7\n"
+                      "VENDOR_PARAM_SIGNING=s3cret\n",
+              declared_fields=[{"key": "signing", "secret": True},
+                               {"key": "org_id", "secret": False}])
+    cfg = reader.require_credential("vendor-api")
+    assert cfg["secret_param_keys"] == ["signing"]
+    assert reader.credential_param("vendor-api", "signing") == "s3cret"
+
+
+def test_env_credential_param_missing_names_the_slot_key_and_variable(reader) -> None:
+    _env_slot(reader, "VENDOR_API_TOKEN=tok\n")
+    with pytest.raises(reader.CredentialError) as exc:
+        reader.credential_param("vendor-api", "org_id")
+    assert str(exc.value) == (
+        "credential 'vendor-api' has no parameter 'org_id'. "
+        "Add it under Advanced parameters. In credentials/.env set VENDOR_PARAM_ORG_ID.")
+    assert reader.credential_param("vendor-api", "org_id", required=False) is None
+
+
+def test_env_credential_param_with_an_empty_value_counts_as_missing(reader) -> None:
+    _env_slot(reader, "VENDOR_API_TOKEN=tok\nVENDOR_PARAM_ORG_ID=\n")
+    with pytest.raises(reader.CredentialError):
+        reader.credential_param("vendor-api", "org_id")
+    assert reader.credential_param("vendor-api", "org_id", required=False) is None
+
+
+def test_credential_param_on_an_unconfigured_slot(reader) -> None:
+    _env_slot(reader, "")
+    with pytest.raises(reader.CredentialError) as exc:
+        reader.credential_param("vendor-api", "org_id")
+    assert "not configured" in str(exc.value)
+    assert reader.credential_param("vendor-api", "org_id", required=False) is None
+
+
+def test_delivered_params_basic_and_query_pass_through(reader) -> None:
+    _delivered(reader, {
+        "http_header_name": "Authorization", "http_header_value": _BASIC_B64,
+        "http_query_name": None, "http_query_value": None,
+        "auth_scheme": "basic", "params": {"org_id": "org-7"}, "secret_param_keys": [],
+        "service_uri": "vendor-api"})
+    assert reader.api_token_auth("vendor-api") == {
+        "headers": {"Authorization": _BASIC_B64}, "query": {}}
+    assert reader.credential_param("vendor-api", "org_id") == "org-7"
+    # A local variable never overrides a delivered entry.
+    os.environ["VENDOR_PARAM_ORG_ID"] = "local"
+    try:
+        assert reader.credential_param("vendor-api", "org_id") == "org-7"
+    finally:
+        del os.environ["VENDOR_PARAM_ORG_ID"]
+
+
+def test_delivered_query_credential(reader) -> None:
+    _delivered(reader, {
+        "http_header_name": None, "http_header_value": None,
+        "http_query_name": "api_key", "http_query_value": "tok-1",
+        "auth_scheme": "query", "params": {}, "secret_param_keys": [],
+        "service_uri": "vendor-api"})
+    assert reader.api_token_auth("vendor-api") == {
+        "headers": {}, "query": {"api_key": "tok-1"}}
+    with pytest.raises(reader.CredentialError, match="uses query auth; use api_token_auth"):
+        reader.api_token_headers("vendor-api")
+    with pytest.raises(reader.CredentialError, match="no parameter 'org_id'") as exc:
+        reader.credential_param("vendor-api", "org_id")
+    assert ".env" not in str(exc.value)  # delivered: no .env hint
+
+
+def test_delivered_old_shape_row_without_auth_scheme_is_header_only(reader) -> None:
+    # V10: a platform older than 1.39.0 delivered only the header pair.
+    _delivered(reader, {"http_header_name": "X-API-Key", "http_header_value": "old",
+                        "service_uri": "vendor-api"})
+    assert reader.api_token_auth("vendor-api") == {
+        "headers": {"X-API-Key": "old"}, "query": {}}
+    assert reader.api_token_headers("vendor-api") == {"X-API-Key": "old"}
+    assert reader.credential_param("vendor-api", "x", required=False) is None
+    with pytest.raises(reader.CredentialError, match="no parameter 'x'"):
+        reader.credential_param("vendor-api", "x")
+
+
+def test_delivered_old_shape_query_pair_without_scheme_is_query_auth(reader) -> None:
+    _delivered(reader, {"http_query_name": "k", "http_query_value": "v",
+                        "service_uri": "vendor-api"})
+    assert reader.api_token_auth("vendor-api")["query"] == {"k": "v"}
+    with pytest.raises(reader.CredentialError, match="uses query auth"):
+        reader.api_token_headers("vendor-api")
+
+
+def test_delivered_entry_without_a_token_value_does_not_point_at_env(reader) -> None:
+    _delivered(reader, {"http_header_name": None, "http_header_value": None,
+                        "http_query_name": "k", "http_query_value": "",
+                        "auth_scheme": "query", "params": {}, "service_uri": "vendor-api"})
+    with pytest.raises(reader.CredentialError) as exc:
+        reader.api_token_auth("vendor-api")
+    assert "no token value" in str(exc.value)
+    assert ".env" not in str(exc.value)
+
+
+def test_api_token_auth_refuses_another_type(reader, monkeypatch) -> None:
+    reader.MANIFEST.write_text(json.dumps({"credentials": [
+        {"name": "Mailbox", "type": "email_imap", "env_prefix": "ERP_"}]}))
+    monkeypatch.setenv("ERP_HOST", "imap.example.org")
+    with pytest.raises(reader.CredentialError, match="not 'api_token'"):
+        reader.api_token_auth("Mailbox")
+
+
+def test_api_token_auth_on_an_unconfigured_slot_is_a_credential_error(reader) -> None:
+    _env_slot(reader, "")
+    with pytest.raises(reader.CredentialError, match="not configured"):
+        reader.api_token_auth("vendor-api")
+
+
+def test_broker_delivered_api_token_with_params(locked, monkeypatch) -> None:
+    reader = locked
+    reader.MANIFEST.write_text(json.dumps({"credentials": [_VENDOR_SLOT]}))
+    entry = {"name": "vendor-api", "type": "api_token", "service_uri": "vendor-api",
+             "credential_data": {
+                 "http_header_name": "Authorization", "http_header_value": _BASIC_B64,
+                 "http_query_name": None, "http_query_value": None,
+                 "auth_scheme": "basic", "params": {"org_id": "org-7"},
+                 "secret_param_keys": []}}
+    with _broker([entry]) as httpd:
+        monkeypatch.setenv("CINNA_CREDENTIALS_URL", _url(httpd))
+        monkeypatch.setenv("CINNA_CREDENTIALS_TOKEN", _TOKEN)
+        assert reader.api_token_auth("vendor-api") == {
+            "headers": {"Authorization": _BASIC_B64}, "query": {}}
+        assert reader.credential_param("vendor-api", "org_id") == "org-7"
+
+
+_PARITY_CASES = [
+    {"api_token": "tok"},
+    {"api_token_type": "bearer", "api_token": "tok"},
+    {"api_token_type": "custom", "api_token_template": "X-Key: {TOKEN}", "api_token": "tok"},
+    {"api_token_type": "custom", "api_token_template": "Key {TOKEN}", "api_token": "tok"},
+    {"api_token_type": "custom", "api_token_template": "X: {TOKEN}-{param.a}-{param.gone}",
+     "api_token": "tok", "params": [{"key": "a", "value": "1", "secret": True}]},
+    {"api_token_type": "custom", "api_token": "tok"},
+    {"api_token_type": "weird", "api_token": "tok"},
+    {"api_token_type": "", "api_token": "tok"},
+    {"api_token_type": "basic", "basic_username": "me@org.com", "api_token": "tok"},
+    {"api_token_type": "basic", "basic_username": "{param.u}:{TOKEN}", "api_token": "tok",
+     "params": [{"key": "u", "value": "me", "secret": False}]},
+    {"api_token_type": "basic", "api_token": "tok"},
+    {"api_token_type": "query", "query_param_name": "api_key", "api_token": "tok",
+     "params": [{"key": "a", "value": None, "secret": True}, {"key": "a", "value": "2"}]},
+    {"api_token_type": "query", "api_token": "tok"},
+    {"api_token_type": "custom", "api_token_template": None, "api_token": "tok"},
+]
+
+
+@pytest.mark.parametrize("data", _PARITY_CASES)
+def test_kit_derivation_matches_core_api_token_auth_derive(reader, data) -> None:
+    core = pytest.importorskip("app.services.credentials.api_token_auth")
+    expected = core.derive(dict(data))
+    got = reader._derive_api_token(dict(data))
+    assert got == expected
+
+
+def test_basic_header_is_byte_exact_in_kit_and_core(reader) -> None:
+    data = {"api_token_type": "basic", "basic_username": "me@org.com", "api_token": "tok"}
+    assert reader._derive_api_token(data)["http_header_value"] == _BASIC_B64
+    core = pytest.importorskip("app.services.credentials.api_token_auth")
+    assert core.derive(data)["http_header_value"] == _BASIC_B64
 
 
 # ---------------------------------------------------------------------------

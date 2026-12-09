@@ -16,6 +16,70 @@ folder role moved, or a manifest field changed meaning; a tool whose major is
 older than the folder's must refuse to operate it and ask to be updated.
 **Minor** bumps are additive and safe to ignore. See "Compatibility" below.
 
+## 1.39.0 — API token parameters and auth schemes
+
+Additive. Every 1.x folder stays valid; no folder role changes. Older tools
+accept the new keys, because the schema allows unknown keys, and an older
+helper still sends bearer, custom and basic tokens through the header pair.
+
+An `api_token` credential can carry extra parameters (an account email, a
+region, a client secret) and be sent as HTTP Basic auth or as a query
+parameter, besides the bearer and custom header schemes.
+
+### Added
+
+- **`cinna-agent.json` `credentials[].auth`** (`{scheme, template?, username?,
+  query_param?}`, scheme `bearer`, `custom`, `basic` or `query`) and
+  **`credentials[].declared_fields`** (`[{key, label?, description?, required,
+  secret, default?, placeholder?}]`), for an `api_token` slot only. The field
+  list is `declared_fields` here because `credentials[].fields` already is the
+  list of payload field names; a plugin's `.cinna-plugin/plugin.json` calls it
+  `fields`. `template` and `username` may hold `{TOKEN}` and `{param.<key>}`
+  with `<key>` a declared field. `kit.py validate` warns (never errors) on a
+  malformed `auth` or `declared_fields`, an unknown `{param.<key>}`, a missing
+  `username` (basic) or `query_param` (query), and a `default` on a secret
+  field. New conformance cases: `credentials-api-token-basic-declared`
+  (silent) and `credentials-api-token-auth-invalid` (warns).
+- **`schema/cinna-plugin.schema.json`** — `credentials[].auth` and
+  `credentials[].fields`, the same shapes. A SKILL.md `credentials:` block stays
+  `slot`, `type`, `description`.
+- **`templates/agent/scripts/cinna_credentials.py`** (`HELPER_VERSION` 1.35.1 →
+  1.39.0) — `api_token_auth(name) -> {"headers": {...} | {}, "query": {...} |
+  {}}` for any scheme, and `credential_param(name, key, required=True) -> str |
+  None`. A required missing parameter raises `CredentialError("credential
+  '<name>' has no parameter '<key>'. Add it under Advanced parameters.")`, and
+  from `credentials/.env` adds `In credentials/.env set <P>PARAM_<KEY>.` The
+  cloud SDK has the same names as methods: `credentials.api_token_auth(slot)`,
+  `credentials.credential_param(slot, key)`, raising `cinna_api.CredentialError`.
+- **Delivered `api_token` payload** (cloud `credentials.json`, Cinna Desktop,
+  the helper): besides `http_header_name` / `http_header_value`, it carries
+  `http_query_name`, `http_query_value` (the `query` scheme, which has no
+  header pair), `auth_scheme`, `params` (`{key: value}`, secrets included) and
+  `secret_param_keys`. `service_uri` is there only when the credential has one.
+- **`credentials/.env`** names: `<P>BASIC_USERNAME`, `<P>QUERY_PARAM_NAME` and
+  `<P>PARAM_<KEY in upper case>` for each parameter. A parameter is secret when
+  the slot's `declared_fields` say so.
+
+### Changed
+
+- **`api_token_headers(name)`** raises `CredentialError("credential '<name>'
+  uses query auth; use api_token_auth()")` for a `query` credential instead of
+  reporting a missing token. It still never returns an empty dict.
+- **Guide 04** documents the schemes, parameters, `.env` names and helpers;
+  `templates/agent/credentials/README.md` and `.env.example` list the new names.
+
+### Compatibility
+
+- An older helper given a new payload sends bearer, custom and basic tokens as
+  before and ignores `params`; for a `query` credential it reports no header,
+  which is safe. Scripts that read parameters should require `HELPER_VERSION`
+  1.39.0 or newer.
+- A new helper given an older platform's payload (no `auth_scheme`, no
+  `params`) uses the header pair; `credential_param` raises the "Add it under
+  Advanced parameters" message.
+- A host that ignores `auth` and `declared_fields` runs the slot as a plain
+  token slot. Stored credentials need no migration.
+
 ## 1.38.0 — Choose what syncs: the `sync` section
 
 Additive. Every 1.x folder stays valid. Older tools accept the section, because

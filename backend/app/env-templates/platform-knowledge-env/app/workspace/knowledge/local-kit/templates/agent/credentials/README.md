@@ -34,6 +34,15 @@ Read access to the vendor's REST API, sent as `Authorization: Bearer <token>`.
 | Field | Variable | Notes |
 |-------|----------|-------|
 | api_token | `VENDOR_API_TOKEN` | personal access token, read scope |
+
+An `api_token` slot that sends the token another way, or needs extra parameters,
+lists those variables too: `VENDOR_API_TOKEN_TYPE` (`custom`, `basic` or
+`query`), `VENDOR_API_TOKEN_TEMPLATE` (custom), `VENDOR_BASIC_USERNAME` (basic),
+`VENDOR_QUERY_PARAM_NAME` (query) and `VENDOR_PARAM_<KEY>` per parameter, e.g.
+
+| Field | Variable | Notes |
+|-------|----------|-------|
+| param `email` | `VENDOR_PARAM_EMAIL` | the account email, used as the Basic username |
 -->
 
 _None yet._
