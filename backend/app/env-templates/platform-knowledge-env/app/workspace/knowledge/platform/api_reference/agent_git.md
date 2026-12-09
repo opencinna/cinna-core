@@ -120,7 +120,7 @@ Auto-generated from OpenAPI spec. Tag: `agent-git`
 - `agent_id`: uuid
 
 
-**Response:** `AgentPublic`
+**Response:** `GitPullResult`
 
 ---
 

@@ -34,7 +34,7 @@ Located at `backend/app/services/credentials/credentials_service.py:258`
 
 The README renderer copies the two keys through only when the entry has them, so the synthetic `current_user` / `owner_identity_token` blocks are rendered without invented values, and it documents the convention in a `## Slots (service_uri)` section. The backend cannot tell which container the README lands in, and a container whose core predates the slot helpers receives it too, so that section tells the agent how to check for `require_slot` and, if it is absent, to ask for an environment rebuild and read `credentials.json` by `service_uri` in the meantime.
 
-The in-`credential_data` copy of `service_uri` for `api_token` is unchanged and stays whitelisted, for scripts written against it.
+The in-`credential_data` copy of `service_uri` for `api_token` is unchanged and stays whitelisted, for scripts written against it. The `api_token` allowlist is the `api_token_auth.derive` output keys plus `service_uri`; `redact_credential_data` also masks `params[k]` for `k` in `secret_param_keys`, and `SENSITIVE_FIELDS` adds `http_query_value`. See [API Token Credentials tech](api_token_credentials_tech.md).
 
 ### `oauth2_app` credentials
 

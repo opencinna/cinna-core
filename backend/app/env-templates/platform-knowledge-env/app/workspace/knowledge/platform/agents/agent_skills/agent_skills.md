@@ -95,6 +95,8 @@ credentials:
 ---
 ```
 
+A SKILL.md `credentials:` item carries only `slot`, `type` and `description`. An `api_token` slot's `auth` and `fields` cannot be written here (the parser has no nested mappings, so such keys are ignored); a plugin declares them in `.cinna-plugin/plugin.json` ([API Token Credentials](../agent_credentials/api_token_credentials.md)).
+
 Use this block-list form: the lightweight frontmatter parser does not support
 inline mapping entries such as `credentials: [{slot: ..., type: ...}]`.
 Omitting `credentials`, a bare `credentials:` or `credentials: []` all declare

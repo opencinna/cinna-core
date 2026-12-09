@@ -19,6 +19,8 @@ docs:
   security hardening: credential_security_hardening.md
   security hardening tech: credential_security_hardening_tech.md
   add credential widget: add_credential_widget.md
+  api token: api_token_credentials.md
+  api token tech: api_token_credentials_tech.md
 ---
 # Agent Credentials
 
@@ -46,7 +48,7 @@ Agents access user-provided credentials (email, APIs, databases, OAuth services)
 8. **gtasks_oauth** - Google Tasks OAuth (full read/write on task lists and tasks; no read-only variant)
 9. **oauth2_app** - OAuth 2.0 against an admin-registered OAuth Application (any standards-based provider, for example a company Odoo); tokens, identity and the application's `api_base_url` / `agent_params` reach the agent (see [OAuth Applications](oauth_applications.md))
 8. **google_service_account** - Google Service Account (private key JSON)
-9. **api_token** - Generic API Token (Bearer or Custom template)
+9. **api_token** - Generic API Token with a bearer, custom-header, basic or query-parameter auth scheme and optional extra parameters (see [API Token Credentials](api_token_credentials.md))
 10. **ssh_key** - SSH key pair (generated or imported) materialized into `~/.ssh/` inside the agent container for `git clone git@…`, `ssh …`, etc. See [SSH Key Credentials](ssh_key_credentials.md).
 11. **file** - One uploaded secret file ("Secret file" in the web app: a certificate, a keystore, a config file), at most 1 MiB per file and 10 MiB per agent, delivered to the environment as a file under `credentials/files/` and never present in `credentials.json`. See [Secret File Credentials](file_credentials.md).
 
@@ -75,10 +77,10 @@ When a bundle is installed, placeholder credentials are created for any user-pro
 
 ### API Token Processing
 
-1. User creates API Token credential, choosing "Bearer" or "Custom" type
-2. For Bearer: system generates `Authorization: Bearer {token}` header pair
-3. For Custom: user provides template (e.g., `X-API-Key: {TOKEN}`), system parses to header name/value
-4. Agent environment receives pre-processed `http_header_name` and `http_header_value` - no parsing needed
+1. User creates API Token credential, choosing a scheme: Bearer, Custom header, Basic or Query parameter, and optionally extra parameters (see [API Token Credentials](api_token_credentials.md))
+2. Bearer, Custom (template such as `X-API-Key: {TOKEN}`) and Basic produce a header pair; Query produces a query-name/value pair instead
+3. Agent environment receives pre-processed `http_header_name` / `http_header_value` (or `http_query_name` / `http_query_value`), `auth_scheme`, `params` and `secret_param_keys` - no parsing needed
+4. Invalid data is rejected with 422; a credential missing its scheme input or a required declared field stays `incomplete`
 5. If the credential has a `service_uri` set (a non-secret audience/slot id stored as a `Credential` column), it is also synced into the credential data so agent scripts can read it alongside the header pair — in addition to the type-agnostic top-level copy every entry carries (below)
 
 ### Slots: finding a credential without knowing its id
@@ -151,7 +153,7 @@ Tokens expiring within 30 minutes are refreshed before each credential push (env
 
 ### Redaction Rules
 
-- Sensitive field values replaced with `***REDACTED***` in README
+- Sensitive field values replaced with `***REDACTED***` in README (for `api_token`: the header and query values and every `params` value whose key is in `secret_param_keys`; non-secret params stay visible)
 - Fields with empty/null values shown as-is (safe, indicates missing configuration)
 - README structure mirrors `credentials.json` exactly (no confusion for agents)
 - Fields excluded by whitelisting do NOT appear in README at all

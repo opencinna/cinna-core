@@ -5,7 +5,7 @@
 **Backend**
 - `backend/app/models/plugins/llm_plugin.py` — All database models and API schemas (`LLMPluginMarketplace`, `LLMPluginMarketplacePlugin`, `AgentPluginLink`, `PluginSource`, `PluginInstallResult`, `PluginSyncResponse`, `EnvironmentSyncStatus`)
 - `backend/app/services/plugins/llm_plugin_service.py` — Main business logic service (`build_plugin_manifest`, `sync_plugins_to_agent_environments`, marketplace CRUD + sync)
-- `backend/app/services/plugins/plugin_credential_slots.py` — slot helpers used by install/upgrade/uninstall and the directory (`merged_credential_slots`, `slots_to_specs`, `resolve_oauth_app`); details in [plugin_marketplaces_tech](../../application/plugin_marketplaces/plugin_marketplaces_tech.md)
+- `backend/app/services/plugins/plugin_credential_slots.py` — slot helpers (they also carry an `api_token` slot's `auth`/`fields`; see [API Token Credentials tech](../agent_credentials/api_token_credentials_tech.md)) used by install/upgrade/uninstall and the directory (`merged_credential_slots`, `slots_to_specs`, `resolve_oauth_app`); details in [plugin_marketplaces_tech](../../application/plugin_marketplaces/plugin_marketplaces_tech.md)
 - `backend/app/services/credentials/oauth_app_match.py` — the OAuth app match rule used for the matched app on install rows
 - `backend/app/services/bundles/plugin_sync.py` — Bundle plugin snapshot/merge helpers (`snapshot_plugin_specs`, `materialise`, `merge`)
 - `backend/app/services/bundles/publish_service.py` — `_collect_plugin_specs`, `_copy_plugins_tree` (bundle snapshot)

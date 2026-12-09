@@ -197,6 +197,8 @@ A plugin tells Cinna which credentials it needs in two places, both read at sync
 
 The component analysis stores them as `components.credentials` (plugin first, then skills, not deduplicated; each item carries `source` = `plugin` or `skill:<name>`), plus `has_cinna_manifest` and `warnings`. The effective list is deduplicated on `(type, slot)`. A bad manifest never fails the entry; it declares nothing and adds a warning: `cinna_manifest_invalid` (not an object, missing or non-integer or lower `schema`, a `credentials` value that is not a valid list, which includes `null`), `cinna_manifest_schema_unsupported` (a newer `schema`), or `skill_credentials_invalid` (a skill's block, naming the skill; the skill stays listed without credentials). Rows analysed before this feature are re-queued once so their slots appear.
 
+An `api_token` slot in `.cinna-plugin/plugin.json` may also declare `auth` (scheme `bearer`, `custom`, `basic` or `query`, with its template, username or query parameter) and `fields` (the parameters the credential asks for); an invalid one makes the manifest `cinna_manifest_invalid`. A SKILL.md `credentials:` block cannot carry them. See [API Token Credentials](../../agents/agent_credentials/api_token_credentials.md).
+
 An `oauth2_app` slot's name is a Service URI; the platform matches it to an admin-registered application ([OAuth Applications](../../agents/agent_credentials/oauth_applications.md)).
 
 ### Connection check

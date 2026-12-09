@@ -139,8 +139,8 @@ load-bearing:
    **top-level and type-agnostic**, outside `credential_data`, so steps 5 and 7 — which act on
    `credential_data` alone — can neither drop nor mask them: that is what lets a script find a
    credential by **slot** whatever its type, and tell a filled one from an empty one. `api_token`
-   rows are additionally rewritten by `_process_api_token_credential` into a ready-to-use
-   `http_header_name` / `http_header_value` pair, and keep the older in-data `service_uri` copy.
+   rows are additionally rewritten by `_process_api_token_credential` (`api_token_auth.derive`) into a ready-to-use
+   header pair, or query pair for the `query` scheme, plus `auth_scheme`, `params` and `secret_param_keys`, and keep the older in-data `service_uri` copy.
 2. **Shape `agent_api` credentials.** `_shape_agent_api_keys_for_env` resolves `AgentApiToken.kind`,
    the credential owner and the issued-key status in batch. Connections are kept when their producer
    still exists. An **issued key** is kept only when credential owner == key recipient == the

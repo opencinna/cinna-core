@@ -60,7 +60,7 @@
 
 - `docs/local_agent_kit/templates/agent/scripts/cinna_credentials.py` (mirrored to
   `backend/app/env-templates/platform-knowledge-env/app/workspace/knowledge/local-kit/templates/agent/scripts/cinna_credentials.py`
-  by `sync_platform_knowledge.py`) — `HELPER_VERSION = "1.35.1"` (1.35.1 reads the `CINNA_SLOTS_*` names; kit contract 1.29.0 adds the Credentials Lock broker reader, below, and 1.29.1 stops it re-creating the scratch root; 1.23.0: an `api_token` slot from env/`.env` also gets `http_header_name` / `http_header_value`, derived as core's `_process_api_token_credential` does; `api_token_headers(slot)`). Reads, in order:
+  by `sync_platform_knowledge.py`) — `HELPER_VERSION = "1.39.0"` (1.39.0 adds `api_token_auth(slot)` / `credential_param(slot, key)` and the `.env` names `<P>PARAM_<KEY>`, `<P>BASIC_USERNAME`, `<P>QUERY_PARAM_NAME`; 1.35.1 reads the `CINNA_SLOTS_*` names; kit contract 1.29.0 adds the Credentials Lock broker reader, below, and 1.29.1 stops it re-creating the scratch root; 1.23.0: an `api_token` slot from env/`.env` also gets `http_header_name` / `http_header_value`, derived as core's `_process_api_token_credential` does; `api_token_headers(slot)`). Reads, in order:
   `CINNA_SLOTS_FILE`, else the older `CINNA_CREDENTIALS_PATH` (if set), then `credentials/credentials.json` (array or `{"credentials":
   [...]}` envelope), then the legacy root object, then environment variables, then
   `credentials/.env`. `by_slot` / `require_slot` match on `service_uri` only, never on name or
@@ -267,7 +267,7 @@ an optional `code`. Refusal reasons added: `pending_authorization`, `reauthoriza
 
 - `credential_to_env_dict(credential, credential_data) -> dict` — the pre-whitelist entry shape
   (`id`, `name`, `type`, `notes`, `service_uri`, `is_placeholder`, `credential_data`), including the
-  `api_token` → HTTP-header-pair rewrite. Used by both `get_agent_credentials_with_data` (cloud
+  `api_token` derivation (`api_token_auth.derive`: header or query pair, `auth_scheme`, `params`, `secret_param_keys`). Used by both `get_agent_credentials_with_data` (cloud
   sync) and Desktop delivery.
 - `prepare_credentials_for_environment(session, agent_id, *, selected_credentials=None,
   desktop_owner=None)` — accepts either an `agent_id` (cloud path, looks up linked credentials and

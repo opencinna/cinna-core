@@ -761,6 +761,10 @@ copy of it.
   exact error-path set, `warnings` must all appear, `no_warnings` must not.
   Manifest-level only — no folder around the manifest.
 
+### Contract 1.39.0 — API token parameters and auth schemes
+
+Additive. `cinna-agent.json` `credentials[]` may carry `auth` (`{scheme, template?, username?, query_param?}`) and `declared_fields` (`[{key, label?, required, secret, default?, placeholder?}]`) for an `api_token` slot; the field list is `declared_fields` here because `credentials[].fields` already lists payload field names (a plugin's `.cinna-plugin/plugin.json` calls it `fields`). `kit.py validate` only warns on malformed values. The reader helper (`HELPER_VERSION` 1.39.0) adds `api_token_auth`, `credential_param` and `CredentialError`, and `credentials/.env` names `<P>BASIC_USERNAME`, `<P>QUERY_PARAM_NAME`, `<P>PARAM_<KEY>`. Cloud and Desktop deliver the derived payload; see [API Token Credentials](../../agents/agent_credentials/api_token_credentials.md).
+
 ### Contract 1.38.0 — the `sync` section
 
 Additive. `cinna-agent.json` may carry `sync: {auto: [path], on_request: [path]}`,
