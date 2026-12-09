@@ -17,7 +17,11 @@ from sqlalchemy import Column, Index, JSON
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlmodel import Field, Relationship, SQLModel
 
-from app.models.skills.schemas import SkillCredentialProvisionPublic
+from app.models.skills.schemas import (
+    SkillCredentialProvisionPublic,
+    SlotAuth,
+    SlotField,
+)
 
 #: Repository formats this platform knows how to parse. Each value names a
 #: catalog layout and a parser:
@@ -443,6 +447,10 @@ class PluginCredentialSlot(SQLModel):
     description: Optional[str] = None
     #: ``"plugin"`` (``.cinna-plugin/plugin.json``) or ``"skill:<name>"``.
     source: str
+    #: ``api_token`` only, from ``.cinna-plugin/plugin.json``; ``None`` when
+    #: undeclared (SKILL.md cannot declare them).
+    auth: Optional[SlotAuth] = None
+    fields: Optional[list[SlotField]] = None
 
 
 class PluginComponentWarning(SQLModel):

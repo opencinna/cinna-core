@@ -410,3 +410,155 @@ def test_manifest_version_is_claude_only(tmp_path: Path) -> None:
 )
 def test_effective_claude_version(entry_version, components, expected) -> None:
     assert effective_claude_version(entry_version, components) == expected
+
+
+# ── api_token slot ``auth`` / ``fields`` (api-credential-fields V5, V10) ──────
+
+_CINNA = ".cinna-plugin/plugin.json"
+
+
+def _cinna_slots(tmp_path: Path, credentials, **extra):
+    manifest = {"schema": 1, "credentials": credentials, **extra}
+    _put(tmp_path, {_CINNA: manifest})
+    analysis = analyse_plugin_tree(tmp_path, {"name": "p"}, "claude")
+    return analysis.components["credentials"], analysis.components["warnings"]
+
+
+def _token_slot(**extra) -> dict:
+    return {"slot": "api.example.com", "type": "api_token", **extra}
+
+
+def test_plugin_json_auth_and_fields_are_parsed_and_defaulted(tmp_path: Path) -> None:
+    slots, warnings = _cinna_slots(
+        tmp_path,
+        [
+            _token_slot(
+                auth={"scheme": "basic", "username": "{param.email}"},
+                fields=[
+                    {"key": "email", "label": "Email", "placeholder": "me@org.com"},
+                    {"key": "region", "required": False, "default": "eu", "description": "Region"},
+                    {"key": "acct", "secret": True},
+                ],
+            )
+        ],
+    )
+    assert warnings == []
+    assert slots[0]["auth"] == {"scheme": "basic", "username": "{param.email}"}
+    assert slots[0]["fields"] == [
+        {"key": "email", "label": "Email", "placeholder": "me@org.com",
+         "required": True, "secret": False},
+        {"key": "region", "description": "Region", "required": False,
+         "secret": False, "default": "eu"},
+        {"key": "acct", "required": True, "secret": True},
+    ]
+
+
+def test_plugin_json_query_and_custom_auth(tmp_path: Path) -> None:
+    slots, warnings = _cinna_slots(
+        tmp_path,
+        [
+            _token_slot(slot="q.example.com", auth={"scheme": "query", "query_param": "api_key"}),
+            _token_slot(
+                slot="c.example.com",
+                auth={"scheme": "custom", "template": "X-Acct: {param.acct}"},
+                fields=[{"key": "acct"}],
+            ),
+        ],
+    )
+    assert warnings == []
+    assert slots[0]["auth"] == {"scheme": "query", "query_param": "api_key"}
+    assert "fields" not in slots[0]
+    assert slots[1]["auth"] == {"scheme": "custom", "template": "X-Acct: {param.acct}"}
+
+
+def test_manifest_without_new_keys_yields_identical_slots(tmp_path: Path) -> None:
+    slots, warnings = _cinna_slots(
+        tmp_path, [_token_slot(description="GitHub token"), {"slot": "o", "type": "oauth2_app"}]
+    )
+    assert warnings == []
+    assert slots == [
+        {"slot": "api.example.com", "type": "api_token",
+         "description": "GitHub token", "source": "plugin"},
+        {"slot": "o", "type": "oauth2_app", "description": None, "source": "plugin"},
+    ]
+
+
+@pytest.mark.parametrize(
+    "slot",
+    [
+        _token_slot(auth={"scheme": "oauth"}),
+        _token_slot(auth={"scheme": "basic"}),
+        _token_slot(auth={"scheme": "query"}),
+        _token_slot(auth={"scheme": "query", "query_param": "bad name"}),
+        _token_slot(auth="bearer"),
+        _token_slot(auth={"scheme": "basic", "username": "{param.nope}"}),
+        _token_slot(fields="email"),
+        _token_slot(fields=[{"key": "Bad-Key"}]),
+        _token_slot(fields=[{"key": "a"}, {"key": "a"}]),
+        _token_slot(fields=[{"key": "a", "secret": True, "default": "x"}]),
+        _token_slot(fields=[{"key": "a", "required": "yes"}]),
+        _token_slot(fields=[{"key": f"k{i}"} for i in range(21)]),
+        _token_slot(fields=[{"label": "no key"}]),
+    ],
+    ids=[
+        "unknown-scheme", "basic-no-username", "query-no-param", "query-bad-name",
+        "auth-not-object", "undeclared-placeholder", "fields-not-list", "bad-key",
+        "duplicate-key", "secret-default", "bad-flag", "too-many-fields", "no-key",
+    ],
+)
+def test_invalid_auth_or_fields_is_cinna_manifest_invalid_and_declares_nothing(
+    tmp_path: Path, slot: dict
+) -> None:
+    slots, warnings = _cinna_slots(tmp_path, [slot, {"slot": "ok", "type": "oauth2_app"}])
+    assert slots == []
+    assert [w["code"] for w in warnings] == ["cinna_manifest_invalid"]
+
+
+def test_auth_and_fields_are_ignored_on_other_types(tmp_path: Path) -> None:
+    slots, warnings = _cinna_slots(
+        tmp_path,
+        [{"slot": "o", "type": "oauth2_app", "auth": {"scheme": "bogus"}, "fields": "junk"}],
+    )
+    assert warnings == []
+    assert slots == [{"slot": "o", "type": "oauth2_app", "description": None, "source": "plugin"}]
+
+
+def test_skill_md_nested_auth_and_fields_are_ignored(tmp_path: Path) -> None:
+    skill = (
+        "---\nname: s\ndescription: Does s.\ncredentials:\n"
+        "  - slot: api.example.com\n    type: api_token\n    description: Tok\n"
+        "    auth: basic\n    fields: email\n---\n\n# s\n"
+    )
+    _put(tmp_path, {"skills/s/SKILL.md": skill})
+    a = analyse_plugin_tree(tmp_path, {"name": "p"}, "claude")
+    assert a.components["warnings"] == []
+    assert a.components["credentials"] == [
+        {"slot": "api.example.com", "type": "api_token",
+         "description": "Tok", "source": "skill:s"}
+    ]
+
+
+def test_merged_credential_slots_first_auth_wins_and_fields_union_by_key() -> None:
+    from app.services.plugins.plugin_credential_slots import merged_credential_slots
+
+    components = {
+        "credentials": [
+            {"slot": "s", "type": "api_token", "description": None, "source": "plugin",
+             "fields": [{"key": "a", "required": True}]},
+            {"slot": "s", "type": "api_token", "description": "D", "source": "skill:x",
+             "auth": {"scheme": "query", "query_param": "k"},
+             "fields": [{"key": "a", "required": False}, {"key": "b", "required": True}]},
+            {"slot": "s", "type": "api_token", "description": None, "source": "skill:y",
+             "auth": {"scheme": "bearer"}},
+            {"slot": "plain", "type": "api_token", "description": None, "source": "plugin"},
+        ]
+    }
+    merged = merged_credential_slots(components)
+    assert len(merged) == 2
+    s = merged[0]
+    assert s["source"] == "plugin" and s["description"] == "D"
+    # a later auth fills the missing one; the next later one does not replace it
+    assert s["auth"] == {"scheme": "query", "query_param": "k"}
+    assert s["fields"] == [{"key": "a", "required": True}, {"key": "b", "required": True}]
+    # undeclared slot: keys omitted
+    assert merged[1] == {"slot": "plain", "type": "api_token", "description": None, "source": "plugin"}

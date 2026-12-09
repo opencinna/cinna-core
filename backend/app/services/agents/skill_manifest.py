@@ -228,6 +228,17 @@ SKILL_CREDENTIAL_TYPES: frozenset[str] = frozenset(
     }
 )
 
+#: ``api_token`` slot ``auth``/``fields`` (structured declarations only, i.e.
+#: ``.cinna-plugin/plugin.json``). Vendored mirrors of the rules in
+#: ``app.services.credentials.api_token_auth`` (``SCHEMES``, ``PARAM_KEY_RE``,
+#: ``QUERY_NAME_RE``, ``MAX_PARAMS``), for the same reason as above.
+SLOT_AUTH_SCHEMES: tuple[str, ...] = ("bearer", "custom", "basic", "query")
+SLOT_FIELD_KEY_RE = re.compile(r"^[a-z][a-z0-9_]{0,39}$")
+SLOT_QUERY_PARAM_RE = re.compile(r"^[A-Za-z0-9_.\-]{1,64}$")
+MAX_SLOT_FIELDS = 20
+MAX_SLOT_TEXT_LENGTH = 255
+_SLOT_PLACEHOLDER_RE = re.compile(r"\{param\.([a-z][a-z0-9_]{0,39})\}")
+
 #: Matches the remainder of a ``- key: value`` block-sequence item that starts
 #: a mapping item. The colon must be followed by whitespace or the end of the
 #: line, so ``http://host/x`` and ``Bash(git:*)`` never match.
@@ -639,8 +650,179 @@ def _bounded(value: str, limit: int = 64) -> str:
     return value if len(value) <= limit else value[:limit] + "…"
 
 
+def _optional_text(value: Any, what: str, limit: int) -> tuple[str | None, str | None]:
+    """``(text, problem)`` for an optional text attribute; blank means absent."""
+    if value is None:
+        return None, None
+    if not isinstance(value, str):
+        return None, f"{what} must be text"
+    value = value.strip()
+    if not value:
+        return None, None
+    if len(value) > limit:
+        return None, f"{what} is longer than {limit} characters"
+    return value, None
+
+
+def _optional_flag(value: Any, what: str, default: bool) -> tuple[bool, str | None]:
+    if value is None:
+        return default, None
+    if not isinstance(value, bool):
+        return default, f"{what} must be true or false"
+    return value, None
+
+
+def _parse_slot_field(
+    item: Any, position: int, slot: str
+) -> tuple[dict[str, Any] | None, str | None]:
+    """One ``fields[]`` entry of an ``api_token`` slot, normalised.
+
+    Output: ``{key, label?, description?, required, secret, default?,
+    placeholder?}``; optional keys only when given.
+    """
+    where = f"of the slot '{_bounded(slot)}'"
+    if not isinstance(item, dict):
+        return None, f"field {position} {where} is not an object with a key"
+    key = item.get("key")
+    if not isinstance(key, str) or not key.strip():
+        return None, f"field {position} {where} has no key"
+    key = key.strip()
+    if not SLOT_FIELD_KEY_RE.match(key):
+        return None, (
+            f"the field key '{_bounded(key)}' {where} is invalid (lowercase "
+            "letters, digits and _, starting with a letter, at most 40)"
+        )
+    field_where = f"the field '{key}' {where}"
+
+    entry: dict[str, Any] = {"key": key}
+    for name, limit in (
+        ("label", MAX_SLOT_TEXT_LENGTH),
+        ("description", MAX_DESCRIPTION_LENGTH),
+    ):
+        text, problem = _optional_text(
+            item.get(name), f"the {name} of {field_where}", limit
+        )
+        if problem:
+            return None, problem
+        if text is not None:
+            entry[name] = text
+
+    required, problem = _optional_flag(
+        item.get("required"), f"'required' of {field_where}", True
+    )
+    if problem:
+        return None, problem
+    secret, problem = _optional_flag(
+        item.get("secret"), f"'secret' of {field_where}", False
+    )
+    if problem:
+        return None, problem
+    entry["required"] = required
+    entry["secret"] = secret
+
+    default, problem = _optional_text(
+        item.get("default"), f"the default of {field_where}", MAX_SLOT_TEXT_LENGTH
+    )
+    if problem:
+        return None, problem
+    if default is not None:
+        if secret:
+            return None, (f"the secret field '{key}' {where} cannot have a default")
+        entry["default"] = default
+
+    placeholder, problem = _optional_text(
+        item.get("placeholder"),
+        f"the placeholder of {field_where}",
+        MAX_SLOT_TEXT_LENGTH,
+    )
+    if problem:
+        return None, problem
+    if placeholder is not None:
+        entry["placeholder"] = placeholder
+    return entry, None
+
+
+def _parse_slot_fields(
+    raw: Any, slot: str
+) -> tuple[list[dict[str, Any]] | None, str | None]:
+    """The ``fields`` of an ``api_token`` slot; ``None`` when not declared."""
+    if raw is None:
+        return None, None
+    if not isinstance(raw, list):
+        return None, f"the fields of the slot '{_bounded(slot)}' must be a list"
+    if len(raw) > MAX_SLOT_FIELDS:
+        return None, (
+            f"the slot '{_bounded(slot)}' declares more than {MAX_SLOT_FIELDS} fields"
+        )
+    fields: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    for position, item in enumerate(raw, start=1):
+        entry, problem = _parse_slot_field(item, position, slot)
+        if problem or entry is None:
+            return None, problem
+        if entry["key"] in seen:
+            return None, (
+                f"the field '{entry['key']}' of the slot '{_bounded(slot)}' "
+                "is declared twice"
+            )
+        seen.add(entry["key"])
+        fields.append(entry)
+    return (fields or None), None
+
+
+def _parse_slot_auth(
+    raw: Any, slot: str, field_keys: set[str]
+) -> tuple[dict[str, Any] | None, str | None]:
+    """The ``auth`` of an ``api_token`` slot; ``None`` when not declared.
+
+    Output: ``{scheme, template?, username?, query_param?}``. ``{param.<key>}``
+    placeholders in ``template``/``username`` must name a declared field.
+    """
+    if raw is None:
+        return None, None
+    where = f"the auth of the slot '{_bounded(slot)}'"
+    if not isinstance(raw, dict):
+        return None, f"{where} must be an object with a scheme"
+    scheme = raw.get("scheme")
+    if not isinstance(scheme, str) or not scheme.strip():
+        return None, f"{where} has no scheme"
+    scheme = scheme.strip()
+    if scheme not in SLOT_AUTH_SCHEMES:
+        return None, f"{where} has an unknown scheme '{_bounded(scheme)}'"
+
+    auth: dict[str, Any] = {"scheme": scheme}
+    for name in ("template", "username", "query_param"):
+        text, problem = _optional_text(
+            raw.get(name), f"the {name} in {where}", MAX_SLOT_TEXT_LENGTH
+        )
+        if problem:
+            return None, problem
+        if text is None:
+            continue
+        if name == "query_param" and not SLOT_QUERY_PARAM_RE.match(text):
+            return None, (
+                f"the query_param in {where} is not a valid query parameter "
+                "name (letters, digits and _ . -, at most 64)"
+            )
+        if name in ("template", "username"):
+            for key in _SLOT_PLACEHOLDER_RE.findall(text):
+                if key not in field_keys:
+                    return None, (
+                        f"the {name} in {where} references the undeclared field '{key}'"
+                    )
+        auth[name] = text
+
+    if scheme == "basic" and "username" not in auth:
+        return None, f"{where} needs a username for the scheme 'basic'"
+    if scheme == "query" and "query_param" not in auth:
+        return None, f"{where} needs a query_param for the scheme 'query'"
+    return auth, None
+
+
 def parse_credential_declarations(
     raw: Any,
+    *,
+    structured: bool = False,
 ) -> tuple[list[dict[str, Any]], str | None]:
     """Validate and normalise a frontmatter ``credentials:`` block.
 
@@ -652,6 +834,12 @@ def parse_credential_declarations(
     An absent key (``None``) and an empty value (``credentials:`` alone parses
     to ``""``) are valid and declare nothing. Unknown item keys are ignored, so
     a later optional key does not invalidate a skill written for this parser.
+
+    ``structured`` is set only for JSON declarations
+    (``.cinna-plugin/plugin.json``): then an ``api_token`` item's optional
+    ``auth`` and ``fields`` are validated and carried on the declaration (keys
+    present only when declared). SKILL.md frontmatter cannot nest them, so
+    there they stay ignored like any unknown key.
     """
     if raw is None or raw == "":
         return [], None
@@ -721,10 +909,26 @@ def parse_credential_declarations(
                 f"{MAX_DESCRIPTION_LENGTH} characters"
             )
 
+        declaration: dict[str, Any] = {
+            "slot": slot,
+            "type": credential_type,
+            "description": description,
+        }
+        if structured and credential_type == "api_token":
+            fields, problem = _parse_slot_fields(item.get("fields"), slot)
+            if problem:
+                return [], problem
+            field_keys = {entry["key"] for entry in fields or []}
+            auth, problem = _parse_slot_auth(item.get("auth"), slot, field_keys)
+            if problem:
+                return [], problem
+            if auth is not None:
+                declaration["auth"] = auth
+            if fields is not None:
+                declaration["fields"] = fields
+
         seen_slots.add(slot)
-        declarations.append(
-            {"slot": slot, "type": credential_type, "description": description}
-        )
+        declarations.append(declaration)
     return declarations, None
 
 

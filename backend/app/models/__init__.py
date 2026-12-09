@@ -536,6 +536,8 @@ from .skills.skill_package_access_grant import (
 )
 from .skills.schemas import (
     SkillCredentialRequirementPublic,
+    SlotAuth,
+    SlotField,
     SkillPublishCredentialPreview,
     SkillCredentialProvisionPublic,
     SkillInstallPreview,
@@ -1763,6 +1765,8 @@ __all__ = [
     "CATALOG_MARKETPLACE_NAME",
     "SkillPackageRevision",
     "SkillCredentialRequirementPublic",
+    "SlotAuth",
+    "SlotField",
     "SkillPublishCredentialPreview",
     "SkillCredentialProvisionPublic",
     "SkillInstallPreview",

@@ -26,6 +26,7 @@ import pytest
 from fastapi.testclient import TestClient
 from sqlmodel import Session
 
+from app.core.config import settings
 from tests.utils.addons import addons_by_name, get_agent_addons
 from tests.utils.credential import (
     create_random_credential,
@@ -60,6 +61,9 @@ from tests.utils.skill_catalog import (
     uninstall_agent_plugin,
     write_skill_with_credentials,
 )
+
+
+API = settings.API_V1_STR
 
 
 @pytest.fixture(autouse=True)
@@ -389,3 +393,143 @@ def test_plugin_without_an_archive_on_the_same_commit_has_no_update(
     link = _link_of(client, headers, agent_id, plugin["id"])
 
     assert link["has_update"] is False
+
+
+def test_api_token_slot_auth_and_fields_prefill_the_placeholder_and_gate_completeness(
+    client: TestClient, superuser_token_headers: dict[str, str]
+) -> None:
+    """
+    api-credential-fields V5: a plugin's ``auth``/``fields`` for an api_token slot.
+      1. The manifest declares a basic slot with two fields (one required with
+         a default-less input, one optional with a default) and a plain slot;
+         its skill repeats the first slot without any auth (nested keys are
+         not read from SKILL.md)
+      2. Install: the placeholder is prefilled (type, username, params,
+         declared_fields) and the plain slot's placeholder stays empty
+      3. The addons row reports both as not_configured
+      4. Filling the token alone keeps the credential incomplete (required
+         declared field empty); the issue stays; filling the field completes it
+         and clears the issue; declared_fields survives the edits
+      5. An owned credential on the slot is linked as-is, never rewritten (Q1)
+    """
+    su = superuser_token_headers
+    tag = uuid.uuid4().hex[:8]
+    rich, plain, owned_slot = (
+        f"rich-{tag}.example.com", f"plain-{tag}.example.com", f"owned-{tag}.example.com",
+    )
+    plugin_name = f"fields-{tag}"
+    dev, headers = make_developer(client, su)
+    agent_id, _ = make_agent_with_env(client, headers, f"Fields-{tag}")
+    owned = create_random_credential(client, headers, credential_type="api_token")
+    update_credential(client, headers, owned["id"], service_uri=owned_slot)
+
+    # ── Phase 1: the plugin ───────────────────────────────────────────
+    auth = {"scheme": "basic", "username": "{param.email}"}
+    fields = [
+        {"key": "email", "label": "Account email", "placeholder": "me@org.com",
+         "description": "Login"},
+        {"key": "region", "required": False, "default": "eu"},
+        {"key": "acct", "secret": True, "required": False},
+    ]
+    files = cinna_plugin_files(
+        plugin_name,
+        [
+            {"slot": rich, "type": "api_token", "auth": auth, "fields": fields},
+            {"slot": plain, "type": "api_token"},
+            {"slot": owned_slot, "type": "api_token",
+             "auth": {"scheme": "query", "query_param": "k"}},
+        ],
+        skill_credentials={"helper": [{"slot": rich, "type": "api_token"}]},
+    )
+    market = create_marketplace(client, su, url=f"https://github.com/example/fields-{tag}.git")
+    plugin = _sync_plugin(client, su, market["id"], plugin_name, files, "c0ffee000009")
+    # components are stored undeduped (plugin first, then the skill's repeat)
+    served = {}
+    for item in plugin["components"]["credentials"]:
+        served.setdefault(item["slot"], item)
+    assert served[rich]["auth"]["scheme"] == "basic"
+    assert [f["key"] for f in served[rich]["fields"]] == ["email", "region", "acct"]
+    assert served[plain]["auth"] is None and served[plain]["fields"] is None
+
+    # ── Phase 2: install → prefilled placeholder ──────────────────────
+    installed = install_agent_plugin(client, headers, agent_id, plugin["id"])
+    prov = _by_slot(installed["credential_provisioning"])
+    assert prov[rich]["outcome"] == "placeholder_created"
+    assert prov[owned_slot]["outcome"] == "linked_existing"
+    cid, plain_id = prov[rich]["credential_id"], prov[plain]["credential_id"]
+
+    cred = get_credential(client, headers, cid)
+    assert cred["is_placeholder"] is True and cred["status"] == "incomplete"
+    data = client.get(f"{API}/credentials/{cid}/with-data", headers=headers).json()["credential_data"]
+    assert data["api_token_type"] == "basic"
+    assert data["basic_username"] == "{param.email}"
+    assert data["params"] == [
+        {"key": "email", "value": "", "secret": False},
+        {"key": "region", "value": "eu", "secret": False},
+        {"key": "acct", "value": "", "secret": True},
+    ]
+    assert data["declared_fields"] == [
+        {"key": "email", "label": "Account email", "required": True, "secret": False,
+         "description": "Login", "placeholder": "me@org.com"},
+        {"key": "region", "label": "region", "required": False, "secret": False},
+        {"key": "acct", "label": "acct", "required": False, "secret": True},
+    ]
+    plain_data = client.get(
+        f"{API}/credentials/{plain_id}/with-data", headers=headers
+    ).json()["credential_data"]
+    assert "declared_fields" not in plain_data and "params" not in plain_data
+
+    # Q1: the pre-existing owned credential was not rewritten.
+    kept = client.get(f"{API}/credentials/{owned['id']}/with-data", headers=headers).json()
+    assert "declared_fields" not in kept["credential_data"]
+    assert kept["credential_data"]["api_token"] == "sk-test-token-789"
+
+    # ── Phase 3: addons ───────────────────────────────────────────────
+    def _issues() -> dict[str, str]:
+        row = addons_by_name(get_agent_addons(client, headers, agent_id))[plugin_name]
+        return {i["slot"]: i["reason"] for i in row["credential_issues"]}
+
+    assert _issues() == {rich: "not_configured", plain: "not_configured"}
+
+    # ── Phase 4: token alone is not enough; the required field completes ─
+    r = client.put(
+        f"{API}/credentials/{cid}", headers=headers,
+        json={"credential_data": {**data, "api_token": "real-token"}},
+    )
+    assert r.status_code == 200, r.text
+    assert r.json()["status"] == "incomplete"
+    r = client.put(
+        f"{API}/credentials/{cid}", headers=headers,
+        json={"credential_data": {
+            **data, "api_token": "real-token",
+            "params": [
+                {"key": "email", "value": "me@org.com", "secret": False},
+                {"key": "region", "value": "eu", "secret": False},
+                {"key": "acct", "value": "", "secret": True},
+            ],
+        }},
+    )
+    assert r.status_code == 200, r.text
+    assert r.json()["status"] == "complete"
+    assert _issues() == {plain: "not_configured"}
+    after = client.get(f"{API}/credentials/{cid}/with-data", headers=headers).json()
+    assert after["is_placeholder"] is False
+    assert [f["key"] for f in after["credential_data"]["declared_fields"]] == [
+        "email", "region", "acct"]
+
+    # A client cannot downgrade a declared secret param to non-secret.
+    r = client.put(
+        f"{API}/credentials/{cid}", headers=headers,
+        json={"credential_data": {
+            **after["credential_data"],
+            "params": [
+                {"key": "email", "value": "me@org.com", "secret": False},
+                {"key": "region", "value": "eu", "secret": False},
+                {"key": "acct", "value": "s3cr3t-value-123", "secret": False},
+            ],
+        }},
+    )
+    assert r.status_code == 200, r.text
+    stored = client.get(f"{API}/credentials/{cid}/with-data", headers=headers).json()
+    secret_by_key = {p["key"]: p["secret"] for p in stored["credential_data"]["params"]}
+    assert secret_by_key == {"email": False, "region": False, "acct": True}

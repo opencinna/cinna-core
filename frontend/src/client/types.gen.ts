@@ -8599,6 +8599,8 @@ export type PluginCredentialSlot = {
     type: string;
     description?: (string | null);
     source: string;
+    auth?: (SlotAuth | null);
+    fields?: (Array<SlotField> | null);
 };
 
 /**
@@ -9797,6 +9799,8 @@ export type SkillCredentialRequirementPublic = {
     producer_agent_name?: (string | null);
     source?: (string | null);
     oauth_app?: (OAuthAppRef | null);
+    auth?: (SlotAuth | null);
+    fields?: (Array<SlotField> | null);
 };
 
 /**
@@ -10168,6 +10172,34 @@ export type SkillRevisionFilesPublic = {
     count?: number;
     total_size_bytes?: number;
     truncated?: boolean;
+};
+
+/**
+ * How an ``api_token`` slot authenticates (``.cinna-plugin/plugin.json``).
+ *
+ * Maps onto the credential's ``api_token_type`` / ``api_token_template`` /
+ * ``basic_username`` / ``query_param_name`` when a placeholder is prefilled.
+ */
+export type SlotAuth = {
+    scheme: string;
+    template?: (string | null);
+    username?: (string | null);
+    query_param?: (string | null);
+};
+
+/**
+ * One parameter an ``api_token`` slot declares (``.cinna-plugin/plugin.json``).
+ *
+ * ``label`` absent means "show the key". ``default`` only on non-secret fields.
+ */
+export type SlotField = {
+    key: string;
+    label?: (string | null);
+    description?: (string | null);
+    required?: boolean;
+    secret?: boolean;
+    default?: (string | null);
+    placeholder?: (string | null);
 };
 
 /**

@@ -423,6 +423,8 @@ def test_marketplace_plugin_requires_credentials_with_source_and_oauth_app(
         "producer_agent_name": None,
         "source": "plugin",
         "oauth_app": {"id": app["id"], "name": app["name"]},
+        "auth": None,
+        "fields": None,
     }
     assert creds[1]["source"] == "plugin" and creds[1]["oauth_app"] is None
     # The kept (plugin) entry has no description: the later duplicate's wins.
@@ -449,3 +451,84 @@ def test_marketplace_plugin_requires_credentials_with_source_and_oauth_app(
     assert _etag(client, h) not in (before, disabled_etag)
     plug = directory_entry(get_directory(client, h), plug_name)
     assert plug["requires"]["credentials"][0]["oauth_app"] == {"id": app["id"], "name": renamed}
+
+
+def test_marketplace_plugin_requires_credentials_serve_auth_and_fields(
+    client: TestClient, superuser_token_headers: dict[str, str]
+) -> None:
+    """
+    api-credential-fields V5: ``requires.credentials[].auth/fields`` come from
+    ``.cinna-plugin/plugin.json`` only.
+      1. A plugin declares a basic slot with fields, a query slot, a plain
+         api_token slot; its skill repeats the basic slot without them
+      2. The served rows carry the full ``auth`` shape and ``fields`` with
+         defaults filled in; undeclared slots serve null
+      3. A plugin with an invalid ``auth`` declares no credentials
+    """
+    import json
+
+    h = superuser_token_headers
+    tag = uuid.uuid4().hex[:8]
+    basic, query, plain = f"b-{tag}.example.com", f"q-{tag}.example.com", f"p-{tag}.example.com"
+    good, bad = _slug("fields-plug"), _slug("bad-plug")
+    manifest = {
+        "schema": 1,
+        "credentials": [
+            {
+                "slot": basic,
+                "type": "api_token",
+                "auth": {"scheme": "basic", "username": "{param.email}"},
+                "fields": [
+                    {"key": "email", "label": "Email", "placeholder": "me@org.com"},
+                    {"key": "acct", "secret": True, "required": False},
+                    {"key": "region", "default": "eu", "description": "Region"},
+                ],
+            },
+            {"slot": query, "type": "api_token", "auth": {"scheme": "query", "query_param": "api_key"}},
+            {"slot": plain, "type": "api_token"},
+        ],
+    }
+    bad_manifest = {
+        "schema": 1,
+        "credentials": [{"slot": plain, "type": "api_token", "auth": {"scheme": "basic"}}],
+    }
+    skill_md = (
+        "---\nname: report\ndescription: Reports.\ncredentials:\n"
+        f"  - slot: {basic}\n    type: api_token\n    description: Repeat\n"
+        "---\n\n# report\n"
+    )
+    with stubbed_plugin_fetch({}):
+        _plugin_market(
+            client, h, [_local_entry(good), _local_entry(bad)],
+            {
+                f"plugins/{good}/.cinna-plugin/plugin.json": json.dumps(manifest),
+                f"plugins/{good}/skills/report/SKILL.md": skill_md,
+                f"plugins/{bad}/.cinna-plugin/plugin.json": json.dumps(bad_manifest),
+                f"plugins/{bad}/commands/go.md": "# go\n",
+            },
+        )
+
+    payload = get_directory(client, h)
+    creds = {c["slot"]: c for c in directory_entry(payload, good)["requires"]["credentials"]}
+    assert set(creds) == {basic, query, plain}
+
+    assert creds[basic]["auth"] == {
+        "scheme": "basic", "template": None,
+        "username": "{param.email}", "query_param": None,
+    }
+    assert creds[basic]["fields"] == [
+        {"key": "email", "label": "Email", "description": None, "required": True,
+         "secret": False, "default": None, "placeholder": "me@org.com"},
+        {"key": "acct", "label": None, "description": None, "required": False,
+         "secret": True, "default": None, "placeholder": None},
+        {"key": "region", "label": None, "description": "Region", "required": True,
+         "secret": False, "default": "eu", "placeholder": None},
+    ]
+    assert creds[query]["auth"] == {
+        "scheme": "query", "template": None, "username": None, "query_param": "api_key",
+    }
+    assert creds[query]["fields"] is None
+    assert creds[plain]["auth"] is None and creds[plain]["fields"] is None
+
+    bad_entry = directory_entry(payload, bad)
+    assert bad_entry["requires"]["credentials"] == []

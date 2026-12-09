@@ -403,7 +403,9 @@ def _cinna_manifest(
         declarations: list[dict] = []
         problem: str | None = "it must be a list of entries, each with a slot and a type"
     else:
-        declarations, problem = parse_credential_declarations(data.get("credentials"))
+        declarations, problem = parse_credential_declarations(
+            data.get("credentials"), structured=True
+        )
     if problem is not None:
         return [], [_warning(
             "cinna_manifest_invalid",

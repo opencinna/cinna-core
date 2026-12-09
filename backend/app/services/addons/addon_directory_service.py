@@ -382,6 +382,8 @@ class AddonDirectoryService:
                         if slot["type"] == OAUTH2_APP_TYPE
                         else None
                     ),
+                    auth=slot.get("auth"),
+                    fields=slot.get("fields"),
                 )
                 for slot in merged_credential_slots(plugin.components)
             ]

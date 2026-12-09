@@ -27,6 +27,35 @@ def _single_line_version(value: str | None) -> str | None:
     return value
 
 
+class SlotAuth(SQLModel):
+    """How an ``api_token`` slot authenticates (``.cinna-plugin/plugin.json``).
+
+    Maps onto the credential's ``api_token_type`` / ``api_token_template`` /
+    ``basic_username`` / ``query_param_name`` when a placeholder is prefilled.
+    """
+
+    #: ``bearer`` | ``custom`` | ``basic`` | ``query``
+    scheme: str
+    template: str | None = None
+    username: str | None = None
+    query_param: str | None = None
+
+
+class SlotField(SQLModel):
+    """One parameter an ``api_token`` slot declares (``.cinna-plugin/plugin.json``).
+
+    ``label`` absent means "show the key". ``default`` only on non-secret fields.
+    """
+
+    key: str
+    label: str | None = None
+    description: str | None = None
+    required: bool = True
+    secret: bool = False
+    default: str | None = None
+    placeholder: str | None = None
+
+
 class SkillCredentialRequirementPublic(SQLModel):
     """One credential slot a published revision requires.
 
@@ -56,6 +85,10 @@ class SkillCredentialRequirementPublic(SQLModel):
     #: The OAuth app the match rule picks for an ``oauth2_app`` slot
     #: (marketplace rows only); ``None`` when none matches or for other types.
     oauth_app: OAuthAppRef | None = None
+    #: An ``api_token`` slot's declared auth scheme and parameters
+    #: (marketplace rows only); ``None`` when the plugin declares none.
+    auth: SlotAuth | None = None
+    fields: list[SlotField] | None = None
 
 
 class SkillPublishCredentialCandidate(SQLModel):

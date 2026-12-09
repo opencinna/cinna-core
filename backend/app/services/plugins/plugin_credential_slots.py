@@ -17,20 +17,56 @@ from app.services.credentials.oauth_app_service import OAuthAppService
 OAUTH2_APP_TYPE = "oauth2_app"
 
 
+def _with_extras(target: dict[str, Any], item: dict[str, Any]) -> dict[str, Any]:
+    """``target`` plus ``item``'s ``auth``/``fields`` when present (copied).
+
+    The optional ``api_token`` slot keys (``.cinna-plugin/plugin.json`` only)
+    are carried only when declared, so undeclared slots stay byte-identical.
+    """
+    if item.get("auth"):
+        target["auth"] = dict(item["auth"])
+    if item.get("fields"):
+        target["fields"] = [dict(entry) for entry in item["fields"]]
+    return target
+
+
+def _merge_extras(kept: dict[str, Any], item: dict[str, Any]) -> None:
+    """Merge a later duplicate's ``auth``/``fields`` into ``kept``.
+
+    The first ``auth`` wins (a later one fills a missing one); ``fields`` are
+    unioned by ``key``, the first occurrence winning.
+    """
+    if not kept.get("auth") and item.get("auth"):
+        kept["auth"] = dict(item["auth"])
+    extra = item.get("fields") or []
+    if not extra:
+        return
+    fields = kept.setdefault("fields", [])
+    known = {entry.get("key") for entry in fields}
+    for entry in extra:
+        if isinstance(entry, dict) and entry.get("key") not in known:
+            known.add(entry.get("key"))
+            fields.append(dict(entry))
+
+
 def credential_slots(
     declarations: Iterable[dict[str, Any]], source: str
 ) -> list[dict[str, Any]]:
     """Parsed declarations as component slots ``{slot, type, description, source}``.
 
-    ``source`` is ``"plugin"`` or ``"skill:<name>"``.
+    ``source`` is ``"plugin"`` or ``"skill:<name>"``. ``auth``/``fields`` are
+    added only when the declaration carries them.
     """
     return [
-        {
-            "slot": item["slot"],
-            "type": item["type"],
-            "description": item.get("description"),
-            "source": source,
-        }
+        _with_extras(
+            {
+                "slot": item["slot"],
+                "type": item["type"],
+                "description": item.get("description"),
+                "source": source,
+            },
+            item,
+        )
         for item in declarations
         if isinstance(item, dict) and item.get("slot") and item.get("type")
     ]
@@ -40,7 +76,9 @@ def merged_credential_slots(components: dict | None) -> list[dict[str, Any]]:
     """The effective slots of a plugin: deduped on ``(type, slot)``.
 
     The first occurrence wins; plugin-manifest slots come first, so
-    ``.cinna-plugin/plugin.json`` wins on description over a skill.
+    ``.cinna-plugin/plugin.json`` wins on description over a skill. A later
+    duplicate fills a missing description or ``auth`` and adds ``fields``
+    whose ``key`` is new.
     """
     raw = (components or {}).get("credentials") or []
     merged: list[dict[str, Any]] = []
@@ -56,30 +94,42 @@ def merged_credential_slots(components: dict | None) -> list[dict[str, Any]]:
             kept = merged[seen[key]]
             if not kept["description"] and item.get("description"):
                 kept["description"] = item["description"]
+            _merge_extras(kept, item)
             continue
         seen[key] = len(merged)
         merged.append(
-            {
-                "slot": slot,
-                "type": slot_type,
-                "description": item.get("description"),
-                "source": item.get("source") or "plugin",
-            }
+            _with_extras(
+                {
+                    "slot": slot,
+                    "type": slot_type,
+                    "description": item.get("description"),
+                    "source": item.get("source") or "plugin",
+                },
+                item,
+            )
         )
     return merged
 
 
 def slots_to_specs(slots: Iterable[dict[str, Any]]) -> list[dict[str, Any]]:
-    """Frozen credential specs (``parse_credential_spec`` input) for slots."""
+    """Frozen credential specs (``parse_credential_spec`` input) for slots.
+
+    ``auth``/``fields`` keys are added only when the slot carries them, so a
+    slot without them yields the same spec as before (no spurious
+    ``has_update``).
+    """
     return [
-        {
-            "name": slot["slot"],
-            "type": slot["type"],
-            "service_uri": slot["slot"],
-            "description": slot.get("description"),
-            "provided_by": "user",
-            "source": slot.get("source"),
-        }
+        _with_extras(
+            {
+                "name": slot["slot"],
+                "type": slot["type"],
+                "service_uri": slot["slot"],
+                "description": slot.get("description"),
+                "provided_by": "user",
+                "source": slot.get("source"),
+            },
+            slot,
+        )
         for slot in slots
     ]
 

@@ -45,6 +45,7 @@ from app.services.bundles.credential_spec import (
     ParsedCredentialSpec,
     parse_credential_spec,
 )
+from app.services.credentials.api_token_auth import prefill_from_slot
 from app.services.credentials.credential_reuse_policy import publisher_may_provide
 from app.services.credentials.credential_share_service import CredentialShareService
 from app.services.credentials.credentials_service import CredentialsService
@@ -1468,12 +1469,19 @@ class CredentialProvisioner:
             if policy.placeholder_name_mode == "slot"
             else f"{parsed.name} (placeholder)"
         )
+        # An api_token slot that declares auth/fields seeds the placeholder
+        # (written as is: create_credential would strip declared_fields).
+        initial_data = (
+            prefill_from_slot(parsed.slot_auth, parsed.slot_fields)
+            if cred_type == CredentialType.API_TOKEN
+            else {}
+        )
         placeholder = Credential(
             owner_id=agent.owner_id,
             name=name,
             type=cred_type,
             notes=policy.placeholder_notes,
-            encrypted_data=encrypt_field(json.dumps({})),
+            encrypted_data=encrypt_field(json.dumps(initial_data)),
             is_placeholder=True,
             allow_sharing=False,
         )

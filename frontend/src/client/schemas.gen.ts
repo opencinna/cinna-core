@@ -36497,6 +36497,30 @@ export const PluginCredentialSlotSchema = {
         source: {
             type: 'string',
             title: 'Source'
+        },
+        auth: {
+            anyOf: [
+                {
+                    '$ref': '#/components/schemas/SlotAuth'
+                },
+                {
+                    type: 'null'
+                }
+            ]
+        },
+        fields: {
+            anyOf: [
+                {
+                    items: {
+                        '$ref': '#/components/schemas/SlotField'
+                    },
+                    type: 'array'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Fields'
         }
     },
     type: 'object',
@@ -41820,6 +41844,30 @@ export const SkillCredentialRequirementPublicSchema = {
                     type: 'null'
                 }
             ]
+        },
+        auth: {
+            anyOf: [
+                {
+                    '$ref': '#/components/schemas/SlotAuth'
+                },
+                {
+                    type: 'null'
+                }
+            ]
+        },
+        fields: {
+            anyOf: [
+                {
+                    items: {
+                        '$ref': '#/components/schemas/SlotField'
+                    },
+                    type: 'array'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Fields'
         }
     },
     type: 'object',
@@ -43300,6 +43348,124 @@ A separate read from \`\`SkillRevisionContentPublic\`\`: the \`\`SKILL.md\`\`
 preview is up to 256 KB of prose, and the package card needs only the
 count — asking for the body to render "4 files" would make the left column
 wait on the right one's payload.`
+} as const;
+
+export const SlotAuthSchema = {
+    properties: {
+        scheme: {
+            type: 'string',
+            title: 'Scheme'
+        },
+        template: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Template'
+        },
+        username: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Username'
+        },
+        query_param: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Query Param'
+        }
+    },
+    type: 'object',
+    required: ['scheme'],
+    title: 'SlotAuth',
+    description: `How an \`\`api_token\`\` slot authenticates (\`\`.cinna-plugin/plugin.json\`\`).
+
+Maps onto the credential's \`\`api_token_type\`\` / \`\`api_token_template\`\` /
+\`\`basic_username\`\` / \`\`query_param_name\`\` when a placeholder is prefilled.`
+} as const;
+
+export const SlotFieldSchema = {
+    properties: {
+        key: {
+            type: 'string',
+            title: 'Key'
+        },
+        label: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Label'
+        },
+        description: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Description'
+        },
+        required: {
+            type: 'boolean',
+            title: 'Required',
+            default: true
+        },
+        secret: {
+            type: 'boolean',
+            title: 'Secret',
+            default: false
+        },
+        default: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Default'
+        },
+        placeholder: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Placeholder'
+        }
+    },
+    type: 'object',
+    required: ['key'],
+    title: 'SlotField',
+    description: `One parameter an \`\`api_token\`\` slot declares (\`\`.cinna-plugin/plugin.json\`\`).
+
+\`\`label\`\` absent means "show the key". \`\`default\`\` only on non-secret fields.`
 } as const;
 
 export const SourceStatusSchema = {

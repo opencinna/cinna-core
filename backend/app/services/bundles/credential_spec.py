@@ -47,6 +47,11 @@ class ParsedCredentialSpec:
     #: do once per revision). Frozen with the rest of the spec: a later rename
     #: does not reach a published revision, and neither does a deletion.
     producer_agent_name: str | None = None
+    #: An ``api_token`` marketplace slot's declared ``auth`` / ``fields``
+    #: (``slots_to_specs``), used to prefill a new placeholder. Absent on every
+    #: other spec → ``None``.
+    slot_auth: dict | None = None
+    slot_fields: list | None = None
 
     @property
     def non_private_template_data(self) -> dict:
@@ -181,6 +186,9 @@ def parse_credential_spec(spec: object) -> ParsedCredentialSpec | None:
         producer_name_raw if isinstance(producer_name_raw, str) else None
     )
 
+    slot_auth_raw = spec.get("auth")
+    slot_fields_raw = spec.get("fields")
+
     return ParsedCredentialSpec(
         name=name,
         type=type_str,
@@ -192,6 +200,8 @@ def parse_credential_spec(spec: object) -> ParsedCredentialSpec | None:
         service_uri=service_uri,
         producer_agent_id=_optional_uuid(spec.get("producer_agent_id")),
         producer_agent_name=producer_agent_name,
+        slot_auth=slot_auth_raw if isinstance(slot_auth_raw, dict) else None,
+        slot_fields=slot_fields_raw if isinstance(slot_fields_raw, list) else None,
     )
 
 

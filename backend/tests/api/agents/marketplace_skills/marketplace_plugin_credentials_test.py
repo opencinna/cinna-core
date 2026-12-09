@@ -35,6 +35,8 @@ from tests.utils.llm_plugin import (
 from tests.utils.marketplace_skills import new_skills_marketplace
 
 ODOO = "https://do.example.com"
+#: Served slot keys an undeclared (non-api_token or plain) slot carries as null.
+NO_SLOT_EXTRAS = {"auth": None, "fields": None}
 GITHUB = "github.com/acme"
 
 
@@ -136,8 +138,8 @@ def test_sync_keeps_plugin_and_skill_credential_declarations(
     assert mani["has_cinna_manifest"] is True
     assert mani["warnings"] == []
     assert mani["credentials"] == [
-        {"slot": ODOO, "type": "oauth2_app", "description": "Renamed OAuth app", "source": "plugin"},
-        {"slot": GITHUB, "type": "api_token", "description": "GitHub token", "source": "plugin"},
+        {"slot": ODOO, "type": "oauth2_app", "description": "Renamed OAuth app", "source": "plugin", **NO_SLOT_EXTRAS},
+        {"slot": GITHUB, "type": "api_token", "description": "GitHub token", "source": "plugin", **NO_SLOT_EXTRAS},
     ]
 
     skonly = rows["skonly"]["components"]
@@ -145,15 +147,15 @@ def test_sync_keeps_plugin_and_skill_credential_declarations(
     assert skonly["warnings"] == []
     assert [s["name"] for s in skonly["skills"]] == ["sales"]
     assert skonly["credentials"] == [
-        {"slot": ODOO, "type": "oauth2_app", "description": "Renamed OAuth app", "source": "skill:sales"},
+        {"slot": ODOO, "type": "oauth2_app", "description": "Renamed OAuth app", "source": "skill:sales", **NO_SLOT_EXTRAS},
     ]
 
     both = rows["both"]["components"]
     assert both["has_cinna_manifest"] is True
     assert both["credentials"] == [
-        {"slot": ODOO, "type": "oauth2_app", "description": "Renamed OAuth app", "source": "plugin"},
-        {"slot": ODOO, "type": "oauth2_app", "description": "From the skill", "source": "skill:report"},
-        {"slot": GITHUB, "type": "api_token", "description": "GitHub token", "source": "skill:report"},
+        {"slot": ODOO, "type": "oauth2_app", "description": "Renamed OAuth app", "source": "plugin", **NO_SLOT_EXTRAS},
+        {"slot": ODOO, "type": "oauth2_app", "description": "From the skill", "source": "skill:report", **NO_SLOT_EXTRAS},
+        {"slot": GITHUB, "type": "api_token", "description": "GitHub token", "source": "skill:report", **NO_SLOT_EXTRAS},
     ]
 
     # ── Phase 3: invalid manifests declare nothing ────────────────────
@@ -221,8 +223,8 @@ def test_skills_format_entry_carries_its_skill_slots(
 
     sales = rows["odoo-sales"]["components"]
     assert sales["credentials"] == [
-        {"slot": ODOO, "type": "oauth2_app", "description": "Odoo", "source": "skill:odoo-sales"},
-        {"slot": GITHUB, "type": "api_token", "description": None, "source": "skill:odoo-sales"},
+        {"slot": ODOO, "type": "oauth2_app", "description": "Odoo", "source": "skill:odoo-sales", **NO_SLOT_EXTRAS},
+        {"slot": GITHUB, "type": "api_token", "description": None, "source": "skill:odoo-sales", **NO_SLOT_EXTRAS},
     ]
     assert sales["has_cinna_manifest"] is False
     assert sales["warnings"] == []
@@ -254,7 +256,7 @@ def test_pre_feature_external_entry_gains_its_slots_after_one_sync(
     market = create_marketplace(
         client, su, url=f"https://github.com/example/pre-{uuid.uuid4().hex[:8]}.git"
     )
-    expected = [{"slot": ODOO, "type": "oauth2_app", "description": None, "source": "plugin"}]
+    expected = [{"slot": ODOO, "type": "oauth2_app", "description": None, "source": "plugin", **NO_SLOT_EXTRAS}]
 
     # ── Phase 1: first sync + an unchanged re-sync ────────────────────
     with stubbed_plugin_fetch({ext_url: tree}) as fetch:
