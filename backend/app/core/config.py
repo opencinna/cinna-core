@@ -169,7 +169,7 @@ class Settings(BaseSettings):
     # /cli/agents/{id}/sync-runtime, so Cinna Desktop installs (and `cinna
     # doctor` compares against) exactly the CLI the platform was verified with.
     # A pin, not "latest" — bump it when a newer CLI release is verified here.
-    CINNA_CLI_VERSION: str = "0.8.1"
+    CINNA_CLI_VERSION: str = "0.9.0"
     # A background live-sync tunnel of a CLI that can pause is closed after this
     # long without file data or a `cinna exec`. 0 turns the idle close off.
     CLI_SYNC_IDLE_TIMEOUT_SECONDS: int = Field(default=900, ge=0)
