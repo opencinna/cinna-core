@@ -58,7 +58,9 @@ def test_a_whole_upload_to_a_real_env_core_succeeds(size, tmp_path, monkeypatch)
 
     async def scenario():
         server = uvicorn.Server(
-            uvicorn.Config(app, host="127.0.0.1", port=0, log_level="warning")
+            uvicorn.Config(
+                app, host="127.0.0.1", port=0, log_level="warning", ws="none"
+            )
         )
         serving = asyncio.create_task(server.serve())
         try:

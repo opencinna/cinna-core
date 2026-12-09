@@ -75,8 +75,9 @@ def test_cancellation_reaps_process_and_propagates(adapter, launched):
 
 
 def test_process_ignoring_sigterm_is_killed(adapter, launched):
-    # The shell traps SIGTERM and keeps sleeping; only SIGKILL stops it.
-    launched["argv"] = ["sh", "-c", "trap '' TERM; while true; do sleep 1; done"]
+    # The ignored SIGTERM survives ``exec``, so only SIGKILL stops the sleep.
+    # ``exec`` leaves no child holding the pipes open after the kill.
+    launched["argv"] = ["sh", "-c", "trap '' TERM; exec sleep 30"]
 
     async def main():
         with pytest.raises(RuntimeError, match="Rebuild"):
