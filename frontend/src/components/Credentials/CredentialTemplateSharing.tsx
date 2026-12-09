@@ -87,7 +87,14 @@ const FIELDS_BY_TYPE: Record<string, string[]> = {
     "use_ssl",
   ],
   odoo: ["url", "database_name", "login", "api_token"],
-  api_token: ["api_token_type", "api_token_template", "api_token"],
+  api_token: [
+    "api_token_type",
+    "api_token_template",
+    "basic_username",
+    "query_param_name",
+    "api_token",
+    "params",
+  ],
   ssh_key: ["host_aliases"],
 }
 
@@ -129,9 +136,14 @@ const FIELD_LABELS_BY_TYPE: Record<string, Record<string, string>> = {
     api_token: "API Token",
   },
   api_token: {
-    api_token_type: "API Token Type",
-    api_token_template: "API Token Template",
+    api_token_type: "Auth scheme",
+    api_token_template: "Header template",
+    basic_username: "Username",
+    query_param_name: "Query parameter name",
     api_token: "API Token",
+    // One blob holds the declared fields' values and the extra parameters,
+    // so the row is "Parameters", not "Extra parameters".
+    params: "Parameters",
     service_uri: "Service URI",
   },
   ssh_key: {
@@ -153,6 +165,27 @@ function labelForField(type: string, field: string): string {
   // human-readable label everywhere.
   if (field === "service_uri") return "Service URI"
   return FIELD_LABELS_BY_TYPE[type]?.[field] ?? field
+}
+
+// The api_token input each auth scheme uses; the picker lists only the
+// current scheme's (missing type = bearer, which has none). Hidden rows keep
+// any private flag already stored.
+const API_TOKEN_SCHEME_FIELDS: Record<string, string> = {
+  custom: "api_token_template",
+  basic: "basic_username",
+  query: "query_param_name",
+}
+
+function visibleFieldsForType(
+  type: string,
+  fields: string[],
+  data: Record<string, unknown> | null | undefined,
+): string[] {
+  if (type !== "api_token") return fields
+  const scheme = typeof data?.api_token_type === "string" ? data.api_token_type : ""
+  const active = API_TOKEN_SCHEME_FIELDS[scheme]
+  const schemeFields = new Set(Object.values(API_TOKEN_SCHEME_FIELDS))
+  return fields.filter((f) => !schemeFields.has(f) || f === active)
 }
 
 function getFieldsForType(
@@ -199,7 +232,16 @@ export function CredentialTemplateSharing({
   // every credential type. service_uri defaults to shared (it is not in
   // DEFAULT_PRIVATE_FIELDS_BY_TYPE) and persists through the same
   // template_private_fields list as any other field name.
-  const displayFieldNames = [...new Set([...fieldNames, "service_uri"])]
+  const displayFieldNames = [
+    ...new Set([
+      ...visibleFieldsForType(
+        credential.type,
+        fieldNames,
+        credential.credential_data as Record<string, unknown> | undefined,
+      ),
+      "service_uri",
+    ]),
+  ]
 
   // Bundles whose publisher install has this credential linked AND
   // resolved as ``provided_by="template"``. Filtered client-side so the
@@ -326,9 +368,9 @@ export function CredentialTemplateSharing({
               </p>
             </div>
             {displayFieldNames.length > 0 && privateFields.length === 0 && (
-              <div className="rounded-md border border-amber-300 bg-amber-50 dark:bg-amber-950/30 dark:border-amber-900 p-3 text-xs text-amber-800 dark:text-amber-200 flex items-start gap-2">
-                <AlertTriangle className="h-4 w-4 mt-0.5 shrink-0" />
-                <div>
+              <div className="flex items-start gap-2 rounded-md border border-warning/50 bg-muted/40 p-3 text-xs text-muted-foreground">
+                <AlertTriangle className="h-4 w-4 mt-0.5 shrink-0 text-warning" />
+                <div className="min-w-0">
                   No private fields selected — every field listed below
                   will be shipped as a template default. Mark any field
                   that contains a secret as private.
@@ -348,7 +390,7 @@ export function CredentialTemplateSharing({
                   return (
                     <li
                       key={field}
-                      className="grid grid-cols-[auto_1fr_auto] items-center gap-3"
+                      className="grid grid-cols-[auto_auto_minmax(0,1fr)] items-center gap-3"
                     >
                       <Checkbox
                         id={`tpl-private-${field}`}
@@ -364,10 +406,12 @@ export function CredentialTemplateSharing({
                       >
                         {labelForField(credential.type, field)}
                       </Label>
-                      <span className="text-xs text-muted-foreground whitespace-nowrap text-left">
+                      <span className="text-xs text-muted-foreground text-right">
                         {isPrivate
                           ? "private - user has to provide"
-                          : "shared - will be copied"}
+                          : field === "params"
+                            ? "shared - secret values stay blank"
+                            : "shared - will be copied"}
                       </span>
                     </li>
                   )

@@ -1,7 +1,14 @@
 import { zodResolver } from "@hookform/resolvers/zod"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import { createFileRoute, useNavigate } from "@tanstack/react-router"
-import { ArrowLeft, FileText, KeyRound, Lock, Trash2, Users } from "lucide-react"
+import {
+  ArrowLeft,
+  FileText,
+  KeyRound,
+  Lock,
+  Trash2,
+  Users,
+} from "lucide-react"
 import { useCallback, useEffect, useState } from "react"
 import { useForm } from "react-hook-form"
 import { z } from "zod"
@@ -12,6 +19,10 @@ import { QueryErrorAlert } from "@/components/Common/QueryErrorAlert"
 import { AgentApiConnectionScopesCard } from "@/components/Credentials/AgentApiConnectionScopesCard"
 import { AgentApiCredentialDetail } from "@/components/Credentials/AgentApiCredentialDetail"
 import { OAuthCredentialFields } from "@/components/Credentials/CredentialFields"
+import {
+  withDeclaredParamEntries,
+  withoutBlankApiTokenParams,
+} from "@/components/Credentials/CredentialFields/apiTokenParams"
 import { ServiceUriField } from "@/components/Credentials/CredentialFields/ServiceUriField"
 import {
   ApiTokenCredentialForm,
@@ -248,7 +259,10 @@ function OwnedCredentialView({
       name: credential.name,
       notes: credential.notes ?? "",
       service_uri: credential.service_uri ?? "",
-      credential_data: credential.credential_data ?? {},
+      credential_data: withDeclaredParamEntries(
+        credential.credential_data,
+        credential.type,
+      ),
     },
   })
 
@@ -264,7 +278,10 @@ function OwnedCredentialView({
         name: credential.name,
         notes: credential.notes ?? "",
         service_uri: credential.service_uri ?? "",
-        credential_data: credential.credential_data ?? {},
+        credential_data: withDeclaredParamEntries(
+          credential.credential_data,
+          credential.type,
+        ),
       })
     }
   }, [credential, form])
@@ -308,7 +325,10 @@ function OwnedCredentialView({
   })
 
   const onSubmit = (data: FormData) => {
-    mutation.mutate(data)
+    // An "Add parameter" row left blank is not sent (the server would 422).
+    mutation.mutate(
+      credential.type === "api_token" ? withoutBlankApiTokenParams(data) : data,
+    )
   }
 
   const isOAuthCredential = [
@@ -340,7 +360,10 @@ function OwnedCredentialView({
       <div className="space-y-6">
         <Card>
           <CardHeader>
-            <CardTitle>Credential Details</CardTitle>
+            <CardTitle className="flex items-center gap-2 min-w-0">
+              <KeyRound className="h-5 w-5" />
+              Credential Details
+            </CardTitle>
             <CardDescription>
               Update metadata or rotate the key. The private key is encrypted
               and cannot be viewed or exported.
@@ -486,7 +509,10 @@ function OwnedCredentialView({
         /* Single card layout for non-OAuth credentials */
         <Card>
           <CardHeader>
-            <CardTitle>Credential Details</CardTitle>
+            <CardTitle className="flex items-center gap-2 min-w-0">
+              <KeyRound className="h-5 w-5" />
+              Credential Details
+            </CardTitle>
             <CardDescription>
               Update your credential information below.
             </CardDescription>
@@ -502,7 +528,10 @@ function OwnedCredentialView({
                 )}
 
                 {credential.type === "api_token" && (
-                  <ApiTokenCredentialForm form={form} />
+                  <ApiTokenCredentialForm
+                    form={form}
+                    saveError={mutation.error}
+                  />
                 )}
 
                 {(credential.type === "gmail_oauth" ||
