@@ -8,7 +8,7 @@
 - Services: `backend/app/services/addons/addon_directory_service.py`, `backend/app/services/addons/directory_version.py`, `backend/app/services/addons/summary.py`, `backend/app/services/mcp/mcp_directory_service.py`
 - Slot matching: `backend/app/services/plugins/plugin_credential_slots.py` (`merged_credential_slots`, `OAUTH2_APP_TYPE`), `backend/app/services/credentials/oauth_app_match.py` (`rank_apps`)
 - Config: `MCP_DIRECTORY_INDEX_URL` in `backend/app/core/config.py` (default `https://opencinna.io/.well-known/mcp_registry/index.json`)
-- Frontend: `frontend/src/components/Admin/McpDirectory/McpDirectoryCard.tsx` (card on Server Configuration → Catalog; Import and "Add MCP server" in its header; opens at 10 rows), `frontend/src/routes/_layout/admin/mcp-directory.tsx` (redirect-only to `/admin/server-configuration#catalog`); no `AdminMenu.tsx` entry
+- Frontend: `frontend/src/components/Admin/McpDirectory/McpDirectoryCard.tsx` (half-width card on Server Configuration → Catalog; compact `McpEntryRow` list, 5 per page via `CompactPager`; Import and "Add" (accessible name "Add MCP server") in its header), `frontend/src/routes/_layout/admin/mcp-directory.tsx` (redirect-only to `/admin/server-configuration#catalog`); no `AdminMenu.tsx` entry
 - Tests: `backend/tests/api/addons/` (`addons_directory_test.py`, `mcp_directory_test.py`, `marketplace_access_test.py`, `README.md`), helpers `backend/tests/utils/addons.py`
 
 ## API

@@ -114,7 +114,7 @@ The `DELETE` route's 409 body is `MailServerInUseError.impact.model_dump(mode="j
 - React Query key: `["mail-servers"]`.
 
 Mounted on `frontend/src/routes/_layout/admin/server-configuration.tsx`'s
-"Mail Servers" tab — a peer of "Channels", not a tab under user Settings any
+the "Channels" tab, as the `MailServersCard` beside `ServerChannelsCard` (round 2 of the admin Catalog tab removed the separate Mail Servers tab; `HashTabs`' `aliases` map sends `#mail-servers` to `#channels`). Not a tab under user Settings any
 more.
 
 ## Security

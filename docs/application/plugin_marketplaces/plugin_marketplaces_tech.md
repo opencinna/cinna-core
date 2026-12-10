@@ -25,7 +25,7 @@
 - `frontend/src/components/Admin/AddMarketplace.tsx` — Create marketplace dialog
 - `frontend/src/components/Admin/MarketplaceConnection/` — `MarketplaceConnectionDialog.tsx` (check + edit from a saved marketplace), `ConnectionCheckResult.tsx`, `ProceedWithProblemsDialog.tsx`, `MarketplaceKeyField.tsx` (SSH key picker with **New key**, reusing `UserSettings/GenerateKeyModal.tsx` with `defaultName` / `closeOnGenerated`), `connectionValues.ts`
 - `frontend/src/components/Admin/MarketplacePlugin/PluginCinnaManifestCard.tsx`, `PluginCinnaManifestSlotRow.tsx`, `PluginCinnaManifestSlotsSheet.tsx` — the plugin detail's Cinna manifest card (warnings, merged slots, resolved OAuth app)
-- `frontend/src/components/Admin/marketplaceColumns.tsx` — Column definitions for the list table
+- `frontend/src/components/Admin/MarketplaceRow.tsx` — compact list row (replaces the former `marketplaceColumns.tsx`)
 - `frontend/src/components/Admin/MarketplaceActionsMenu.tsx` — Row-level actions (view, sync, delete) in the list table
 - `frontend/src/components/Admin/MarketplaceConfigurationTab.tsx` — Configuration tab on the detail page
 - `frontend/src/components/Admin/MarketplacePluginsTab.tsx` — Plugins tab on the detail page
@@ -200,20 +200,12 @@ The list query refetches every 3 s while any row is `syncing`; the detail page a
 - Rendered inside the `catalog` `HashTabs` entry of `/_layout/admin/server-configuration`; `/_layout/admin/marketplaces` is a redirect to `#catalog`. Detail pages (`marketplace/$marketplaceId.tsx`, `marketplace/plugin/$pluginId.tsx`) use `goBack` with fallback `/admin/server-configuration#catalog`, and navigate there after a delete.
 - Query key: `["marketplaces"]` via `LlmPluginsService.listMarketplaces({ includePublic: true })`
 - Card title **"Addon Marketplaces"** (`Store` icon); no admin-menu entry any more
-- Renders `DataTable` with `marketplaceColumns` and `initialPageSize={EMBEDDED_PAGE_SIZE}` (10); the `AddMarketplace` button ("Add marketplace") sits in the card header; empty state "No marketplaces yet."
+- Half-width card rendering compact `MarketplaceRow` rows (status dot, name, flags, info tooltip; named spinner while deleting/syncing and clicks ignored) through `ListRow`, 5 per page via `Common/CompactPager` (`marketplaceColumns` and the `DataTable` are gone); the `AddMarketplace` button (visible "Add", accessible name "Add marketplace") sits in the card header; empty state "No marketplaces yet."
 - `useQuery` with the card's own error state (no suspense), so a failed fetch does not blank the tab
 
-### `marketplaceColumns.tsx`
+### `MarketplaceRow.tsx`
 
-Column definitions for `LLMPluginMarketplacePublic` list:
-- **Name** — Linked to `/admin/marketplace/$marketplaceId`
-- **Repository URL** — Monospace, truncated
-- **Format** — `Badge variant="secondary"`: "Claude plugins" / "Codex plugins" / "Skills repository", labels shared with the create dialog via `frontend/src/utils/marketplace.ts` so the two cannot drift
-- **Status** — repainted on touch onto the `--success` / `--warning` / `--destructive` tokens (it hard-coded `green` / `yellow` / `red` classes)
-- **Status** — `StatusBadge` with icon (connected / pending / error / disconnected)
-- **Plugins** — `plugin_count`, muted if zero
-- **Visibility** — Badge (Public / Private from `public_discovery`)
-- **Actions** — `MarketplaceActionsMenu` (view details, sync now, delete with confirm dialog)
+Replaces the old `marketplaceColumns.tsx` table definitions. One `ListRow` per `LLMPluginMarketplacePublic`: status dot (connected / pending / error / disconnected), the name linked to `/admin/marketplace/$marketplaceId`, icon flags with tooltips for format (labels shared with the create dialog via `frontend/src/utils/marketplace.ts`) and visibility (Public / Private from `public_discovery`), and an info tooltip with repository URL and plugin count. `MarketplaceActionsMenu` (view details, sync now, delete with confirm dialog) is the row menu. While a delete or sync is pending (`useMarketplaceSync` reports it per row) the row shows a named spinner and ignores clicks; modified clicks are left to the browser.
 
 ### `AddMarketplace.tsx`
 

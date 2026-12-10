@@ -14,7 +14,7 @@ Google is not the only OAuth provider users want their agents to reach. An admin
 
 ## Roles
 
-- **Administrator (superuser)** - manages the registry on the OAuth Applications card of Server Configuration → Catalog (`/admin/oauth-apps` redirects there; no admin-menu entry). It sits there, not under Access, because applications are credential providers for agents and plugin slots, not sign-in methods. Registers, edits, disables and deletes applications.
+- **Administrator (superuser)** - manages the registry on the OAuth Applications card of Server Configuration → Credentials (`/admin/oauth-apps` redirects there; no admin-menu entry). It sits there, not under Access, because applications are credential providers for agents and plugin slots, not sign-in methods. Registers, edits, disables and deletes applications.
 - **User** - sees only enabled applications (name, description, API base URL, the Service URIs they serve, the default Service URI) in the Add Credential picker's "Applications" group and on the credential detail page. Never sees endpoints, client id or secret.
 - **Agent** - receives the access token and the application's non-secret parameters, never the refresh token or client secret.
 

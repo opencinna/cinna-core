@@ -294,6 +294,10 @@ const tabs = [
 ]
 <HashTabs tabs={tabs} defaultTab="tab1" />
 ```
+- `aliases` prop: `{ oldHash: "newTab" }` opens the new tab for a retired hash and rewrites the address bar with `replace` (e.g. `#mail-servers` → `#channels` on Server Configuration), so old links and bookmarks keep working.
+
+## Compact Lists in Cards
+- `@/components/Common/CompactPager`: `useCompactPage(items, resetKey)` + `<CompactPager …/>` page a half-width folded manage list 5 rows at a time (`COMPACT_PAGE_SIZE`); the pager hides at ≤ 5 rows and the page resets when `resetKey` (search/filter) changes. Rows are `Common/ListRow` (see the UI/UX guidelines), not `DataTable`. Examples: `Admin/MarketplacesCard`, `Admin/McpDirectory/McpDirectoryCard`, `Admin/OAuthApps/OAuthAppsCard`.
 
 ## Workspace Management
 

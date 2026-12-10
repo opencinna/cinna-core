@@ -54,7 +54,7 @@ not already.
 ### 1. Admin sets up an email channel
 
 1. Superuser adds an IMAP server and an SMTP server under **Admin → Server
-   Configuration → Mail Servers**, and tests both connections there.
+   Configuration → Channels** (Mail Servers card), and tests both connections there.
 2. Superuser opens **Admin → Server Configuration → Channels**, adds a new
    channel, picks **Email**, and selects the two mail servers plus the
    mailbox address to poll and the from-address replies should use.

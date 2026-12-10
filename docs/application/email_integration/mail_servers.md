@@ -12,7 +12,7 @@ docs:
 Since Phase 4 of the channels & identity unification refactor, mail servers
 are **admin-owned, server-scoped infrastructure**, not a per-user resource.
 A superuser configures reusable IMAP and SMTP server connections under
-**Admin → Server Configuration → Mail Servers**; an email
+**Admin → Server Configuration → Channels** (the Mail Servers card beside the Channels card); an email
 [Server Channel](../server_channels/server_channels.md) references one of
 each by id, the same way a Google Chat channel references its own service
 account. There is no more per-user ownership and no more per-agent
@@ -37,7 +37,7 @@ email channels may point at it.
 
 ### 1. Add a mail server
 
-1. Superuser opens **Admin → Server Configuration → Mail Servers**.
+1. Superuser opens **Admin → Server Configuration → Channels** and finds the Mail Servers card beside the Channels card. (An old `#mail-servers` link opens this tab.)
 2. Adds a server: name, server type (IMAP/SMTP), host, port, encryption,
    username, password. Port auto-updates on server type/encryption change
    (sensible defaults).
