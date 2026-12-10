@@ -10,13 +10,19 @@ App-level fields (``api_base_url``, ``agent_params``, ``oauth_app_name``) are
 resolved at materialization, so they are asserted on the push that follows an
 admin PATCH, never on the stored blob.
 """
+import uuid
+
 import pytest
 from fastapi.testclient import TestClient
 
 from tests.stubs.environment_adapter_stub import EnvironmentTestAdapter
 from tests.utils.agent import create_agent_via_api, get_agent
 from tests.utils.background_tasks import drain_tasks
-from tests.utils.credential import link_credential_to_agent, real_credentials_json
+from tests.utils.credential import (
+    get_credential,
+    link_credential_to_agent,
+    real_credentials_json,
+)
 from tests.utils.oauth_app import (
     CLIENT_ID,
     CLIENT_SECRET,
@@ -147,3 +153,58 @@ def test_disabled_app_entry_has_no_token_and_an_unavailable_reason(
     entry = env.entry(cred["id"])
     assert "unavailable_reason" not in entry
     assert entry["credential_data"]["access_token"] == GRANT_ACCESS
+
+
+def test_changed_default_service_uri_moves_matching_credentials_and_resyncs(
+    client: TestClient, superuser_token_headers, env: Env
+) -> None:
+    """
+    Plan: docs/plans/oauth_app_default_service_uri_plan.md §3 (D7, S5).
+      1. App A (derived default), a granted credential on A's default, a
+         credential of A with a customised slot, and a credential of app B
+         that names A's default explicitly; all linked to the agent
+      2. Admin PATCHes A's default → the credential on the old default moves
+         to the new one; the customised one and B's credential do not
+      3. The agent is re-synced: the pushed entries carry the new slot for
+         the moved credential and the old values for the others
+      4. A PATCH that leaves the default unchanged moves nothing
+
+    The addons directory cache invalidation on this PATCH is covered in
+    ``tests/api/addons/addons_directory_test.py`` (the ETag is a hash of the
+    page, so only a slot that resolves differently can show it).
+    """
+    su = superuser_token_headers
+    tag = uuid.uuid4().hex[:8]
+    app, moved = _linked_grant(client, su, env, api_base_url=f"https://do-{tag}.example.com")
+    old = app["default_service_uri"]
+    assert old == f"com.example.do-{tag}"
+    assert moved["service_uri"] == old
+
+    custom_slot = f"https://custom-{tag}.example.com"
+    custom = create_oauth2_app_credential(client, su, app["id"], service_uri=custom_slot)
+    other_app = create_oauth_app(client, su, default_service_uri=f"com.example.other-{tag}")
+    foreign = create_oauth2_app_credential(client, su, other_app["id"], service_uri=old)
+    for cred in (custom, foreign):
+        link_credential_to_agent(client, su, env.agent["id"], cred["id"])
+    assert env.entry(moved["id"])["service_uri"] == old
+
+    env.adapter.credentials_set = {}
+
+    # ── Phase 2: PATCH the default ────────────────────────────────────
+    new = f"com.example.moved-{tag}"
+    assert update_oauth_app(client, su, app["id"], default_service_uri=new)[
+        "default_service_uri"
+    ] == new
+    assert get_credential(client, su, moved["id"])["service_uri"] == new
+    assert get_credential(client, su, custom["id"])["service_uri"] == custom_slot
+    assert get_credential(client, su, foreign["id"])["service_uri"] == old
+
+    # ── Phase 3: the agent was re-synced with the new slot ────────────
+    assert env.entry(moved["id"])["service_uri"] == new
+    assert env.entry(custom["id"])["service_uri"] == custom_slot
+    assert env.entry(foreign["id"])["service_uri"] == old
+
+    # ── Phase 4: an unchanged default moves nothing ───────────────────
+    update_oauth_app(client, su, app["id"], default_service_uri=new.upper())
+    assert get_credential(client, su, foreign["id"])["service_uri"] == old
+    assert get_credential(client, su, moved["id"])["service_uri"] == new

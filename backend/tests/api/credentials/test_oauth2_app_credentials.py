@@ -465,3 +465,66 @@ def test_disabled_app_blocks_authorize_callback_and_manual_refresh(
 
     update_oauth_app(client, su, app["id"], enabled=True)
     assert get_oauth_metadata(client, uh, cred["id"])["status"] == "ready"
+
+
+# ── Default Service URI fill (docs/plans/oauth_app_default_service_uri_plan.md D6)
+
+
+def test_service_uri_takes_the_app_default_and_follows_an_app_switch(
+    client: TestClient, superuser_token_headers
+) -> None:
+    """
+    1. Create with an app and no service_uri → the app's default
+    2. Create with an explicit service_uri → kept
+    3. PUT another app on an ungranted credential whose slot is the old
+       app's default → the slot follows to the new app's default
+    4. PUT another app on a credential with a customised slot → kept
+    5. PUT an empty slot together with an app pick → that app's default
+    6. PUT clearing service_uri on an app-bound credential → default again
+    7. PUT an explicit slot → kept
+    """
+    su = superuser_token_headers
+    tag = uuid.uuid4().hex[:8]
+    app_a = create_oauth_app(client, su, api_base_url=f"https://a-{tag}.example.com")
+    app_b = create_oauth_app(client, su, api_base_url=f"https://b-{tag}.example.com")
+    a_default, b_default = app_a["default_service_uri"], app_b["default_service_uri"]
+    assert (a_default, b_default) == (f"com.example.a-{tag}", f"com.example.b-{tag}")
+    _, uh = create_random_user_with_headers(client)
+
+    def put(cid: str, **body) -> dict:
+        r = client.put(f"{API}/credentials/{cid}", headers=uh, json=body)
+        assert r.status_code == 200, r.text
+        return r.json()
+
+    # ── Phase 1: default on create ────────────────────────────────────
+    follows = create_oauth2_app_credential(client, uh, app_a["id"])
+    assert follows["service_uri"] == a_default
+    assert get_credential(client, uh, follows["id"])["service_uri"] == a_default
+
+    # ── Phase 2: explicit slot kept on create ─────────────────────────
+    custom_slot = f"https://custom-{tag}.example.com/api"
+    custom = create_oauth2_app_credential(client, uh, app_a["id"], service_uri=custom_slot)
+    assert custom["service_uri"] == custom_slot
+
+    # ── Phase 3: the default follows an app switch ────────────────────
+    switched = put(follows["id"], credential_data={"oauth_app_id": app_b["id"]})
+    assert switched["oauth_app_id"] == app_b["id"]
+    assert switched["service_uri"] == b_default
+
+    # ── Phase 4: a customised slot is kept on a switch ────────────────
+    kept = put(custom["id"], credential_data={"oauth_app_id": app_b["id"]})
+    assert kept["oauth_app_id"] == app_b["id"]
+    assert kept["service_uri"] == custom_slot
+
+    # ── Phase 5: empty slot + app pick → the picked app's default ─────
+    picked = put(custom["id"], service_uri="", credential_data={"oauth_app_id": app_a["id"]})
+    assert picked["oauth_app_id"] == app_a["id"]
+    assert picked["service_uri"] == a_default
+
+    # ── Phase 6: clearing the slot refills it (D6) ────────────────────
+    assert put(follows["id"], service_uri="")["service_uri"] == b_default
+    assert get_credential(client, uh, follows["id"])["service_uri"] == b_default
+
+    # ── Phase 7: an explicit slot on PUT is kept ──────────────────────
+    assert put(follows["id"], service_uri=custom_slot)["service_uri"] == custom_slot
+    assert get_credential(client, uh, follows["id"])["service_uri"] == custom_slot

@@ -8,6 +8,8 @@ Business logic: [OAuth Applications](oauth_applications.md). Shared flow: [OAuth
 - `backend/app/services/credentials/oauth_app_service.py` - `OAuthAppService`, `OAuthAppError`
 - `backend/app/services/credentials/oauth_provider.py` - `OAuthProvider` value object, resolution, HTTP helpers, PKCE
 - `backend/app/core/service_uri.py` - `normalize_service_uri`, `dedupe_match_uris`, `validate_match_uris` (`MATCH_URIS_MAX_ENTRIES = 20`, `MATCH_URI_MAX_LENGTH = 2048`)
+- `backend/app/alembic/versions/b3e8d41c7a92_oauth_app_default_service_uri.py`, `backend/app/scripts/resync_oauth_app_agents.py` - default Service URI backfill and the one-off agent re-sync
+- `frontend/src/components/Admin/OAuthApps/OAuthAppServiceUriField.tsx`, `oauthAppDraft.ts` (`deriveDefaultServiceUri`, display-only TS port), `oauthAppErrors.ts` - admin form field
 - `backend/app/services/credentials/oauth_app_match.py` - the match rule: `match_length`, `app_match_score`, `rank_apps`, `default_match_uris` (pure functions; re-exports the `service_uri` helpers)
 - `backend/app/alembic/versions/a7c3e91f5d20_plugin_credential_slots.py` - adds `oauth_app.issuer` / `match_uris` (backfill `[api_base_url]`), plus the plugin-link and marketplace columns ([Plugin Marketplaces tech](../../application/plugin_marketplaces/plugin_marketplaces_tech.md))
 - `backend/app/api/routes/admin_oauth_apps.py` - superuser registry routes
@@ -18,26 +20,28 @@ Business logic: [OAuth Applications](oauth_applications.md). Shared flow: [OAuth
 
 ## Data Model
 
-Table `oauth_app` (`OAuthApp`): `id`, `name` (unique, max 255), `description`, `authorization_endpoint`, `token_endpoint`, `revocation_endpoint`, `userinfo_endpoint`, `api_base_url`, `client_id`, `client_secret_encrypted` (Fernet via `encrypt_field`, write-only), `scopes` (space-separated), `token_endpoint_auth_method` (VARCHAR, default `client_secret_basic`), `agent_params` (JSONB, default `{}`), `use_pkce` (default true), `enabled` (default true), `issuer` (Text, nullable), `match_uris` (JSONB list, NOT NULL, default `[]`), `created_by_id` (FK user, SET NULL), `created_at`, `updated_at`.
+Table `oauth_app` (`OAuthApp`): `id`, `name` (unique, max 255), `description`, `authorization_endpoint`, `token_endpoint`, `revocation_endpoint`, `userinfo_endpoint`, `api_base_url`, `client_id`, `client_secret_encrypted` (Fernet via `encrypt_field`, write-only), `scopes` (space-separated), `token_endpoint_auth_method` (VARCHAR, default `client_secret_basic`), `agent_params` (JSONB, default `{}`), `use_pkce` (default true), `enabled` (default true), `issuer` (Text, nullable), `match_uris` (JSONB list, NOT NULL, default `[]`), `default_service_uri` (Text, NOT NULL, unique index `uq_oauth_app_default_service_uri`), `created_by_id` (FK user, SET NULL), `created_at`, `updated_at`.
 
-Other tables touched by the same migration:
+Column `default_service_uri` comes from migration `backend/app/alembic/versions/b3e8d41c7a92_oauth_app_default_service_uri.py` (inline copy of the derivation helpers; adds the column nullable, backfills, sets NOT NULL, creates the unique index, rewrites app-bound credentials whose `service_uri` is NULL/blank or covered by the app's `match_uris` to the default, bumps `server_config.addons_directory_version`; downgrade drops the column and does not revert credential rewrites). `backend/app/scripts/resync_oauth_app_agents.py` (`python -m app.scripts.resync_oauth_app_agents`) runs `resync_affected_agents` for every app.
+
+Other tables touched by the original migration:
 
 - `credential.oauth_app_id` - UUID, FK `oauth_app.id` **ON DELETE RESTRICT**, indexed. The single source of truth for which application a credential uses (never inside the encrypted blob). NULL for every other type and for CLI drafts and force-private placeholders.
 - `credential_oauth_state.code_verifier_encrypted` (Text, nullable, `encrypt_field`) and `oauth_app_id` (UUID, nullable, FK CASCADE).
 - `CredentialType.OAUTH2_APP = "oauth2_app"`.
 
-Schemas: `OAuthAppCreate`, `OAuthAppUpdate` (every field optional; explicit null refused for non-nullable fields), `OAuthAppAdminPublic` (adds `has_client_secret`, `credential_count`, `redirect_uri`; never the secret), `OAuthAppsAdminPublic {data, count, redirect_uri}` (top-level `redirect_uri` is present even when `data` is empty), `OAuthAppPublic {id, name, description, api_base_url, match_uris}`; `OAuthAppRef {id, name}` (the matched app on directory and install rows) and `OAuthAppsPublic`, `OAuthAppDiscoverRequest {issuer_url}` / `OAuthAppDiscoverResponse`. Validators: `validate_http_url` (http/https with a host), `normalize_scopes`, `validate_agent_params` (`AGENT_PARAMS_MAX_BYTES = 4096`), `auth_method_rule_violation` (see below).
+Schemas: `OAuthAppCreate`, `OAuthAppUpdate` (every field optional; explicit null refused for non-nullable fields), `OAuthAppAdminPublic` (adds `has_client_secret`, `credential_count`, `redirect_uri`; never the secret), `OAuthAppsAdminPublic {data, count, redirect_uri}` (top-level `redirect_uri` is present even when `data` is empty), `OAuthAppPublic {id, name, description, api_base_url, match_uris, default_service_uri}` (`OAuthAppAdminPublic` also carries it; `OAuthAppCreate.default_service_uri` None or blank = derive, `OAuthAppUpdate.default_service_uri` null = unchanged, blank = 422); `OAuthAppRef {id, name}` (the matched app on directory and install rows) and `OAuthAppsPublic`, `OAuthAppDiscoverRequest {issuer_url}` / `OAuthAppDiscoverResponse`. Validators: `validate_http_url` (http/https with a host), `validate_default_service_uri`, `normalize_scopes`, `validate_agent_params` (`AGENT_PARAMS_MAX_BYTES = 4096`), `auth_method_rule_violation` (see below).
 
 ## Routes
 
 | Method | Path | Auth | Notes |
 |---|---|---|---|
 | GET | `/api/v1/admin/oauth-apps` | superuser | list + counts + `redirect_uri` |
-| POST | `/api/v1/admin/oauth-apps` | superuser | 201; 409 `oauth_app_name_taken`; 422 auth-method/secret/PKCE rule |
+| POST | `/api/v1/admin/oauth-apps` | superuser | 201; 409 `oauth_app_name_taken` / `oauth_app_service_uri_taken`; 422 auth-method/secret/PKCE rule |
 | POST | `/api/v1/admin/oauth-apps/discover` | superuser | `{issuer_url}` -> discovery prefill, nothing stored |
 | GET / PATCH / DELETE | `/api/v1/admin/oauth-apps/{app_id}` | superuser | PATCH resyncs agents on `RESYNC_FIELDS`; DELETE 204 or 409 |
-| GET | `/api/v1/oauth-apps` | `CurrentUser` | enabled apps only, five fields (adds `match_uris`) |
-| GET | `/api/v1/oauth-apps/match?service_uri=` | `CurrentUser` | `{data, count}` ranked longest URI first; 422 `invalid_service_uri` |
+| GET | `/api/v1/oauth-apps` | `CurrentUser` | enabled apps only, six fields (adds `match_uris`, `default_service_uri`) |
+| GET | `/api/v1/oauth-apps/match?service_uri=` | `CurrentUser` | `{data, count}` ranked: exact `default_service_uri` first, then longest URI; 422 `invalid_service_uri` |
 
 Routers are registered without a prefix in `backend/app/api/main.py` (the routes carry their own). Settings: `settings.credentials_oauth_redirect_uri` is a read-only property that returns `GOOGLE_CREDENTIALS_REDIRECT_URI` (no new env var); Google and application flows both use it.
 
@@ -50,6 +54,8 @@ Routers are registered without a prefix in `backend/app/api/main.py` (the routes
 - `delete`: refuses with `oauth_app_in_use` when `credential_count > 0`; an `IntegrityError` from the RESTRICT FK is converted to the same error.
 - `discover`: tries RFC 8414 then OpenID configuration; response body capped at `DISCOVERY_MAX_BYTES = 256 KiB`.
 - `match_enabled(session, service_uri)`: `rank_apps` over `list_enabled`. `create` stores `data.match_uris or default_match_uris(issuer, api_base_url)`; `update` treats `match_uris` null as unchanged and `[]` as reset to the defaults of the merged row. Both bump `AddonsDirectoryVersion`. Model validators (`validate_match_uris`) trim and dedupe on the normalised form.
+- Default Service URI: `create` uses `data.default_service_uri` after `_ensure_service_uri_free`, else `derive_default_service_uri(issuer, api_base_url, match_uris, name)` + `with_clash_suffix(...)` against `_taken_service_uris` (helpers in `backend/app/core/service_uri.py`, which also hold `validate_default_service_uri`, `usable_host`). `update` never re-derives; a changed value is checked with `_ensure_service_uri_free`, then in the same transaction `UPDATE credential SET service_uri=new WHERE oauth_app_id=app AND service_uri=old`, and counts as a resync trigger. `_commit` maps the unique-index violation to `oauth_app_service_uri_taken`.
+- Matching: `oauth_app_match.rank_apps` gives an enabled app whose `default_service_uri == service_uri.strip()` score `EXACT_DEFAULT_SCORE` (`sys.maxsize`), above every `app_match_score`; it applies even when the slot does not normalise. `normalize_service_uri` is unchanged.
 - `OAuthAppError(code, status_code, message, **extra)`; `.detail` is `{"code", "message", **extra}`.
 
 ## oauth_provider.py
@@ -75,9 +81,11 @@ Refresh: `OAuthRefreshService.refresh_if_needed` resolves the provider per crede
 - Whitelist: `AGENT_ENV_ALLOWED_FIELDS["oauth2_app"]` and `SENSITIVE_FIELDS["oauth2_app"] = ["access_token", "refresh_token"]` (mirrored in the in-container `credential_guard.py`); required field `access_token`. `_apply_oauth_app_fields` injects `api_base_url`, `agent_params`, `oauth_app_name` from the application at materialization in one query; for a disabled application it removes `access_token` and sets the entry's top-level `unavailable_reason = "oauth_app_disabled"`. `_oauth_app_readme_lines` adds the usage block to the generated credentials README.
 - Templates: `PublishService._TEMPLATE_FORCE_PRIVATE_TYPES` includes `oauth2_app`; `CredentialProvisioner` creates install-side placeholders of force-private types with an empty blob regardless of what the bundle carries. The installer's `PUT /installs/.../credential` (route `installs.py`) turns an `OAuthAppError` into a coded HTTP error.
 
+- `fill_service_uri_from_app(session, credential, previous_app_id=None) -> bool` (no commit): for an `oauth2_app` credential with `oauth_app_id`, sets `service_uri` to the app's default when it is empty, or when the app just changed and the value equals the previous app's default; any other value is kept. Call sites: `create_credential` (after the row is built), `select_oauth_app_for_authorize` (returns True when it filled, so the caller emits `event_credential_updated`), and the credential update path, after the posted fields so a posted custom value wins.
+
 ## Desktop
 
-`DesktopCredentialService` lists `oauth2_app` with `oauth_status` including `app_disabled`; the per-credential revision (ETag) mixes the application's `updated_at|enabled` (`_app_stamp`) so an admin edit or disable changes the revision without a credential write. Materialize refuses with `oauth_app_disabled` (`DesktopCredentialRefusalReason`). `DesktopOAuthCredentialCreate` takes `oauth_app_id` (required for `oauth2_app`); `DesktopOAuthService` resolves the application (422 `oauth_app_required` / `oauth_app_not_found`, 409 `oauth_app_disabled`) and pending-credential reuse matches owner, type, application and `service_uri`.
+`DesktopCredentialService` lists `oauth2_app` with `oauth_status` including `app_disabled`; the per-credential revision (ETag) mixes the application's `updated_at|enabled` (`_app_stamp`) so an admin edit or disable changes the revision without a credential write. Materialize refuses with `oauth_app_disabled` (`DesktopCredentialRefusalReason`). `DesktopOAuthCredentialCreate` takes `oauth_app_id` (required for `oauth2_app`); `DesktopOAuthService` resolves the application (422 `oauth_app_required` / `oauth_app_not_found`, 409 `oauth_app_disabled`) and `create_oauth_credential` resolves the effective slot first (blank `service_uri` becomes the app's default via `require_usable`) so a repeat create finds the pending row; after `select_oauth_app_for_authorize` fills the value, linked agents are re-synced. Pending-credential reuse matches owner, type, application and `service_uri`.
 
 ## Error codes (`detail = {"code", "message"}`)
 
@@ -90,6 +98,7 @@ Refresh: `OAuthRefreshService.refresh_if_needed` resolves the provider per crede
 | 409 | `oauth_app_disabled` | authorize, callback (state already consumed), manual refresh, agent access-token endpoint, desktop authorize (including `select_oauth_app_for_authorize`) / create / access-token |
 | 409 | `oauth_app_in_use` | admin DELETE, with `credential_count` |
 | 409 | `oauth_app_name_taken` | admin create / rename to an existing name |
+| 409 | `oauth_app_service_uri_taken` | admin create / edit with a `default_service_uri` another app holds (checked up front and on the unique-index `IntegrityError`) |
 
 The pre-existing callback 400s stay plain strings: "Invalid or expired state parameter", "Failed to exchange authorization code", "Failed to fetch user info from the provider". Automatic refresh of a disabled application does not raise; it records the outcome `failed` / `app_disabled`.
 

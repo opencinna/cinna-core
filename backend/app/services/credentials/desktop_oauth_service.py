@@ -148,9 +148,16 @@ class DesktopOAuthService:
         is_app = body.type == CredentialType.OAUTH2_APP
         oauth_app_id = body.oauth_app_id if is_app else None
         app_name = _require_oauth_configured(session, body.type, oauth_app_id)
+        service_uri = body.service_uri
+        if is_app and not (service_uri or "").strip():
+            # The slot the stored row will carry (create fills the app's
+            # default), so a repeat create finds the pending row.
+            service_uri = OAuthAppService.require_usable(
+                session, oauth_app_id
+            ).default_service_uri
 
         credential = DesktopOAuthService._find_pending_credential(
-            session, user.id, body.type, body.service_uri, oauth_app_id
+            session, user.id, body.type, service_uri, oauth_app_id
         )
         created = credential is None
         if credential is None:
@@ -160,7 +167,7 @@ class DesktopOAuthService:
                     type=body.type,
                     name=body.name or app_name or default_credential_name(body.type),
                     allow_local_use=True,
-                    service_uri=body.service_uri,
+                    service_uri=service_uri,
                     user_workspace_id=None,
                     credential_data=(
                         {"oauth_app_id": str(oauth_app_id)} if is_app else {}
@@ -253,13 +260,18 @@ class DesktopOAuthService:
             raise _unsupported_type(credential.type)
         if credential.type == CredentialType.OAUTH2_APP and oauth_app_id is not None:
             try:
-                CredentialsService.select_oauth_app_for_authorize(
+                filled = CredentialsService.select_oauth_app_for_authorize(
                     session, credential, oauth_app_id
                 )
             except OAuthAppError as e:
                 raise DesktopCredentialError(
                     e.status_code, e.message, code=e.code
                 ) from None
+            if filled:
+                # The Service URI took the app's default: linked agents re-sync.
+                await CredentialsService.event_credential_updated(
+                    session=session, credential_id=credential.id
+                )
         _require_oauth_configured(session, credential.type, credential.oauth_app_id)
         return await DesktopOAuthService._authorize(
             session, user, client_id, credential, created=False

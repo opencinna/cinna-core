@@ -26,6 +26,7 @@ Auto-generated from OpenAPI spec. Tag: `admin-oauth-apps`
   - `api_base_url`: string | null
   - `issuer`: string | null
   - `match_uris`: array | null
+  - `default_service_uri`: string | null
   - `client_id`: string (required)
   - `client_secret`: string | null
   - `scopes`: string
@@ -80,6 +81,7 @@ Auto-generated from OpenAPI spec. Tag: `admin-oauth-apps`
   - `api_base_url`: string | null
   - `issuer`: string | null
   - `match_uris`: array | null
+  - `default_service_uri`: string | null
   - `client_id`: string | null
   - `client_secret`: string | null
   - `scopes`: string | null

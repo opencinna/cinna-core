@@ -401,6 +401,7 @@ def test_user_list_shows_only_enabled_apps_with_four_fields(
         "description": "Company ERP",
         "api_base_url": enabled["api_base_url"],
         "match_uris": enabled["match_uris"],
+        "default_service_uri": enabled["default_service_uri"],
     }
     assert by_id[enabled["id"]]["match_uris"] == [enabled["api_base_url"]]
     for leaked in ("client_id", "token_endpoint", "agent_params", "odoo_test", CLIENT_SECRET):
@@ -492,3 +493,169 @@ def test_admin_issuer_and_match_uris_lifecycle(
     final = client.get(f"{ADMIN_OAUTH_APPS_URL}/{app['id']}", headers=su).json()
     assert final["match_uris"] == [new_issuer, "https://api2.example.com"]
     assert final["issuer"] == new_issuer
+
+
+# ── Default Service URI (docs/plans/oauth_app_default_service_uri_plan.md §3) ─
+# Derivation rule unit tests: tests/unit/test_oauth_app_match.py. Propagation
+# of a changed default to credentials and agents (S5):
+# tests/api/credentials/test_oauth2_app_env_sync.py.
+
+
+def test_default_service_uri_create_derive_clash_and_validation(
+    client: TestClient, superuser_token_headers
+) -> None:
+    """
+    1. Create without the field → derived from the issuer host, reversed;
+       admin detail, admin list and the user list carry it
+    2. null / "" on create → derived (api_base_url, then match_uris)
+    3. No usable host → local.<slug(name)>
+    4. A second / third app with the same host → "-2" / "-3"
+    5. An explicit value is stored stripped and lowercased
+    6. An explicit value another app holds (plain or suffixed) → 409
+       oauth_app_service_uri_taken; nothing is created
+    7. An invalid explicit value → 422
+    """
+    su = superuser_token_headers
+    tag = uuid.uuid4().hex[:8]
+    sso = f"https://sso-{tag}.example.com"
+    derived = f"com.example.sso-{tag}"
+
+    # ── Phase 1: derived from the issuer ──────────────────────────────
+    app = create_oauth_app(
+        client, su, issuer=f"{sso}:8443/realms/x", api_base_url=f"https://api-{tag}.example.org"
+    )
+    assert app["default_service_uri"] == derived
+    got = client.get(f"{ADMIN_OAUTH_APPS_URL}/{app['id']}", headers=su).json()
+    assert got["default_service_uri"] == derived
+    listed = client.get(ADMIN_OAUTH_APPS_URL, headers=su).json()["data"]
+    assert next(a for a in listed if a["id"] == app["id"])["default_service_uri"] == derived
+    _, uh = create_random_user_with_headers(client)
+    public = client.get(OAUTH_APPS_URL, headers=uh).json()["data"]
+    assert next(a for a in public if a["id"] == app["id"])["default_service_uri"] == derived
+
+    # ── Phase 2: null / "" → derived from api_base_url, then match_uris ─
+    from_api = create_oauth_app(
+        client, su, default_service_uri=None, api_base_url=f"https://erp-{tag}.example.org/api"
+    )
+    assert from_api["default_service_uri"] == f"org.example.erp-{tag}"
+    from_match = create_oauth_app(
+        client,
+        su,
+        default_service_uri="",
+        api_base_url="http://host.docker.internal:9055",
+        match_uris=["http://localhost:8069", f"https://do-{tag}.example.net"],
+    )
+    assert from_match["default_service_uri"] == f"net.example.do-{tag}"
+
+    # ── Phase 3: no usable host → local.<slug> ────────────────────────
+    local = create_oauth_app(
+        client, su, name=f"Local ERP {tag} (demo)", api_base_url="http://localhost:8069"
+    )
+    assert local["default_service_uri"] == f"local.local-erp-{tag}-demo"
+
+    # ── Phase 4: same derived host → -2, -3 ───────────────────────────
+    second = create_oauth_app(client, su, issuer=sso)
+    third = create_oauth_app(client, su, api_base_url=f"{sso}/api")
+    assert second["default_service_uri"] == f"{derived}-2"
+    assert third["default_service_uri"] == f"{derived}-3"
+
+    # ── Phase 5: explicit value stored lowercased ─────────────────────
+    explicit = create_oauth_app(
+        client, su, issuer=sso, default_service_uri=f"  Com.Example.Custom-{tag} "
+    )
+    assert explicit["default_service_uri"] == f"com.example.custom-{tag}"
+
+    # ── Phase 6: explicit clash → 409, nothing created ────────────────
+    for taken in (derived, f"{derived}-2", f"COM.example.custom-{tag}"):
+        name = f"clash-{uuid.uuid4().hex[:8]}"
+        r = client.post(
+            ADMIN_OAUTH_APPS_URL,
+            headers=su,
+            json=oauth_app_payload(name=name, default_service_uri=taken),
+        )
+        assert r.status_code == 409, (taken, r.text)
+        detail = r.json()["detail"]
+        assert detail["code"] == "oauth_app_service_uri_taken"
+        assert taken.lower() in detail["message"]
+        names = [a["name"] for a in client.get(ADMIN_OAUTH_APPS_URL, headers=su).json()["data"]]
+        assert name not in names
+
+    # ── Phase 7: invalid explicit value → 422 ─────────────────────────
+    for bad in ("single", "https://do.example.com", "com.example.", "com.exa mple", "a." + "b" * 254):
+        r = client.post(
+            ADMIN_OAUTH_APPS_URL, headers=su, json=oauth_app_payload(default_service_uri=bad)
+        )
+        assert r.status_code == 422, (bad, r.text)
+        assert "reverse-domain id" in r.text
+
+
+def test_default_service_uri_update_rules(
+    client: TestClient, superuser_token_headers
+) -> None:
+    """
+    1. PATCH null or omitting the field → unchanged
+    2. Editing issuer / api_base_url / match_uris never re-derives it
+    3. PATCH "" → 422 "must not be blank"; an invalid value → 422; unchanged
+    4. PATCH a value another app holds → 409 oauth_app_service_uri_taken
+    5. PATCH its own value (any case) → 200, unchanged
+    6. PATCH a new value → stored lowercased; the old one is free again
+    """
+    su = superuser_token_headers
+    tag = uuid.uuid4().hex[:8]
+    app = create_oauth_app(client, su, issuer=f"https://sso-{tag}.example.com")
+    original = f"com.example.sso-{tag}"
+    other = create_oauth_app(client, su, default_service_uri=f"com.example.other-{tag}")
+    url = f"{ADMIN_OAUTH_APPS_URL}/{app['id']}"
+
+    def current() -> str:
+        return client.get(url, headers=su).json()["default_service_uri"]
+
+    # ── Phase 1: null / omitted → unchanged ───────────────────────────
+    assert update_oauth_app(client, su, app["id"], default_service_uri=None)[
+        "default_service_uri"
+    ] == original
+    assert update_oauth_app(client, su, app["id"], description="x")["default_service_uri"] == original
+
+    # ── Phase 2: endpoint edits never re-derive ───────────────────────
+    moved = update_oauth_app(
+        client,
+        su,
+        app["id"],
+        issuer=f"https://login-{tag}.example.org",
+        api_base_url=f"https://api-{tag}.example.org",
+        match_uris=[],
+    )
+    assert moved["issuer"] == f"https://login-{tag}.example.org"
+    assert moved["default_service_uri"] == original
+
+    # ── Phase 3: blank / invalid → 422 ────────────────────────────────
+    for bad, message in (
+        ("", "must not be blank"),
+        ("   ", "must not be blank"),
+        ("single", "reverse-domain id"),
+        ("https://do.example.com", "reverse-domain id"),
+    ):
+        r = client.patch(url, headers=su, json={"default_service_uri": bad})
+        assert r.status_code == 422, (bad, r.text)
+        assert message in r.text
+    assert current() == original
+
+    # ── Phase 4: clash → 409 ──────────────────────────────────────────
+    r = client.patch(url, headers=su, json={"default_service_uri": other["default_service_uri"]})
+    assert r.status_code == 409, r.text
+    assert r.json()["detail"]["code"] == "oauth_app_service_uri_taken"
+    assert current() == original
+
+    # ── Phase 5: own value → no-op ────────────────────────────────────
+    assert update_oauth_app(client, su, app["id"], default_service_uri=original.upper())[
+        "default_service_uri"
+    ] == original
+
+    # ── Phase 6: a new value, then the old one is free ────────────────
+    renamed = update_oauth_app(
+        client, su, app["id"], default_service_uri=f" COM.Example.Renamed-{tag}"
+    )
+    assert renamed["default_service_uri"] == f"com.example.renamed-{tag}"
+    assert current() == f"com.example.renamed-{tag}"
+    reuse = create_oauth_app(client, su, default_service_uri=original)
+    assert reuse["default_service_uri"] == original

@@ -187,17 +187,24 @@ administrator switched the application off (the entry then has no `access_token`
 provider's userinfo for the user who granted access. There is no `.env` fallback for
 `oauth2_app`: OAuth types need the platform. §4 has an Odoo example.
 
-**Which OAuth application an `oauth2_app` slot uses.** An `oauth2_app` slot selects
-the enabled OAuth application whose `match_uris` cover the slot URI. Both sides are
+**Which OAuth application an `oauth2_app` slot uses.** Every OAuth application has a
+unique **default Service URI**, a reverse-domain id such as `com.example.do` (shown
+to administrators and on the credential). An enabled application whose default
+Service URI equals the slot exactly is chosen first. Otherwise the slot selects the
+enabled OAuth application whose `match_uris` cover the slot URI. Both sides are
 compared as `host[:port]/path`: the scheme is ignored, the host is lowercased, default
 ports (80, 443) and a trailing `/` are dropped. A match URI covers the slot when it
 equals it or is a prefix of it ending at a `/` boundary (`do.example.com` covers
 `do.example.com/api`, but not `do.example.com.evil` or `do.example.comx`), and the
 longest match wins. An administrator sets `match_uris` on the application (by
-default its issuer and API base URL). So give the slot the provider's URL as its
-service URI (`service_uri` in `cinna-agent.json`, `slot` in a skill or plugin), for
-example `https://do.example.com`: with exactly one matching application Cinna
-connects with it and asks nothing, with several the user picks among them, and with
+default its issuer and API base URL). A provider URL such as
+`https://do.example.com` still selects the application through `match_uris`, but
+the credential that fills a slot is found by exact `service_uri` equality, and a
+credential bound to an application carries that application's default Service URI.
+A slot that still names a URL does not find those credentials. So declare the
+application's default Service URI as the slot (`service_uri` in `cinna-agent.json`,
+`slot` in a skill or plugin), for example `com.example.do`. With exactly one
+matching application Cinna connects with it and asks nothing, with several the user picks among them, and with
 none the user is told to ask an administrator. Cinna Desktop asks the platform
 (`GET /api/v1/oauth-apps/match?service_uri=<slot>`) rather than applying the rule
 itself.

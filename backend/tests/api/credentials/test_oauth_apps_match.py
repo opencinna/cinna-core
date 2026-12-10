@@ -61,6 +61,7 @@ def test_match_returns_enabled_apps_longest_uri_first(
         "description": "Company ERP",
         "api_base_url": deep["api_base_url"],
         "match_uris": [f"https://{host}/api/v2", "https://unrelated.example.com"],
+        "default_service_uri": deep["default_service_uri"],
     }
     for leaked in ("client_id", "token_endpoint", "agent_params", "odoo_test"):
         assert leaked not in str(body)
@@ -90,3 +91,54 @@ def test_match_returns_enabled_apps_longest_uri_first(
         "data": [],
         "count": 0,
     }
+
+
+def test_match_on_a_default_service_uri_ranks_that_app_first(
+    client: TestClient, superuser_token_headers
+) -> None:
+    """
+    Plan: docs/plans/oauth_app_default_service_uri_plan.md §3 (D4, D5).
+      1. /match?service_uri=<default> → 200, that app first, with
+         default_service_uri in the payload (and in /oauth-apps)
+      2. The tier is exact: another case does not hit it
+      3. An app whose match_uris read the same value as a bare host still
+         matches, below the exact app
+      4. A URL slot matches as before (no exact tier involved)
+      5. After the admin changes the default, the new value matches and the
+         old one no longer does
+      6. A disabled app is not matched through its default
+    """
+    su = superuser_token_headers
+    tag = uuid.uuid4().hex[:8]
+    host = f"do-{tag}.example.com"
+    default = f"com.example.do-{tag}"
+    app = create_oauth_app(client, su, api_base_url=f"https://{host}")
+    assert app["default_service_uri"] == default
+    # Reads the reverse-domain id as a host, with a long path prefix.
+    bare = create_oauth_app(client, su, match_uris=[f"{default}"])
+    _, uh = create_random_user_with_headers(client)
+
+    # ── Phase 1: exact default → that app first ───────────────────────
+    body = _match(client, uh, default)
+    assert [a["id"] for a in body["data"]] == [app["id"], bare["id"]]
+    assert body["data"][0]["default_service_uri"] == default
+    listed = client.get(OAUTH_APPS_URL, headers=uh).json()["data"]
+    assert next(a for a in listed if a["id"] == app["id"])["default_service_uri"] == default
+
+    # ── Phase 2: exact, case-sensitive ────────────────────────────────
+    upper = _match(client, uh, default.upper())
+    assert [a["id"] for a in upper["data"]] == [bare["id"]]
+
+    # ── Phase 4: a URL slot is unchanged ──────────────────────────────
+    url_match = _match(client, uh, f"https://{host}/api/v2")
+    assert [a["id"] for a in url_match["data"]] == [app["id"]]
+
+    # ── Phase 5: a changed default matches; the old one does not ─────
+    new_default = f"com.example.moved-{tag}"
+    update_oauth_app(client, su, app["id"], default_service_uri=new_default)
+    assert [a["id"] for a in _match(client, uh, new_default)["data"]] == [app["id"]]
+    assert [a["id"] for a in _match(client, uh, default)["data"]] == [bare["id"]]
+
+    # ── Phase 6: disabled → no exact match ────────────────────────────
+    update_oauth_app(client, su, app["id"], enabled=False)
+    assert _match(client, uh, new_default)["data"] == []

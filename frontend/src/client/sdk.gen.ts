@@ -17389,10 +17389,12 @@ export class OauthAppsService {
     
     /**
      * Match Oauth Apps
-     * The enabled apps whose ``match_uris`` cover ``service_uri``.
+     * The enabled apps that serve ``service_uri``.
      *
-     * Ordered by the longest matching URI first. 422 ``invalid_service_uri``
-     * when the value has no host.
+     * The app whose ``default_service_uri`` equals the value (e.g.
+     * ``com.example.do``) comes first, then the apps whose ``match_uris`` cover
+     * it, longest matching URI first. 422 ``invalid_service_uri`` when the value
+     * has no host.
      * @param data The data for the request.
      * @param data.serviceUri
      * @returns OAuthAppsPublic Successful Response

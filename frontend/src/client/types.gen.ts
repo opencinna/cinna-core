@@ -8237,6 +8237,7 @@ export type OAuthAppAdminPublic = {
     api_base_url?: (string | null);
     issuer?: (string | null);
     match_uris?: Array<(string)>;
+    default_service_uri: string;
     client_id: string;
     has_client_secret: boolean;
     scopes: string;
@@ -8263,6 +8264,7 @@ export type OAuthAppCreate = {
     api_base_url?: (string | null);
     issuer?: (string | null);
     match_uris?: (Array<(string)> | null);
+    default_service_uri?: (string | null);
     client_id: string;
     client_secret?: (string | null);
     scopes?: string;
@@ -8300,6 +8302,7 @@ export type OAuthAppPublic = {
     description?: (string | null);
     api_base_url?: (string | null);
     match_uris?: Array<(string)>;
+    default_service_uri: string;
 };
 
 /**
@@ -8330,6 +8333,10 @@ export type OAuthAppsPublic = {
  *
  * ``match_uris``: omitted or ``null`` = unchanged, ``[]`` = reset to the
  * defaults (``[issuer, api_base_url]`` of the merged row), a list = replace.
+ *
+ * ``default_service_uri``: omitted or ``null`` = unchanged, ``""`` = 422, a
+ * value = replace (and rewrite the app's credentials that held the old one).
+ * Never re-derived when the endpoints change.
  */
 export type OAuthAppUpdate = {
     name?: (string | null);
@@ -8341,6 +8348,7 @@ export type OAuthAppUpdate = {
     api_base_url?: (string | null);
     issuer?: (string | null);
     match_uris?: (Array<(string)> | null);
+    default_service_uri?: (string | null);
     client_id?: (string | null);
     client_secret?: (string | null);
     scopes?: (string | null);

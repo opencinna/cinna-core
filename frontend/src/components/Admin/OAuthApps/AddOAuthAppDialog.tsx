@@ -143,7 +143,7 @@ export function AddOAuthAppDialog({
       if (!hasErrors(found)) setStep("listing")
       return
     }
-    const found = validateListing(draft)
+    const found = validateListing(draft, "create")
     setErrors(found)
     if (!hasErrors(found)) mutation.mutate()
   }

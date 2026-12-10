@@ -2502,10 +2502,51 @@ If you need credentials for integrations (email, APIs, databases), ask the user 
             user_workspace_id=credential_in.user_workspace_id,
             oauth_app_id=oauth_app_id,
         )
+        # An empty slot on an app-bound credential takes the app's default.
+        CredentialsService.fill_service_uri_from_app(session, db_credential)
         session.add(db_credential)
         session.commit()
         session.refresh(db_credential)
         return db_credential
+
+    @staticmethod
+    def fill_service_uri_from_app(
+        session: Session,
+        credential: Credential,
+        previous_app_id: uuid.UUID | None = None,
+    ) -> bool:
+        """Give an app-bound ``oauth2_app`` credential its app's default Service URI.
+
+        Applies when ``oauth_app_id`` is set and ``service_uri`` is empty, or
+        when the app just changed (``previous_app_id`` differs) and
+        ``service_uri`` still holds the previous app's default. Any other
+        value is the user's and is kept. Does not commit. Returns True when it
+        changed the row.
+        """
+        if credential.type != CredentialType.OAUTH2_APP or credential.oauth_app_id is None:
+            return False
+        current = (credential.service_uri or "").strip()
+        if current and not CredentialsService._holds_previous_app_default(
+            session, credential, previous_app_id, current
+        ):
+            return False
+        app = session.get(OAuthApp, credential.oauth_app_id)
+        if app is None or credential.service_uri == app.default_service_uri:
+            return False
+        credential.service_uri = app.default_service_uri
+        return True
+
+    @staticmethod
+    def _holds_previous_app_default(
+        session: Session,
+        credential: Credential,
+        previous_app_id: uuid.UUID | None,
+        service_uri: str,
+    ) -> bool:
+        if previous_app_id is None or previous_app_id == credential.oauth_app_id:
+            return False
+        previous = session.get(OAuthApp, previous_app_id)
+        return previous is not None and previous.default_service_uri == service_uri
 
     @staticmethod
     def validate_oauth_app_choice(
@@ -2568,12 +2609,14 @@ If you need credentials for integrations (email, APIs, databases), ask the user 
     @staticmethod
     def select_oauth_app_for_authorize(
         session: Session, credential: Credential, raw_app_id: object
-    ) -> None:
+    ) -> bool:
         """Apply an app chosen at authorize time to an ``oauth2_app`` credential.
 
         Same rule as ``_apply_oauth_app_update`` (the app may change only while
         no access token is stored), but a refused change raises instead of
-        being ignored. Commits when the app is stored.
+        being ignored. An empty ``service_uri`` then takes the app's default
+        (:meth:`fill_service_uri_from_app`). Commits when the row changed and
+        returns True when the Service URI was filled (agents need a re-sync).
 
         Raises:
             OAuthAppError: 422 ``oauth_app_required`` / ``oauth_app_not_found``
@@ -2583,24 +2626,31 @@ If you need credentials for integrations (email, APIs, databases), ask the user 
         """
         from app.services.credentials.oauth_app_service import OAuthAppError
 
-        if raw_app_id in (None, ""):
-            return
-        if str(raw_app_id) == str(credential.oauth_app_id):
-            return
-        stored = CredentialsService.decrypt_credential_data(
-            session=session, credential=credential
-        )
-        if credential.oauth_app_id is not None and stored.get("access_token"):
-            raise OAuthAppError(
-                "oauth_app_mismatch", 422,
-                "This credential is already authorized with another OAuth application",
+        app_changed = False
+        previous_app_id = credential.oauth_app_id
+        if raw_app_id not in (None, "") and str(raw_app_id) != str(
+            credential.oauth_app_id
+        ):
+            stored = CredentialsService.decrypt_credential_data(
+                session=session, credential=credential
             )
-        credential.oauth_app_id = CredentialsService.validate_oauth_app_choice(
-            session, raw_app_id, disabled_status_code=409
+            if credential.oauth_app_id is not None and stored.get("access_token"):
+                raise OAuthAppError(
+                    "oauth_app_mismatch", 422,
+                    "This credential is already authorized with another OAuth application",
+                )
+            credential.oauth_app_id = CredentialsService.validate_oauth_app_choice(
+                session, raw_app_id, disabled_status_code=409
+            )
+            app_changed = True
+        filled = CredentialsService.fill_service_uri_from_app(
+            session, credential, previous_app_id
         )
-        session.add(credential)
-        session.commit()
-        session.refresh(credential)
+        if app_changed or filled:
+            session.add(credential)
+            session.commit()
+            session.refresh(credential)
+        return filled
 
     @staticmethod
     def write_credential_data(credential: Credential, credential_data: dict) -> None:
@@ -2645,6 +2695,7 @@ If you need credentials for integrations (email, APIs, databases), ask the user 
             raise ValueError("Credential not found")
         if credential.owner_id != owner_id:
             raise ValueError("Not enough permissions")
+        previous_app_id = credential.oauth_app_id
 
         # Turning sharing off is revocation, whatever endpoint carries the
         # update.  Leaving existing shares and agent links in place makes the
@@ -2806,6 +2857,10 @@ If you need credentials for integrations (email, APIs, databases), ask the user 
                 if completeness == "complete":
                     credential.is_placeholder = False
         credential.sqlmodel_update(update_dict)
+        # After the posted fields, so a posted custom service_uri wins.
+        CredentialsService.fill_service_uri_from_app(
+            session, credential, previous_app_id
+        )
         session.add(credential)
         session.commit()
         session.refresh(credential)

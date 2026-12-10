@@ -4,7 +4,7 @@ An ``OAuthApp`` is the provider side of an ``oauth2_app`` credential: the
 endpoints, the client registration and the non-secret parameters an agent needs
 to call the provider's API. Superusers manage the registry
 (``/admin/oauth-apps``); signed-in users only see the enabled apps through
-``/oauth-apps`` (five fields) and pick one when they create a credential, whose
+``/oauth-apps`` (six fields) and pick one when they create a credential, whose
 ``credential.oauth_app_id`` column then points here (FK ON DELETE RESTRICT).
 
 The client secret is stored Fernet-encrypted in ``client_secret_encrypted``
@@ -23,7 +23,7 @@ from pydantic import field_validator
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlmodel import Column, Field, SQLModel
 
-from app.core.service_uri import validate_match_uris
+from app.core.service_uri import validate_default_service_uri, validate_match_uris
 
 OAuthAppAuthMethod = Literal["client_secret_post", "client_secret_basic", "none"]
 
@@ -92,6 +92,9 @@ def auth_method_rule_violation(
 
 class OAuthApp(SQLModel, table=True):
     __tablename__ = "oauth_app"
+    __table_args__ = (
+        sa.Index("uq_oauth_app_default_service_uri", "default_service_uri", unique=True),
+    )
 
     id: uuid.UUID = Field(default_factory=uuid.uuid4, primary_key=True)
     name: str = Field(max_length=255, unique=True)
@@ -110,6 +113,11 @@ class OAuthApp(SQLModel, table=True):
         default_factory=list,
         sa_column=Column(JSONB, nullable=False, server_default=sa.text("'[]'::jsonb")),
     )
+    # The id a credential slot names to pick this app (exact match, first
+    # tier of the match rule), e.g. ``com.showheroes.do``. Derived from the
+    # endpoints on create (``app.core.service_uri.derive_default_service_uri``)
+    # unless the admin sets it; admin-owned afterwards. Unique.
+    default_service_uri: str = Field(sa_type=sa.Text)
     client_id: str = Field(max_length=512)
     client_secret_encrypted: str | None = Field(default=None, sa_type=sa.Text)
     scopes: str = Field(
@@ -153,6 +161,8 @@ class OAuthAppCreate(SQLModel):
     issuer: str | None = None
     # None or [] = the defaults (``[issuer, api_base_url]``).
     match_uris: list[str] | None = None
+    # None or "" = derived from issuer / api_base_url / match_uris.
+    default_service_uri: str | None = None
     client_id: str = Field(min_length=1, max_length=512)
     # Write-only. Empty string is treated as "no secret".
     client_secret: str | None = None
@@ -187,6 +197,13 @@ class OAuthAppCreate(SQLModel):
     def _match_uris(cls, value: list[str] | None) -> list[str] | None:
         return validate_match_uris(value)
 
+    @field_validator("default_service_uri")
+    @classmethod
+    def _default_service_uri(cls, value: str | None) -> str | None:
+        if value is None or not value.strip():
+            return None
+        return validate_default_service_uri(value)
+
     @field_validator("scopes")
     @classmethod
     def _scopes(cls, value: str) -> str:
@@ -207,6 +224,10 @@ class OAuthAppUpdate(SQLModel):
 
     ``match_uris``: omitted or ``null`` = unchanged, ``[]`` = reset to the
     defaults (``[issuer, api_base_url]`` of the merged row), a list = replace.
+
+    ``default_service_uri``: omitted or ``null`` = unchanged, ``""`` = 422, a
+    value = replace (and rewrite the app's credentials that held the old one).
+    Never re-derived when the endpoints change.
     """
 
     name: str | None = Field(default=None, min_length=1, max_length=255)
@@ -218,6 +239,7 @@ class OAuthAppUpdate(SQLModel):
     api_base_url: str | None = None
     issuer: str | None = None
     match_uris: list[str] | None = None
+    default_service_uri: str | None = None
     client_id: str | None = Field(default=None, min_length=1, max_length=512)
     client_secret: str | None = None
     scopes: str | None = None
@@ -269,6 +291,15 @@ class OAuthAppUpdate(SQLModel):
     def _match_uris(cls, value: list[str] | None) -> list[str] | None:
         return validate_match_uris(value)
 
+    @field_validator("default_service_uri")
+    @classmethod
+    def _default_service_uri(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        if not value.strip():
+            raise ValueError("must not be blank")
+        return validate_default_service_uri(value)
+
     @field_validator("scopes")
     @classmethod
     def _scopes(cls, value: str) -> str:
@@ -291,6 +322,7 @@ class OAuthAppAdminPublic(SQLModel):
     api_base_url: str | None = None
     issuer: str | None = None
     match_uris: list[str] = Field(default_factory=list)
+    default_service_uri: str
     client_id: str
     has_client_secret: bool
     scopes: str
@@ -324,6 +356,7 @@ class OAuthAppPublic(SQLModel):
     description: str | None = None
     api_base_url: str | None = None
     match_uris: list[str] = Field(default_factory=list)
+    default_service_uri: str
 
 
 class OAuthAppsPublic(SQLModel):

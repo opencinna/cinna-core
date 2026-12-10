@@ -1,6 +1,7 @@
 import { Label } from "@/components/ui/label"
 import { Textarea } from "@/components/ui/textarea"
 import { OAuthAppMatchUrisField } from "./OAuthAppMatchUrisField"
+import { OAuthAppServiceUriField } from "./OAuthAppServiceUriField"
 import { FieldError, OAuthAppTextField } from "./OAuthAppTextField"
 import type { OAuthAppDraft, OAuthAppErrors } from "./oauthAppDraft"
 
@@ -14,7 +15,8 @@ interface OAuthAppListingFieldsProps {
 
 /**
  * What users and agents see: the name users pick from, its description, the
- * API base URL, the URLs that route plugin credential slots here, and the
+ * API base URL, the default Service URI its credentials get, the URLs that
+ * route plugin credential slots here, and the
  * agent parameters agents read. The Add wizard's step 3
  * and the Edit Sheet's Listing section.
  */
@@ -58,6 +60,13 @@ export function OAuthAppListingFields({
         error={errors.apiBaseUrl}
         help="Where agents send API calls with the granted token."
         mono
+      />
+      <OAuthAppServiceUriField
+        draft={draft}
+        onChange={onChange}
+        error={errors.defaultServiceUri}
+        id={id("default-service-uri")}
+        mode={mode}
       />
       <OAuthAppMatchUrisField
         draft={draft}

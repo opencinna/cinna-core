@@ -533,3 +533,43 @@ def test_api_token_slot_auth_and_fields_prefill_the_placeholder_and_gate_complet
     stored = client.get(f"{API}/credentials/{cid}/with-data", headers=headers).json()
     secret_by_key = {p["key"]: p["secret"] for p in stored["credential_data"]["params"]}
     assert secret_by_key == {"email": False, "region": False, "acct": True}
+
+
+def test_reverse_domain_slot_binds_the_app_holding_that_default(
+    client: TestClient, superuser_token_headers: dict[str, str]
+) -> None:
+    """
+    Plan: docs/plans/oauth_app_default_service_uri_plan.md §3 (D4).
+      1. One app holds ``com.example.do-<tag>`` as its default Service URI;
+         its endpoints are on an unrelated host
+      2. A plugin declares that reverse-domain id as an oauth2_app slot
+      3. Install → the placeholder is bound to the app and keeps the slot
+         verbatim as its service_uri; the preview and provisioning name the app
+    """
+    su = superuser_token_headers
+    tag = uuid.uuid4().hex[:8]
+    slot = f"com.example.do-{tag}"
+    plugin_name = f"rdns-{tag}"
+    app = create_oauth_app(
+        client, su, api_base_url=f"https://erp-{tag}.example.org", default_service_uri=slot
+    )
+    assert app["default_service_uri"] == slot
+
+    _, headers = make_developer(client, su)
+    agent_id, _ = make_agent_with_env(client, headers, f"Rdns-{tag}")
+    market = create_marketplace(client, su, url=f"https://github.com/example/rdns-{tag}.git")
+    files = cinna_plugin_files(plugin_name, [{"slot": slot, "type": "oauth2_app"}])
+    plugin = _sync_plugin(client, su, market["id"], plugin_name, files, "c0ffee00d001")
+
+    preview = _by_slot(get_plugin_install_preview(client, headers, agent_id, plugin["id"])["credentials"])
+    assert preview[slot]["oauth_app"] == {"id": app["id"], "name": app["name"]}
+
+    installed = install_agent_plugin(client, headers, agent_id, plugin["id"])
+    prov = _by_slot(installed["credential_provisioning"])[slot]
+    assert prov["outcome"] == "placeholder_created"
+    assert prov["oauth_app"] == {"id": app["id"], "name": app["name"]}
+    placeholder = get_credential(client, headers, prov["credential_id"])
+    assert placeholder["type"] == "oauth2_app" and placeholder["is_placeholder"] is True
+    assert placeholder["oauth_app_id"] == app["id"]
+    assert placeholder["service_uri"] == slot
+    assert _agent_slots(client, headers, agent_id)[slot]["id"] == prov["credential_id"]

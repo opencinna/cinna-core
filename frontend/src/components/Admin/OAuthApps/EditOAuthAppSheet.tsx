@@ -119,7 +119,7 @@ export function EditOAuthAppSheet({ app, onClose }: EditOAuthAppSheetProps) {
 
   const save = () => {
     const found = {
-      ...validateListing(draft),
+      ...validateListing(draft, "edit"),
       ...validateProvider(draft),
       ...validateClient(draft, app.has_client_secret),
     }

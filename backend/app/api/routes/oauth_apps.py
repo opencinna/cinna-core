@@ -2,7 +2,8 @@
 
 Lists the enabled apps a user can pick when creating an ``oauth2_app``
 credential, and matches a Service URI to the apps serving it. Only ``id``,
-``name``, ``description``, ``api_base_url`` and ``match_uris`` are exposed;
+``name``, ``description``, ``api_base_url``, ``match_uris`` and
+``default_service_uri`` are exposed;
 endpoints, client registration and ``agent_params`` stay admin-only.
 """
 
@@ -26,6 +27,7 @@ def _to_public(apps: list[OAuthApp]) -> OAuthAppsPublic:
             description=app.description,
             api_base_url=app.api_base_url,
             match_uris=list(app.match_uris or []),
+            default_service_uri=app.default_service_uri,
         )
         for app in apps
     ]
@@ -44,10 +46,12 @@ def match_oauth_apps(
     _user: CurrentUser,
     service_uri: Annotated[str, Query(min_length=1, max_length=2048)],
 ) -> OAuthAppsPublic:
-    """The enabled apps whose ``match_uris`` cover ``service_uri``.
+    """The enabled apps that serve ``service_uri``.
 
-    Ordered by the longest matching URI first. 422 ``invalid_service_uri``
-    when the value has no host.
+    The app whose ``default_service_uri`` equals the value (e.g.
+    ``com.example.do``) comes first, then the apps whose ``match_uris`` cover
+    it, longest matching URI first. 422 ``invalid_service_uri`` when the value
+    has no host.
     """
     if normalize_service_uri(service_uri) is None:
         raise HTTPException(

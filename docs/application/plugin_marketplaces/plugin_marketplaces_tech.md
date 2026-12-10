@@ -14,7 +14,7 @@
 - `backend/app/services/plugins/plugin_components.py` — pure tree analyser (`analyse_plugin_tree`); also reads `.cinna-plugin/plugin.json` (`_cinna_manifest`, `CINNA_MANIFEST_SCHEMA = 1`) and each skill's credentials
 - `backend/app/services/plugins/plugin_credential_slots.py` — `credential_slots` (declarations → component slots with `source`), `merged_credential_slots` (deduped on `(type, slot)`, plugin first), `slots_to_specs` (frozen install specs), `resolve_oauth_app`; `OAUTH2_APP_TYPE`
 - `backend/app/services/plugins/marketplace_check_service.py` — `MarketplaceCheckService.check` (the connection check; `_probe` is the only git network seam, `PROBE_TIMEOUT_SECONDS = 20`); uses `run_git_probe` in `git_operations.py`
-- `backend/app/core/service_uri.py` — Service URI normalisation shared with the OAuth app match rule
+- `backend/app/core/service_uri.py` — Service URI normalisation shared with the OAuth app match rule, plus the default Service URI derivation. Slot matching has two tiers in `oauth_app_match.rank_apps`: an enabled app whose `default_service_uri` equals the slot exactly ranks first, then `match_uris` URL matching for the rest
 - Migration `backend/app/alembic/versions/a7c3e91f5d20_plugin_credential_slots.py` — `llm_plugin_marketplace.sync_started_at`, `agent_plugin_link.installed_archive_sha256` / `snapshot_credential_specs`, `oauth_app.issuer` / `match_uris`
 - `backend/app/services/plugins/plugin_snapshot_worker.py` — `PluginSnapshotPlanner` (sync-time) and `PluginSnapshotWorker` (background drain)
 

@@ -35065,6 +35065,10 @@ export const OAuthAppAdminPublicSchema = {
             type: 'array',
             title: 'Match Uris'
         },
+        default_service_uri: {
+            type: 'string',
+            title: 'Default Service Uri'
+        },
         client_id: {
             type: 'string',
             title: 'Client Id'
@@ -35127,7 +35131,7 @@ export const OAuthAppAdminPublicSchema = {
         }
     },
     type: 'object',
-    required: ['id', 'name', 'authorization_endpoint', 'token_endpoint', 'client_id', 'has_client_secret', 'scopes', 'token_endpoint_auth_method', 'agent_params', 'use_pkce', 'enabled', 'created_at', 'updated_at', 'redirect_uri'],
+    required: ['id', 'name', 'authorization_endpoint', 'token_endpoint', 'default_service_uri', 'client_id', 'has_client_secret', 'scopes', 'token_endpoint_auth_method', 'agent_params', 'use_pkce', 'enabled', 'created_at', 'updated_at', 'redirect_uri'],
     title: 'OAuthAppAdminPublic'
 } as const;
 
@@ -35215,6 +35219,17 @@ export const OAuthAppCreateSchema = {
                 }
             ],
             title: 'Match Uris'
+        },
+        default_service_uri: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Default Service Uri'
         },
         client_id: {
             type: 'string',
@@ -35407,10 +35422,14 @@ export const OAuthAppPublicSchema = {
             },
             type: 'array',
             title: 'Match Uris'
+        },
+        default_service_uri: {
+            type: 'string',
+            title: 'Default Service Uri'
         }
     },
     type: 'object',
-    required: ['id', 'name'],
+    required: ['id', 'name', 'default_service_uri'],
     title: 'OAuthAppPublic',
     description: 'What a signed-in user sees of an enabled app (credential picker).'
 } as const;
@@ -35539,6 +35558,17 @@ export const OAuthAppUpdateSchema = {
             ],
             title: 'Match Uris'
         },
+        default_service_uri: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Default Service Uri'
+        },
         client_id: {
             anyOf: [
                 {
@@ -35630,7 +35660,11 @@ other value = replace. The auth-method / secret / PKCE rule is checked on
 the merged row by the service. Non-nullable fields refuse an explicit null.
 
 \`\`match_uris\`\`: omitted or \`\`null\`\` = unchanged, \`\`[]\`\` = reset to the
-defaults (\`\`[issuer, api_base_url]\`\` of the merged row), a list = replace.`
+defaults (\`\`[issuer, api_base_url]\`\` of the merged row), a list = replace.
+
+\`\`default_service_uri\`\`: omitted or \`\`null\`\` = unchanged, \`\`""\`\` = 422, a
+value = replace (and rewrite the app's credentials that held the old one).
+Never re-derived when the endpoints change.`
 } as const;
 
 export const OAuthAppsAdminPublicSchema = {

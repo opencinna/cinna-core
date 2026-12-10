@@ -22,7 +22,7 @@
         "additionalProperties": true,
         "properties": {
           "slot": {
-            "description": "The service URI the credential is matched by (Credential.service_uri), e.g. https://do.example.com. For an oauth2_app slot it also selects the OAuth application whose match_uris cover it.",
+            "description": "The service URI the credential is matched by (Credential.service_uri), e.g. com.example.do (an OAuth application's default Service URI) or https://do.example.com. For an oauth2_app slot, it selects the enabled application whose default Service URI equals it, or else whose match_uris cover it; declare the application's default Service URI, since credentials bound to an application carry it and fill a slot only by exact equality.",
             "type": "string",
             "maxLength": 255,
             "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/@+\\-]*$"

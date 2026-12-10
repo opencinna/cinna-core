@@ -51,6 +51,12 @@ export interface OAuthAppDraft {
    * reset on edit; both post `[]`.
    */
   matchUris: string[] | null
+  /**
+   * The reverse-domain id credentials of this app get as their Service URI.
+   * `null` = follow the derivation (create only; the field is omitted and the
+   * server derives it, clash suffix included). Edit loads the stored value.
+   */
+  defaultServiceUri: string | null
 }
 
 export type OAuthAppField =
@@ -68,6 +74,7 @@ export type OAuthAppField =
   | "apiBaseUrl"
   | "agentParams"
   | "matchUris"
+  | "defaultServiceUri"
 
 export type OAuthAppErrors = Partial<Record<OAuthAppField, string>>
 
@@ -89,6 +96,7 @@ export const FIELD_STEP: Record<OAuthAppField, OAuthAppStep> = {
   apiBaseUrl: "listing",
   agentParams: "listing",
   matchUris: "listing",
+  defaultServiceUri: "listing",
 }
 
 /** Wire field → draft field, for 422 validation lists. */
@@ -108,6 +116,7 @@ const WIRE_FIELD: Record<string, OAuthAppField> = {
   agent_params: "agentParams",
   issuer: "issuerUrl",
   match_uris: "matchUris",
+  default_service_uri: "defaultServiceUri",
 }
 
 export const AGENT_PARAMS_MAX_BYTES = 4096
@@ -159,6 +168,7 @@ export function emptyDraft(): OAuthAppDraft {
     apiBaseUrl: "",
     agentParams: "",
     matchUris: null,
+    defaultServiceUri: null,
   }
 }
 
@@ -189,6 +199,7 @@ export function draftFromApp(app: OAuthAppAdminPublic): OAuthAppDraft {
     agentParams:
       Object.keys(params).length > 0 ? JSON.stringify(params, null, 2) : "",
     matchUris: [...(app.match_uris ?? [])],
+    defaultServiceUri: app.default_service_uri,
   }
 }
 
@@ -291,7 +302,10 @@ export function parseAgentParams(
   return { value: parsed as Record<string, unknown> }
 }
 
-export function validateListing(draft: OAuthAppDraft): OAuthAppErrors {
+export function validateListing(
+  draft: OAuthAppDraft,
+  mode: "create" | "edit",
+): OAuthAppErrors {
   const errors: OAuthAppErrors = {}
   if (!draft.name.trim()) errors.name = "Required."
   else if (draft.name.trim().length > 255)
@@ -302,6 +316,19 @@ export function validateListing(draft: OAuthAppDraft): OAuthAppErrors {
   if (matchUrisBody(draft).length > MATCH_URIS_MAX_ENTRIES) {
     errors.matchUris = `At most ${MATCH_URIS_MAX_ENTRIES} URLs.`
   }
+  if (draft.defaultServiceUri !== null) {
+    const value = normalDefaultServiceUri(draft.defaultServiceUri)
+    if (!value) {
+      // Create: blank = let the server derive it. Edit: the server refuses "".
+      if (mode === "edit") errors.defaultServiceUri = "Required."
+    } else if (
+      value.length > DEFAULT_SERVICE_URI_MAX_LENGTH ||
+      !DEFAULT_SERVICE_URI_RE.test(value)
+    ) {
+      errors.defaultServiceUri =
+        "Enter a reverse-domain id such as com.example.api."
+    }
+  }
   return errors
 }
 
@@ -310,6 +337,83 @@ export function hasErrors(errors: OAuthAppErrors): boolean {
 }
 
 const orNull = (value: string) => value.trim() || null
+
+/** Mirrors `DEFAULT_SERVICE_URI_RE` / `_MAX_LENGTH` in `core/service_uri.py`. */
+const DEFAULT_SERVICE_URI_RE = /^[a-z0-9-]+(\.[a-z0-9-]+)+$/
+const DEFAULT_SERVICE_URI_MAX_LENGTH = 255
+
+/** What the server stores for a typed value: stripped and lowercased. */
+function normalDefaultServiceUri(value: string): string {
+  return value.trim().toLowerCase()
+}
+
+const HOST_LABEL_RE = /^[a-z0-9-]+$/
+const NON_ROUTABLE_SUFFIXES = [".local", ".internal", ".localhost"]
+const IPV4_RE =
+  /^(25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)(\.(25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)){3}$/
+
+/**
+ * `urlsplit(value).hostname`: the netloc after `//`, without userinfo and
+ * port, lowercased. A bare host gets `//` first, as on the server.
+ */
+function hostnameOf(uri: string): string | null {
+  let value = uri.trim()
+  if (!value) return null
+  if (!value.includes("://")) value = `//${value}`
+  const start = value.indexOf("//")
+  const rest = value.slice(start + 2)
+  const netloc = rest.split(/[/?#]/, 1)[0]
+  const hostPort = netloc.slice(netloc.lastIndexOf("@") + 1)
+  // An IPv6 literal (`[::1]`) is never usable.
+  if (hostPort.startsWith("[")) return null
+  const colon = hostPort.indexOf(":")
+  const host = (
+    colon === -1 ? hostPort : hostPort.slice(0, colon)
+  ).toLowerCase()
+  return host || null
+}
+
+/** Port of `usable_host` in `core/service_uri.py`. */
+function usableHost(uri: string): string | null {
+  const host = hostnameOf(uri)
+  if (!host || IPV4_RE.test(host)) return null
+  const labels = host.split(".")
+  if (
+    labels.length < 2 ||
+    NON_ROUTABLE_SUFFIXES.some((suffix) => host.endsWith(suffix))
+  ) {
+    return null
+  }
+  if (!labels.every((label) => HOST_LABEL_RE.test(label))) return null
+  return host
+}
+
+function slug(name: string): string {
+  const trimDashes = (value: string) => value.replace(/^-+|-+$/g, "")
+  const base = trimDashes(name.toLowerCase().replace(/[^a-z0-9-]+/g, "-"))
+  return trimDashes(base.slice(0, 40)) || "app"
+}
+
+/**
+ * Line-for-line port of `derive_default_service_uri` in
+ * `backend/app/core/service_uri.py` (D1), for display only: the first usable
+ * host of the issuer, the API base URL, then each match URL, labels reversed
+ * (`https://do.showheroes.com` → `com.showheroes.do`); none → `local.<slug>`.
+ * The server derives the stored value itself and may add a clash suffix.
+ */
+export function deriveDefaultServiceUri(
+  issuer: string | null,
+  apiBaseUrl: string | null,
+  matchUris: string[] | null,
+  name: string,
+): string {
+  for (const candidate of [issuer, apiBaseUrl, ...(matchUris ?? [])]) {
+    if (!candidate) continue
+    const host = usableHost(candidate)
+    if (host !== null) return host.split(".").reverse().join(".")
+  }
+  return `local.${slug(name)}`
+}
 
 /** A rough normal form for display dedupe only; the server owns the rule. */
 function displayKey(value: string): string {
@@ -363,6 +467,13 @@ export function toCreateBody(draft: OAuthAppDraft): OAuthAppCreate {
     api_base_url: orNull(draft.apiBaseUrl),
     issuer: orNull(draft.issuer),
     match_uris: matchUrisBody(draft),
+    // Omitted unless the admin set one: the server derives it (D9).
+    ...(draft.defaultServiceUri !== null &&
+    normalDefaultServiceUri(draft.defaultServiceUri)
+      ? {
+          default_service_uri: normalDefaultServiceUri(draft.defaultServiceUri),
+        }
+      : {}),
     client_id: draft.clientId.trim(),
     client_secret: publicClient ? null : draft.clientSecret || null,
     scopes: draft.scopes.trim(),
@@ -447,6 +558,13 @@ export function toUpdateBody(
       : initial.matchUris !== null &&
         JSON.stringify(matchUris) === JSON.stringify(initial.matchUris)
   if (!unchanged) body.match_uris = matchUris
+
+  // Edit always holds a string; sent only when it changed.
+  if (draft.defaultServiceUri !== null) {
+    const next = normalDefaultServiceUri(draft.defaultServiceUri)
+    const prev = normalDefaultServiceUri(initial.defaultServiceUri ?? "")
+    if (next !== prev) body.default_service_uri = next
+  }
   return body
 }
 

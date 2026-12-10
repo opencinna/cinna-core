@@ -1,10 +1,16 @@
 """The OAuth app match rule: which OAuth application serves a Service URI.
 
-An ``oauth2_app`` credential slot names a Service URI (e.g. the API root of a
-provider). Each :class:`~app.models.credentials.oauth_app.OAuthApp` lists the
-URIs it serves in ``match_uris``. This module is the single implementation of
-the rule that ties the two together; every reader (the ``/oauth-apps/match``
-route, the addons directory, placeholder provisioning) goes through it.
+An ``oauth2_app`` credential slot names a Service URI (e.g. the app's default
+Service URI ``com.example.do``, or the API root of a provider). Each
+:class:`~app.models.credentials.oauth_app.OAuthApp` has one unique
+``default_service_uri`` and lists the URIs it serves in ``match_uris``. This
+module is the single implementation of the rule that ties the two together;
+every reader (the ``/oauth-apps/match`` route, the addons directory,
+placeholder provisioning) goes through it.
+
+First tier: an app whose ``default_service_uri`` equals the stripped slot
+(exact, case-sensitive) ranks above every URL match. Second tier, for every
+other app, the URL match below.
 
 Both sides are normalised to ``host[:port]/path``: the scheme, userinfo,
 query and fragment are dropped, the host is lowercased, the default ports
@@ -15,6 +21,7 @@ Pure functions only (no database access), so the model validators can import
 them without a cycle.
 """
 
+import sys
 from collections.abc import Iterable, Sequence
 from typing import TYPE_CHECKING
 
@@ -29,6 +36,9 @@ from app.core.service_uri import (  # noqa: F401  (re-exported)
 
 if TYPE_CHECKING:
     from app.models.credentials.oauth_app import OAuthApp
+
+# Score of the exact default-Service-URI tier: above any URL match length.
+EXACT_DEFAULT_SCORE = sys.maxsize
 
 
 def match_length(slot_n: str, uri_n: str) -> int | None:
@@ -52,19 +62,26 @@ def app_match_score(match_uris: Iterable[str], slot_n: str) -> int | None:
 
 
 def rank_apps(apps: Sequence["OAuthApp"], service_uri: str) -> list["OAuthApp"]:
-    """Enabled apps whose ``match_uris`` cover ``service_uri``.
+    """Enabled apps that serve ``service_uri``.
 
-    Ordered by the longest matching URI first, then by name. A URI that does
-    not normalise matches nothing.
+    The app whose ``default_service_uri`` equals the stripped value comes
+    first; the rest are the apps whose ``match_uris`` cover it, ordered by the
+    longest matching URI, then by name. A URI that does not normalise matches
+    only through the exact tier.
     """
+    exact = service_uri.strip()
     slot_n = normalize_service_uri(service_uri)
-    if slot_n is None:
-        return []
     scored: list[tuple[int, str, OAuthApp]] = []
     for app in apps:
         if not app.enabled:
             continue
-        score = app_match_score(app.match_uris or [], slot_n)
+        score: int | None
+        if exact and getattr(app, "default_service_uri", None) == exact:
+            score = EXACT_DEFAULT_SCORE
+        elif slot_n is None:
+            continue
+        else:
+            score = app_match_score(app.match_uris or [], slot_n)
         if score is not None:
             scored.append((score, app.name, app))
     scored.sort(key=lambda item: (-item[0], item[1]))

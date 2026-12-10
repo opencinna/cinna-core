@@ -164,11 +164,16 @@ agent (guide 04) — an `api_token` slot as the `http_header_name` /
 `http_header_value` pair, or `api_token_headers("<slot>")`. An
 invalid block makes the whole skill invalid, the same as a bad `name`.
 
-An `oauth2_app` slot selects the enabled OAuth application whose `match_uris` cover
-the slot URI: scheme ignored, host lowercased, default ports dropped, a prefix match
-only at a `/` boundary, longest match wins (guide 04 has the full rule). So name the
-provider's URL as the slot, for example `https://do.example.com`; Cinna Desktop asks
-the platform which application that is (`GET /api/v1/oauth-apps/match`).
+An `oauth2_app` slot first selects the enabled OAuth application whose default
+Service URI (a reverse-domain id such as `com.example.do`) equals the slot. Otherwise
+it selects the one whose `match_uris` cover the slot URI: scheme ignored, host
+lowercased, default ports dropped, a prefix match only at a `/` boundary, longest
+match wins (guide 04 has the full rule). A URL slot still selects the application,
+but credentials are matched to a slot by exact service URI, and a credential bound to
+an application carries its default Service URI, so a URL slot does not find them.
+Declare the application's default Service URI as the slot, for example
+`com.example.do`. Cinna Desktop asks the platform which application that is
+(`GET /api/v1/oauth-apps/match`).
 
 ### Referencing a skill from the workflow prompt
 

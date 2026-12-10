@@ -15,12 +15,13 @@ from typing import Any
 from urllib.parse import urlsplit
 
 import httpx
-from sqlalchemy import func
+from sqlalchemy import func, update
 from sqlalchemy.exc import IntegrityError
 from sqlmodel import Session, select
 
 from app.core.config import settings
 from app.core.security import encrypt_field
+from app.core.service_uri import derive_default_service_uri, with_clash_suffix
 from app.models.credentials.credential import Credential
 from app.models.credentials.oauth_app import (
     OAuthApp,
@@ -45,6 +46,8 @@ WELL_KNOWN_MARKER = "/.well-known/"
 # (api_base_url, agent_params, oauth_app_name, disabled state), so it triggers
 # a resync of every agent linked to a credential of the app.
 RESYNC_FIELDS = ("name", "api_base_url", "agent_params", "enabled")
+
+SERVICE_URI_UNIQUE_INDEX = "uq_oauth_app_default_service_uri"
 
 
 class OAuthAppError(Exception):
@@ -104,6 +107,7 @@ class OAuthAppService:
             api_base_url=app.api_base_url,
             issuer=app.issuer,
             match_uris=list(app.match_uris or []),
+            default_service_uri=app.default_service_uri,
             client_id=app.client_id,
             has_client_secret=bool(app.client_secret_encrypted),
             scopes=app.scopes,
@@ -201,6 +205,35 @@ class OAuthAppService:
             )
 
     @staticmethod
+    def _taken_service_uris(
+        session: Session, exclude_id: uuid.UUID | None = None
+    ) -> set[str]:
+        statement = select(OAuthApp.default_service_uri)
+        if exclude_id is not None:
+            statement = statement.where(OAuthApp.id != exclude_id)
+        return set(session.exec(statement).all())
+
+    @staticmethod
+    def _ensure_service_uri_free(
+        session: Session, value: str, exclude_id: uuid.UUID | None = None
+    ) -> None:
+        statement = select(OAuthApp.name).where(OAuthApp.default_service_uri == value)
+        if exclude_id is not None:
+            statement = statement.where(OAuthApp.id != exclude_id)
+        holder = session.exec(statement).first()
+        if holder is not None:
+            raise OAuthAppService._service_uri_taken_error(value, holder)
+
+    @staticmethod
+    def _service_uri_taken_error(value: str, holder: str | None = None) -> OAuthAppError:
+        owner = f"the OAuth application '{holder}'" if holder else "another OAuth application"
+        return OAuthAppError(
+            "oauth_app_service_uri_taken",
+            409,
+            f"The default Service URI '{value}' is already used by {owner}",
+        )
+
+    @staticmethod
     def _check_auth_rules(auth_method: str, use_pkce: bool, has_secret: bool) -> None:
         violation = auth_method_rule_violation(auth_method, use_pkce, has_secret)
         if violation:
@@ -211,14 +244,18 @@ class OAuthAppService:
         session.add(app)
         # The addons directory carries the apps matched to credential slots.
         AddonsDirectoryVersion.bump(session)
+        name, service_uri = app.name, app.default_service_uri
         try:
             session.commit()
-        except IntegrityError:
+        except IntegrityError as exc:
             session.rollback()
+            diag = getattr(exc.orig, "diag", None)
+            if getattr(diag, "constraint_name", None) == SERVICE_URI_UNIQUE_INDEX:
+                raise OAuthAppService._service_uri_taken_error(service_uri)
             raise OAuthAppError(
                 "oauth_app_name_taken",
                 409,
-                f"An OAuth application named '{app.name}' already exists",
+                f"An OAuth application named '{name}' already exists",
             )
         session.refresh(app)
         return app
@@ -230,10 +267,23 @@ class OAuthAppService:
             data.token_endpoint_auth_method, data.use_pkce, secret is not None
         )
         OAuthAppService._ensure_name_free(session, data.name)
+        match_uris = data.match_uris or default_match_uris(data.issuer, data.api_base_url)
+        if data.default_service_uri:
+            OAuthAppService._ensure_service_uri_free(session, data.default_service_uri)
+            default_service_uri = data.default_service_uri
+        else:
+            default_service_uri = with_clash_suffix(
+                derive_default_service_uri(
+                    data.issuer, data.api_base_url, match_uris, data.name
+                ),
+                OAuthAppService._taken_service_uris(session),
+            )
         app = OAuthApp(
-            **data.model_dump(exclude={"client_secret", "match_uris"}),
-            match_uris=data.match_uris
-            or default_match_uris(data.issuer, data.api_base_url),
+            **data.model_dump(
+                exclude={"client_secret", "match_uris", "default_service_uri"}
+            ),
+            match_uris=match_uris,
+            default_service_uri=default_service_uri,
             client_secret_encrypted=encrypt_field(secret) if secret else None,
             created_by_id=admin.id,
         )
@@ -252,6 +302,8 @@ class OAuthAppService:
         secret_encrypted = app.client_secret_encrypted
         # match_uris: omitted / null = unchanged, [] = reset to the defaults.
         match_uris = changes.pop("match_uris", None)
+        # default_service_uri: omitted / null = unchanged; never re-derived.
+        new_service_uri = changes.pop("default_service_uri", None)
         if secret_change is not None:
             secret_encrypted = encrypt_field(secret_change) if secret_change else None
 
@@ -262,8 +314,15 @@ class OAuthAppService:
         )
         if "name" in changes and changes["name"] != app.name:
             OAuthAppService._ensure_name_free(session, changes["name"], exclude_id=app.id)
+        service_uri_changed = (
+            new_service_uri is not None and new_service_uri != app.default_service_uri
+        )
+        if service_uri_changed:
+            OAuthAppService._ensure_service_uri_free(
+                session, new_service_uri, exclude_id=app.id
+            )
 
-        needs_resync = any(
+        needs_resync = service_uri_changed or any(
             field in changes and changes[field] != getattr(app, field)
             for field in RESYNC_FIELDS
         )
@@ -273,6 +332,17 @@ class OAuthAppService:
             app.match_uris = match_uris or default_match_uris(
                 app.issuer, app.api_base_url
             )
+        if service_uri_changed:
+            # Credentials that held the old default follow it, in the same
+            # transaction. No autoflush, so a unique clash surfaces in _commit.
+            with session.no_autoflush:
+                session.execute(
+                    update(Credential)
+                    .where(Credential.oauth_app_id == app.id)  # type: ignore[arg-type]
+                    .where(Credential.service_uri == app.default_service_uri)  # type: ignore[arg-type]
+                    .values(service_uri=new_service_uri)
+                )
+            app.default_service_uri = new_service_uri
         app.client_secret_encrypted = secret_encrypted
         app.updated_at = datetime.now(UTC)
         app = OAuthAppService._commit(session, app)

@@ -418,3 +418,102 @@ def test_invalid_client_stored_error_reaches_the_desktop_with_message_and_retry_
             "(invalid_client). An administrator must check the OAuth application's "
             "client credentials."
         )
+
+
+# ── Default Service URI (docs/plans/oauth_app_default_service_uri_plan.md §3, D6)
+
+
+def _service_uri(client, uh, cid) -> str | None:
+    r = client.get(f"{settings.API_V1_STR}/credentials/{cid}", headers=uh)
+    assert r.status_code == 200, r.text
+    return r.json()["service_uri"]
+
+
+def test_desktop_create_fills_the_default_and_reuses_the_pending_row(
+    client: TestClient, superuser_token_headers
+) -> None:
+    """
+    1. Desktop create with no service_uri → the record carries the app's default
+    2. A repeat create with no service_uri returns the same pending record
+       (no duplicate); so does one naming the default explicitly
+    3. A create with an explicit other slot is a separate record that keeps it
+    """
+    su = superuser_token_headers
+    tag = uuid.uuid4().hex[:8]
+    app = create_oauth_app(client, su, api_base_url=f"https://do-{tag}.example.com")
+    default = app["default_service_uri"]
+    _, uh = create_random_user_with_headers(client)
+    dh, _ = desktop_session(client, uh)
+
+    with fake_provider():
+        r = _create(client, dh, app["id"], service_uri=None)
+        assert r.status_code == 201, r.text
+        cid = r.json()["credential_id"]
+        assert _service_uri(client, uh, cid) == default
+
+        for extra in ({}, {"service_uri": None}, {"service_uri": default}):
+            again = _create(client, dh, app["id"], **extra)
+            assert again.status_code == 201, (extra, again.text)
+            assert again.json()["credential_id"] == cid, extra
+
+        custom_slot = f"https://custom-{tag}.example.com"
+        r = _create(client, dh, app["id"], service_uri=custom_slot)
+        assert r.status_code == 201, r.text
+        assert r.json()["credential_id"] != cid
+        assert _service_uri(client, uh, r.json()["credential_id"]) == custom_slot
+
+    owned = [
+        c for c in client.get(f"{settings.API_V1_STR}/credentials/", headers=uh).json()["data"]
+        if c["type"] == "oauth2_app"
+    ]
+    assert sorted(c["service_uri"] for c in owned) == sorted([default, custom_slot])
+
+
+def test_desktop_reauthorize_fills_or_follows_the_app_default(
+    client: TestClient, superuser_token_headers, db: Session
+) -> None:
+    """
+    1. An appless record with an empty slot (CLI draft shape): reauthorize
+       choosing an app → the app is stored and the slot takes its default
+    2. A pending record on app A's default: reauthorize choosing app B → the
+       slot follows to B's default
+    3. A pending record with a customised slot: reauthorize choosing app B →
+       the slot is kept
+    """
+    su = superuser_token_headers
+    tag = uuid.uuid4().hex[:8]
+    app_a = create_oauth_app(client, su, api_base_url=f"https://a-{tag}.example.com")
+    app_b = create_oauth_app(client, su, api_base_url=f"https://b-{tag}.example.com")
+    _, uh = create_random_user_with_headers(client)
+    dh, _ = desktop_session(client, uh)
+
+    # A CLI draft has no app and no slot; no API makes one for this user.
+    draft = _appless(client, uh, su, db)
+    row = db.get(Credential, uuid.UUID(draft))
+    row.service_uri = None
+    db.add(row)
+    db.commit()
+    assert _service_uri(client, uh, draft) is None
+
+    with fake_provider():
+        # ── Phase 1: appless draft → filled ───────────────────────────
+        r = _reauth(client, dh, draft, {"oauth_app_id": app_a["id"]})
+        assert r.status_code == 200, r.text
+        assert _item(list_desktop_credentials(client, dh), draft)["oauth_app_id"] == app_a["id"]
+        assert _service_uri(client, uh, draft) == app_a["default_service_uri"]
+
+        # ── Phase 2: slot on A's default follows a switch to B ────────
+        r = _reauth(client, dh, draft, {"oauth_app_id": app_b["id"]})
+        assert r.status_code == 200, r.text
+        assert _item(list_desktop_credentials(client, dh), draft)["oauth_app_id"] == app_b["id"]
+        assert _service_uri(client, uh, draft) == app_b["default_service_uri"]
+
+        # ── Phase 3: a customised slot is kept on a switch ────────────
+        custom_slot = f"https://custom-{tag}.example.com"
+        r = _create(client, dh, app_a["id"], service_uri=custom_slot)
+        assert r.status_code == 201, r.text
+        custom = r.json()["credential_id"]
+        r = _reauth(client, dh, custom, {"oauth_app_id": app_b["id"]})
+        assert r.status_code == 200, r.text
+        assert _item(list_desktop_credentials(client, dh), custom)["oauth_app_id"] == app_b["id"]
+        assert _service_uri(client, uh, custom) == custom_slot

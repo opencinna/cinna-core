@@ -111,6 +111,7 @@ from tests.utils.cli import (
     revoke_cli_token,
 )
 from tests.utils.environment import delete_environment, list_environments
+from tests.utils.oauth_app import create_oauth_app
 from tests.utils.knowledge_source import add_shared_user, create_knowledge_source, remove_shared_user
 from tests.utils.workspace import create_random_workspace
 from tests.utils.ai_credential import create_random_ai_credential
@@ -2327,7 +2328,9 @@ def test_account_credential_draft_oauth2_app_has_no_app(
     A CLI draft of type ``oauth2_app`` (seam S1):
       1. POST /account/credentials → 2xx, no 500.
       2. The draft is pending: it carries no OAuth application (the user picks
-         it on the setup page).
+         it on the setup page) and no Service URI.
+      3. The user picks an app with PUT → the draft takes the app's default
+         Service URI (docs/plans/oauth_app_default_service_uri_plan.md D6).
     """
     owner_user, owner_headers = _make_user_and_headers(client)
     promote_to_developer(client, superuser_token_headers, owner_user["id"])
@@ -2345,6 +2348,20 @@ def test_account_credential_draft_oauth2_app_has_no_app(
     cred = r.json()["credential"]
     assert cred["type"] == "oauth2_app"
     assert cred["oauth_app_id"] is None
+    assert cred["service_uri"] is None
+
+    app = create_oauth_app(
+        client, superuser_token_headers,
+        api_base_url=f"https://draft-{uuid.uuid4().hex[:8]}.example.com",
+    )
+    r = client.put(
+        f"{settings.API_V1_STR}/credentials/{cred['id']}",
+        headers=owner_headers,
+        json={"credential_data": {"oauth_app_id": app["id"]}},
+    )
+    assert r.status_code == 200, r.text
+    assert r.json()["oauth_app_id"] == app["id"]
+    assert r.json()["service_uri"] == app["default_service_uri"]
 
 
 # ── Scenario 18: POST /account/connect/agent-api — error paths ───────────────

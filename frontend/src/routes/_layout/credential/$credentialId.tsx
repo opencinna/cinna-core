@@ -283,6 +283,13 @@ function OwnedCredentialView({
           credential.type,
         ),
       })
+    } else if (!form.formState.dirtyFields.service_uri) {
+      // The server can change service_uri on its own (e.g. picking another
+      // OAuth app sets that app's default). Keep the user's other edits but
+      // adopt the server value, or Save would PUT the stale one as custom.
+      form.resetField("service_uri", {
+        defaultValue: credential.service_uri ?? "",
+      })
     }
   }, [credential, form])
 

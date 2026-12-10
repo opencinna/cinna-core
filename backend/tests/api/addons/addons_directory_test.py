@@ -532,3 +532,64 @@ def test_marketplace_plugin_requires_credentials_serve_auth_and_fields(
 
     bad_entry = directory_entry(payload, bad)
     assert bad_entry["requires"]["credentials"] == []
+
+
+def test_reverse_domain_slot_resolves_the_app_holding_that_default(
+    client: TestClient, superuser_token_headers: dict[str, str]
+) -> None:
+    """
+    Plan: docs/plans/oauth_app_default_service_uri_plan.md §3 (D4, D7).
+      1. A plugin declares an oauth2_app slot that is a reverse-domain id; an
+         app holds it as its default Service URI → the row resolves that app
+      2. Another plugin slot names a different reverse-domain id no app holds
+         → oauth_app null
+      3. The admin moves the default to the second id → on the very next read
+         (ETag changed) the first slot no longer resolves, the second does
+    """
+    import json
+
+    from tests.utils.oauth_app import create_oauth_app, update_oauth_app
+
+    h = superuser_token_headers
+    tag = uuid.uuid4().hex[:8]
+    slot = f"com.example.do-{tag}"
+    later = f"com.example.later-{tag}"
+    # The api_base_url host is unrelated to either slot: only the exact tier matches.
+    app = create_oauth_app(
+        client, h, api_base_url=f"https://erp-{tag}.example.org", default_service_uri=slot
+    )
+
+    plug_name = _slug("rdns-plug")
+    manifest = {
+        "schema": 1,
+        "credentials": [
+            {"slot": slot, "type": "oauth2_app"},
+            {"slot": later, "type": "oauth2_app"},
+        ],
+    }
+    with stubbed_plugin_fetch({}):
+        _plugin_market(
+            client,
+            h,
+            [_local_entry(plug_name)],
+            {
+                f"plugins/{plug_name}/.cinna-plugin/plugin.json": json.dumps(manifest),
+                f"plugins/{plug_name}/skills/report/SKILL.md": (
+                    "---\nname: report\ndescription: Reports.\n---\n\n# report\n"
+                ),
+            },
+        )
+
+    # ── Phase 1–2: exact default resolves; an unheld id does not ──────
+    creds = directory_entry(get_directory(client, h), plug_name)["requires"]["credentials"]
+    assert [c["slot"] for c in creds] == [slot, later]
+    assert creds[0]["oauth_app"] == {"id": app["id"], "name": app["name"]}
+    assert creds[1]["oauth_app"] is None
+
+    # ── Phase 3: moving the default moves the resolution at once ──────
+    before = _etag(client, h)
+    update_oauth_app(client, h, app["id"], default_service_uri=later)
+    assert _etag(client, h) != before
+    creds = directory_entry(get_directory(client, h), plug_name)["requires"]["credentials"]
+    assert creds[0]["oauth_app"] is None
+    assert creds[1]["oauth_app"] == {"id": app["id"], "name": app["name"]}
