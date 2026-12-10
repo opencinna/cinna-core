@@ -25,6 +25,7 @@ import {
 import type { AddAddonResult } from "@/utils/addons"
 import { skillRevisionLabel } from "@/utils/skillCatalog"
 import { PluginInstallCredentialsSection } from "./PluginCredentialSlots"
+import { PluginInstallRepositoriesSection } from "./PluginInstallRepositoriesSection"
 
 interface AddAddonModesStepProps {
   /** The agent being installed into — the credential preview resolves for it. */
@@ -152,11 +153,14 @@ export function AddAddonModesStep({
           }
         />
       ) : (
-        <PluginInstallCredentialsSection
-          agentId={agentId}
-          plugin={selected.plugin}
-          pluginId={selected.id}
-        />
+        <>
+          <PluginInstallCredentialsSection
+            agentId={agentId}
+            plugin={selected.plugin}
+            pluginId={selected.id}
+          />
+          <PluginInstallRepositoriesSection plugin={selected.plugin} />
+        </>
       )}
 
       {isCatalogPackage && revisions.length > 1 && (

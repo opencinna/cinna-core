@@ -5,7 +5,10 @@ import { ListRowGroup } from "@/components/Common/ListRow"
 import { QueryErrorAlert } from "@/components/Common/QueryErrorAlert"
 import { Label } from "@/components/ui/label"
 import { Skeleton } from "@/components/ui/skeleton"
-import { slotOutcomeSummary } from "@/utils/skillCredentials"
+import {
+  countSlotsNeedingSetup,
+  slotOutcomeSummary,
+} from "@/utils/skillCredentials"
 
 interface CredentialPreviewBlockProps {
   /** The preview's items; `undefined` while nothing has loaded. */
@@ -19,6 +22,11 @@ interface CredentialPreviewBlockProps {
    * of something that needs nothing off screen. `null` when unknown.
    */
   expectedCount: number | null
+  /**
+   * Replaces the summary line when no slot needs setup, for a host where
+   * "Ready to use on this agent." would claim more than the credentials.
+   */
+  readySummary?: string
   /** One row per item. */
   renderRow: (item: SkillCredentialProvisionPublic) => ReactNode
 }
@@ -41,16 +49,18 @@ export function CredentialPreviewBlock({
   error,
   onRetry,
   expectedCount,
+  readySummary,
   renderRow,
 }: CredentialPreviewBlockProps) {
   let body: ReactNode
   if (items) {
     if (items.length === 0) return null
+    const ready = countSlotsNeedingSetup(items) === 0
     body = (
       <>
         <ListRowGroup>{items.map(renderRow)}</ListRowGroup>
         <p className="text-xs text-muted-foreground">
-          {slotOutcomeSummary(items, "preview")}
+          {(ready && readySummary) || slotOutcomeSummary(items, "preview")}
         </p>
       </>
     )

@@ -6,8 +6,9 @@ import type {
 } from "@/client"
 import { LlmPluginsService } from "@/client"
 import { CredentialPreviewBlock } from "@/components/Catalog/CredentialPreviewBlock"
-import { SkillProvisionRow } from "@/components/Catalog/SkillInstallCredentialsSection"
 import { SkillCredentialSlotRow } from "@/components/Catalog/SkillCredentialSlotRow"
+import { SkillProvisionRow } from "@/components/Catalog/SkillInstallCredentialsSection"
+import { CREDENTIALS_READY } from "@/utils/pluginNeeds"
 import {
   PROVIDED_BY_COPY,
   type SlotPhase,
@@ -104,6 +105,9 @@ export function PluginInstallCredentialsSection({
       error={preview.error}
       onRetry={() => preview.refetch()}
       expectedCount={declaredSlotCount(plugin)}
+      readySummary={
+        plugin?.components?.repositories?.length ? CREDENTIALS_READY : undefined
+      }
       renderRow={(item) => (
         <PluginProvisionRow
           key={`${item.type}:${item.slot}`}
