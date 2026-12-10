@@ -7,7 +7,7 @@ import {
   Plus,
   Terminal,
 } from "lucide-react"
-import { useMemo, useRef, useState } from "react"
+import { type RefObject, useMemo, useRef, useState } from "react"
 import type { McpDirectoryEntryPublic } from "@/client"
 import { BanEntryDialog } from "@/components/Admin/Addons/BanEntryDialog"
 import { AddMcpServerDialog } from "@/components/Admin/McpDirectory/AddMcpServerDialog"
@@ -83,7 +83,12 @@ function PendingRows() {
   )
 }
 
-function McpDirectoryList() {
+function McpDirectoryList({
+  addButtonRef,
+}: {
+  /** Focus target when a delete leaves no list to return to. */
+  addButtonRef: RefObject<HTMLButtonElement | null>
+}) {
   const entries = useMcpDirectoryEntries()
   const setAccess = useSetEntryAccess()
   const [search, setSearch] = useState("")
@@ -231,7 +236,13 @@ function McpDirectoryList() {
             const title = deleted
               ? null
               : document.getElementById(entryTitleId(deleteEntry.id))
-            ;(title ?? searchRef.current)?.focus()
+            // Deleting the only entry swaps the list for the empty message,
+            // which takes the search box with it.
+            const wasLast =
+              deleted &&
+              entries.data?.data.every((e) => e.id === deleteEntry.id)
+            const fallback = wasLast ? null : searchRef.current
+            ;(title ?? fallback ?? addButtonRef.current)?.focus()
           }}
         />
       )}
@@ -247,6 +258,7 @@ function McpDirectoryList() {
 export function McpDirectoryCard() {
   const add = useDialogSession()
   const importer = useDialogSession()
+  const addButtonRef = useRef<HTMLButtonElement>(null)
 
   return (
     <Card>
@@ -276,7 +288,12 @@ export function McpDirectoryCard() {
                 Import from opencinna
               </TooltipContent>
             </Tooltip>
-            <Button size="sm" aria-label="Add MCP server" onClick={add.show}>
+            <Button
+              ref={addButtonRef}
+              size="sm"
+              aria-label="Add MCP server"
+              onClick={add.show}
+            >
               <Plus className="mr-1 h-4 w-4" />
               Add
             </Button>
@@ -287,7 +304,7 @@ export function McpDirectoryCard() {
         </CardDescription>
       </CardHeader>
       <CardContent>
-        <McpDirectoryList />
+        <McpDirectoryList addButtonRef={addButtonRef} />
       </CardContent>
       <AddMcpServerDialog
         key={`add-${add.key}`}

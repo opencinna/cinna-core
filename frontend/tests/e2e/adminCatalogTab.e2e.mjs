@@ -430,6 +430,9 @@ test("V3 old admin routes redirect to #catalog (OAuth apps to #credentials)", as
     ["/admin/oauth-apps", "credentials", "Credentials"],
   ]) {
     await page.goto(`${BASE}${route}`)
+    // The router redirects after `load`: wait until it has left the old route
+    // before asking where it went.
+    await page.waitForURL((url) => url.pathname !== route)
     if (new URL(page.url()).pathname.startsWith("/login")) {
       // A reload that did not keep the session: sign in, then load the old
       // route as an in-app navigation, which runs the same `beforeLoad`.
@@ -702,4 +705,141 @@ test("P4 hash-aware back: an agent's tab survives a detail page", async (t) => {
       url.pathname === `/agent/${agent.id}` && url.hash === "#environments",
   )
   await assertTabActive(page, "Environments")
+})
+
+const CORS = {
+  "access-control-allow-origin": new URL(BASE).origin,
+  "access-control-allow-credentials": "true",
+}
+
+/**
+ * A list of exactly one fake entry, answered in the browser: the "last entry"
+ * state without touching the real list. Once deleted (also mocked) it is empty.
+ */
+async function stubOnlyEntry(page, listPath, entry, extra = {}) {
+  let data = [entry]
+  await page.route(
+    (url) => url.pathname === `/api/v1${listPath}`,
+    async (route) => {
+      if (route.request().method() !== "GET") return route.fallback()
+      await route.fulfill({
+        headers: CORS,
+        json: { ...extra, data, count: data.length },
+      })
+    },
+  )
+  await page.route(
+    (url) => url.pathname === `/api/v1${listPath}/${entry.id}`,
+    async (route) => {
+      if (route.request().method() !== "DELETE") return route.fallback()
+      data = []
+      await route.fulfill({ status: 204, headers: CORS })
+    },
+  )
+}
+
+const FAKE_ID = "00000000-0000-4000-8000-000000000001"
+const FAKE_DATE = "2026-01-01T00:00:00Z"
+
+const LAST_ENTRY_CASES = [
+  {
+    noun: "MCP server",
+    route: CATALOG,
+    card: "MCP Directory",
+    listPath: "/mcp-directory/entries",
+    entry: {
+      id: FAKE_ID,
+      name: "e2e/last",
+      title: `${RUN}-last`,
+      transport: "streamable-http",
+      url: "https://last.example.com/mcp",
+      auth: "none",
+      verified: false,
+      source: "manual",
+      access: "default",
+      created_at: FAKE_DATE,
+      updated_at: FAKE_DATE,
+    },
+    confirm: "Delete server",
+    add: "Add MCP server",
+    empty: /No MCP servers in the directory yet/,
+  },
+  {
+    noun: "OAuth application",
+    route: CREDENTIALS,
+    card: "OAuth Applications",
+    listPath: "/admin/oauth-apps",
+    entry: {
+      id: FAKE_ID,
+      name: `${RUN}-last`,
+      authorization_endpoint: "https://last.example.com/authorize",
+      token_endpoint: "https://last.example.com/token",
+      default_service_uri: "https://last.example.com",
+      client_id: "e2e-client",
+      has_client_secret: true,
+      scopes: "",
+      token_endpoint_auth_method: "client_secret_post",
+      agent_params: {},
+      use_pkce: true,
+      enabled: true,
+      credential_count: 0,
+      redirect_uri: "https://last.example.com/callback",
+      created_at: FAKE_DATE,
+      updated_at: FAKE_DATE,
+    },
+    extra: { redirect_uri: "https://last.example.com/callback" },
+    confirm: "Delete application",
+    add: "Add application",
+    empty: /No OAuth applications yet/,
+  },
+]
+
+for (const c of LAST_ENTRY_CASES) {
+  test(`deleting the last ${c.noun} moves focus to Add`, async (t) => {
+    const page = await signedInPage(t)
+    await stubOnlyEntry(page, c.listPath, c.entry, c.extra)
+    await open(page, c.route)
+    const card = cardTitled(page, c.card)
+    const label = c.entry.title ?? c.entry.name
+    await card
+      .getByRole("button", { name: `Actions for the ${c.noun} ${label}` })
+      .click()
+    await page.getByRole("menuitem", { name: "Delete" }).click()
+    await page
+      .getByRole("alertdialog")
+      .getByRole("button", { name: c.confirm })
+      .click()
+    await card.getByText(c.empty).waitFor()
+    await page.getByRole("alertdialog").waitFor({ state: "detached" })
+    // Focus is handed back a tick after the dialog goes.
+    await page.waitForTimeout(500)
+    const add = card.getByRole("button", { name: c.add })
+    assert.ok(
+      await add.evaluate((el) => el === document.activeElement),
+      "the Add button has focus",
+    )
+  })
+}
+
+test("Channels load failure offers Try again", async (t) => {
+  const page = await signedInPage(t)
+  let failing = true
+  await page.route(
+    (url) => url.pathname === "/api/v1/admin/server-channels",
+    async (route) => {
+      if (route.request().method() !== "GET") return route.fallback()
+      await route.fulfill(
+        failing
+          ? { status: 500, headers: CORS, json: { detail: "e2e failure" } }
+          : { headers: CORS, json: [] },
+      )
+    },
+  )
+  await open(page, CHANNELS)
+  const card = cardTitled(page, "Channels")
+  const alert = card.getByRole("alert")
+  await alert.getByText("Couldn't load channels").waitFor()
+  failing = false
+  await alert.getByRole("button", { name: "Try again" }).click()
+  await card.getByText("No channels configured").waitFor()
 })

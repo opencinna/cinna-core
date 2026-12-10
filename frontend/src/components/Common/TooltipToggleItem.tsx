@@ -52,7 +52,7 @@ interface TooltipToggleItemProps {
  *
  * Extracted at the third copy of that class block (the publish dialog, the edit
  * dialog and the installed-plugin row), which is one past where §5 asks for it.
- * `Admin/AccessPolicy/CompanyAiCredentialRow.tsx` still carries the fourth and
+ * `Admin/CompanyAiCredentials/CompanyAiCredentialRow.tsx` still carries the fourth and
  * should adopt this the next time that file is touched.
  */
 export function TooltipToggleItem({

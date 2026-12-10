@@ -1,5 +1,5 @@
 import { Plus } from "lucide-react"
-import { useCallback, useMemo, useRef, useState } from "react"
+import { type RefObject, useCallback, useMemo, useRef, useState } from "react"
 import type { OAuthAppAdminPublic } from "@/client"
 import { AddOAuthAppDialog } from "@/components/Admin/OAuthApps/AddOAuthAppDialog"
 import { DeleteOAuthAppDialog } from "@/components/Admin/OAuthApps/DeleteOAuthAppDialog"
@@ -42,8 +42,11 @@ function PendingRows() {
 
 function OAuthAppsList({
   apps,
+  addButtonRef,
 }: {
   apps: ReturnType<typeof useAdminOauthApps>
+  /** Focus target when a delete leaves no list to return to. */
+  addButtonRef: RefObject<HTMLButtonElement | null>
 }) {
   const setEnabled = useSetOauthAppEnabled()
   const [editTarget, setEditTarget] = useState<App | null>(null)
@@ -125,7 +128,12 @@ function OAuthAppsList({
             const title = deleted
               ? null
               : document.getElementById(appTitleId(deleteApp.id))
-            ;(title ?? listRef.current)?.focus()
+            // Deleting the only application swaps the list for the empty
+            // message, possibly after this dialog has already closed.
+            const wasLast =
+              deleted && apps.data?.data.every((app) => app.id === deleteApp.id)
+            const fallback = wasLast ? null : listRef.current
+            ;(title ?? fallback ?? addButtonRef.current)?.focus()
           }}
         />
       )}
@@ -143,6 +151,7 @@ function OAuthAppsList({
 export function OAuthAppsCard() {
   const apps = useAdminOauthApps()
   const add = useDialogSession()
+  const addButtonRef = useRef<HTMLButtonElement>(null)
 
   return (
     <Card>
@@ -155,6 +164,7 @@ export function OAuthAppsCard() {
           {/* Half-width header (§2 Card header): visible "Add", the full
               phrase as the accessible name — the title names the noun. */}
           <Button
+            ref={addButtonRef}
             size="sm"
             className="shrink-0"
             aria-label="Add application"
@@ -169,7 +179,7 @@ export function OAuthAppsCard() {
         </CardDescription>
       </CardHeader>
       <CardContent>
-        <OAuthAppsList apps={apps} />
+        <OAuthAppsList apps={apps} addButtonRef={addButtonRef} />
       </CardContent>
       <AddOAuthAppDialog
         key={`add-${add.key}`}

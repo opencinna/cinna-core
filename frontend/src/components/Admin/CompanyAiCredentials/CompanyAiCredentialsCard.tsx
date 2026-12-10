@@ -3,12 +3,9 @@ import { Link } from "@tanstack/react-router"
 import { KeyRound } from "lucide-react"
 import { useMemo, useState } from "react"
 
-import {
-  AdminAiProvidersService,
-  type AIProviderPublic,
-} from "@/client"
+import { AdminAiProvidersService, type AIProviderPublic } from "@/client"
 import type { ApiError } from "@/client/core/ApiError"
-import { CompanyAiCredentialRow } from "@/components/Admin/AccessPolicy/CompanyAiCredentialRow"
+import { CompanyAiCredentialRow } from "@/components/Admin/CompanyAiCredentials/CompanyAiCredentialRow"
 import {
   AI_PROVIDERS_QUERY_KEY,
   type AutoProvisionConflict,
@@ -50,9 +47,7 @@ interface RefusedToggle {
  * actually hand a key to a new account are the answer to the question this
  * card asks, and the rest is what the link at the foot is for.
  */
-function sortForPreview(
-  records: AIProviderPublic[],
-): AIProviderPublic[] {
+function sortForPreview(records: AIProviderPublic[]): AIProviderPublic[] {
   return [...records].sort((a, b) => {
     const aGrants = (a.auto_provision_roles ?? []).length > 0
     const bGrants = (b.auto_provision_roles ?? []).length > 0
@@ -135,7 +130,11 @@ export function CompanyAiCredentialsCard() {
     staleTime: 30_000,
   })
 
-  const toggleMutation = useMutation<AIProviderPublic, ApiError, ToggleVariables>({
+  const toggleMutation = useMutation<
+    AIProviderPublic,
+    ApiError,
+    ToggleVariables
+  >({
     mutationFn: ({ record, role, checked }) => {
       const current = record.auto_provision_roles ?? []
       const next = checked

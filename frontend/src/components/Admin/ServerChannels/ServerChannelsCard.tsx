@@ -15,6 +15,7 @@ import { useState } from "react"
 import { type ServerChannelPublic, ServerChannelsService } from "@/client"
 import { ListRow, ListRowGroup, RowFlag } from "@/components/Common/ListRow"
 import { OnOffToggle } from "@/components/Common/OnOffToggle"
+import { QueryErrorAlert } from "@/components/Common/QueryErrorAlert"
 import { RowActionsMenu } from "@/components/Common/RowActionsMenu"
 import {
   AlertDialog,
@@ -72,7 +73,7 @@ export function ServerChannelsCard() {
   )
   const [deleting, setDeleting] = useState<ServerChannelPublic | null>(null)
 
-  const { data, isLoading, isError, error } = useQuery({
+  const { data, isLoading, isError, error, refetch } = useQuery({
     queryKey: ["serverChannels"],
     queryFn: () => ServerChannelsService.listChannels(),
   })
@@ -162,9 +163,11 @@ export function ServerChannelsCard() {
           {/* A failed fetch must never look like "nothing configured" — an
               admin would add a duplicate channel on the strength of it. */}
           {isError ? (
-            <p className="text-sm text-destructive">
-              {getErrorMessage(error, "Couldn't load channels.")}
-            </p>
+            <QueryErrorAlert
+              error={error}
+              fallback="Couldn't load channels"
+              onRetry={() => refetch()}
+            />
           ) : isLoading ? (
             <div className="space-y-2">
               <Skeleton className="h-11 w-full" />
