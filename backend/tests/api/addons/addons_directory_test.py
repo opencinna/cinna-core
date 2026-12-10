@@ -19,10 +19,16 @@ Scenarios:
      wins, ``source`` set, ``oauth_app`` resolved / null when none or disabled;
      catalog rows unchanged; an OAuth app edit moves the ETag
      (docs/plans/plugin_credential_slots_plan.md §2, T5).
+  7. Plugin requirements (docs/plans/plugin-requirements.md §2.2 / §3, T3):
+     a plugin row serves ``requires.repositories`` / ``requires.mcp`` exactly;
+     catalog, MCP and no-manifest rows serve ``[]``; a sync that adds a need
+     moves the ETag, one that changes nothing does not; a row stored before
+     this feature keeps its credentials and installs as before.
 """
 import uuid
 
 from fastapi.testclient import TestClient
+from sqlmodel import Session
 
 from tests.api.catalog.catalog_helpers import make_person, publish_skill_package
 from tests.utils.addons import (
@@ -36,11 +42,25 @@ from tests.utils.addons import (
     opencinna_server,
     set_mcp_access,
 )
-from tests.utils.llm_plugin import claude_repo, create_marketplace, stubbed_plugin_fetch, sync_marketplace
-from tests.utils.marketplace_skills import create_second_superuser, new_skills_marketplace, skills_repo
+from tests.utils.llm_plugin import (
+    claude_repo,
+    create_marketplace,
+    discover_plugins,
+    install_agent_plugin,
+    make_components_pre_needs,
+    plugins_by_name,
+    stubbed_plugin_fetch,
+    sync_marketplace,
+)
+from tests.utils.marketplace_skills import (
+    create_second_superuser,
+    new_skills_marketplace,
+    skills_repo,
+)
 from tests.utils.skill_catalog import (
     add_skill_package_grant,
     make_agent_with_env,
+    make_developer,
     publish_skill,
     write_skill_with_credentials,
 )
@@ -593,3 +613,171 @@ def test_reverse_domain_slot_resolves_the_app_holding_that_default(
     creds = directory_entry(get_directory(client, h), plug_name)["requires"]["credentials"]
     assert creds[0]["oauth_app"] is None
     assert creds[1]["oauth_app"] == {"id": app["id"], "name": app["name"]}
+
+
+def test_marketplace_plugin_requires_repositories_and_mcp_are_served_exactly(
+    client: TestClient, superuser_token_headers: dict[str, str]
+) -> None:
+    """
+    Plan §2.2 worked example, §3.2, §2.3.
+      1. A plugin declares a fixed write repository, a user-chosen one with an
+         owner and an MCP server defined in .mcp.json; a second plugin has no
+         Cinna manifest
+      2. The plugin row serves both arrays exactly, in manifest order
+      3. The no-manifest plugin, a catalog skill and an MCP-directory entry
+         serve ``[]`` for both
+    """
+    import json
+
+    h = superuser_token_headers
+    dev = make_person(client, h)
+    plug_name, plain_name = _slug("needs-plug"), _slug("needs-plain")
+    manifest = {
+        "schema": 1,
+        "repositories": [
+            {"role": "specs", "url": "https://github.com/acme/product-specs", "access": "write",
+             "description": "Feature specs live here, one folder per feature"},
+            {"role": "product", "url": None, "owner": "acme",
+             "description": "The product's code repo. You choose it when you add the plugin"},
+        ],
+        "mcp": [{"server": "atlassian", "description": "Jira and Confluence: tickets, specs, comments"}],
+    }
+    mcp_json = {"mcpServers": {"atlassian": {"type": "http", "url": "https://mcp.example.com/v1/mcp"}}}
+    with stubbed_plugin_fetch({}):
+        _plugin_market(
+            client,
+            h,
+            [_local_entry(plug_name), _local_entry(plain_name)],
+            {
+                f"plugins/{plug_name}/.cinna-plugin/plugin.json": json.dumps(manifest),
+                f"plugins/{plug_name}/.mcp.json": json.dumps(mcp_json),
+                f"plugins/{plain_name}/commands/go.md": "# go",
+            },
+        )
+    cat_name = _slug("needs-cat")
+    publish_skill_package(client, dev.headers, cat_name, visibility="public")
+    mcp_name = _slug("needs-mcp")
+    create_mcp_entry(client, h, mcp_http_body(mcp_name))
+
+    payload = get_directory(client, h)
+    plug = directory_entry(payload, plug_name)
+    assert plug["requires"]["credentials"] == []
+    assert plug["requires"]["repositories"] == [
+        {"role": "specs", "url": "https://github.com/acme/product-specs", "owner": None,
+         "access": "write", "description": "Feature specs live here, one folder per feature"},
+        {"role": "product", "url": None, "owner": "acme", "access": "read",
+         "description": "The product's code repo. You choose it when you add the plugin"},
+    ]
+    assert plug["requires"]["mcp"] == [
+        {"server": "atlassian", "description": "Jira and Confluence: tickets, specs, comments",
+         "transport": "http", "url": "https://mcp.example.com/v1/mcp", "auth": "none"}
+    ]
+    assert plug["components"]["repositories"] == plug["requires"]["repositories"]
+    assert plug["components"]["mcp"] == plug["requires"]["mcp"]
+
+    for name in (plain_name, cat_name, mcp_name):
+        row = directory_entry(payload, name)
+        assert row is not None, name
+        assert row["requires"]["repositories"] == [], name
+        assert row["requires"]["mcp"] == [], name
+
+
+def test_etag_moves_when_a_sync_adds_a_need_and_holds_when_nothing_changes(
+    client: TestClient, superuser_token_headers: dict[str, str]
+) -> None:
+    """
+    1. Sync a plugin without needs; read the ETag
+    2. Re-sync the same tree: the ETag is unchanged and If-None-Match answers 304
+    3. Re-sync with a new commit whose manifest adds a repository: the ETag
+       changes and the row serves the need
+    """
+    import json
+
+    h = superuser_token_headers
+    name = _slug("etag-needs")
+    market = create_marketplace(
+        client, h, url=f"https://github.com/example/etag-{uuid.uuid4().hex[:8]}.git"
+    )
+    files = {f"plugins/{name}/commands/go.md": "# go"}
+
+    def sync(files_, commit):
+        with stubbed_plugin_fetch({}):
+            sync_marketplace(
+                client, h, market["id"],
+                populate=claude_repo([_local_entry(name)], files_, name="etag-needs-market"),
+                commit_hash=commit,
+            )
+
+    sync(files, "c0ffee000011")
+    first = _etag(client, h)
+    assert directory_entry(get_directory(client, h), name)["requires"]["repositories"] == []
+
+    sync(files, "c0ffee000011")
+    assert _etag(client, h) == first
+    r = client.get(DIRECTORY_URL, headers={**h, "If-None-Match": first})
+    assert r.status_code == 304 and r.content == b""
+
+    with_need = {
+        **files,
+        f"plugins/{name}/.cinna-plugin/plugin.json": json.dumps(
+            {"schema": 1, "repositories": [{"role": "specs", "url": "https://github.com/acme/specs"}]}
+        ),
+    }
+    sync(with_need, "c0ffee000012")
+    assert _etag(client, h) != first
+    row = directory_entry(get_directory(client, h), name)
+    assert [r["role"] for r in row["requires"]["repositories"]] == ["specs"]
+
+
+def test_row_stored_before_plugin_requirements_keeps_its_credentials_and_installs_as_before(
+    client: TestClient, superuser_token_headers: dict[str, str], db: Session
+) -> None:
+    """
+    1. A plugin declares one api_token slot; a repository and an MCP need are
+       dropped from its stored components (DB seam: pre-feature row)
+    2. The directory serves its credentials unchanged and ``[]`` for both new
+       arrays; the install provisions the same slot
+    """
+    import json
+
+    h = superuser_token_headers
+    tag = uuid.uuid4().hex[:8]
+    slot = f"old-{tag}.example.com"
+    name = _slug("pre-needs")
+    manifest = {
+        "schema": 1,
+        "credentials": [{"slot": slot, "type": "api_token", "description": "Token"}],
+        "repositories": [{"role": "specs", "url": "https://github.com/acme/specs"}],
+    }
+    market = create_marketplace(client, h, url=f"https://github.com/example/pre-{tag}.git")
+    with stubbed_plugin_fetch({}):
+        sync_marketplace(
+            client, h, market["id"],
+            populate=claude_repo(
+                [_local_entry(name)],
+                {
+                    f"plugins/{name}/.cinna-plugin/plugin.json": json.dumps(manifest),
+                    f"plugins/{name}/commands/go.md": "# go",
+                },
+                name="pre-needs-market",
+            ),
+        )
+    plugin = plugins_by_name(discover_plugins(client, h, marketplace_id=market["id"]))[name]
+    before = directory_entry(get_directory(client, h), name)["requires"]["credentials"]
+    assert [c["slot"] for c in before] == [slot]
+
+    make_components_pre_needs(db, plugin["id"])
+    # The seam writes the row without bumping the directory version, so the
+    # cached index still holds the old body; an MCP write invalidates it.
+    create_mcp_entry(client, h, mcp_http_body(_slug("bust")))
+
+    row = directory_entry(get_directory(client, h), name)
+    assert row["requires"]["credentials"] == before
+    assert row["requires"]["repositories"] == [] and row["requires"]["mcp"] == []
+
+    _, dev_headers = make_developer(client, h)
+    agent_id, _ = make_agent_with_env(client, dev_headers, f"Pre-{tag}")
+    installed = install_agent_plugin(client, dev_headers, agent_id, plugin["id"])
+    assert [(p["slot"], p["outcome"]) for p in installed["credential_provisioning"]] == [
+        (slot, "placeholder_created")
+    ]

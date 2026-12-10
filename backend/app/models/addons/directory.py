@@ -14,7 +14,11 @@ from typing import Literal, Optional, Union
 from pydantic import ConfigDict
 from sqlmodel import Field, SQLModel
 
-from app.models.plugins.llm_plugin import PluginComponents
+from app.models.plugins.llm_plugin import (
+    PluginComponents,
+    PluginMcpNeed,
+    PluginRepositoryNeed,
+)
 from app.models.skills.schemas import SkillCredentialRequirementPublic
 
 #: Where an entry comes from; ``ref.id`` is opaque and stable per source.
@@ -42,6 +46,8 @@ class DirectoryOrigin(SQLModel):
 
 class DirectoryRequires(SQLModel):
     credentials: list[SkillCredentialRequirementPublic] = Field(default_factory=list)
+    repositories: list[PluginRepositoryNeed] = Field(default_factory=list)
+    mcp: list[PluginMcpNeed] = Field(default_factory=list)
 
 
 class McpPackage(SQLModel):

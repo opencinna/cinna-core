@@ -43,6 +43,7 @@ from app.models.plugins.llm_plugin import (
     LLMPluginEntryAccess,
     LLMPluginMarketplace,
     LLMPluginMarketplacePlugin,
+    PluginComponents,
 )
 from app.models.credentials.oauth_app import OAuthApp, OAuthAppRef
 from app.models.skills.schemas import (
@@ -366,9 +367,11 @@ class AddonDirectoryService:
     @staticmethod
     def _marketplace_requires(
         plugin: LLMPluginMarketplacePlugin,
+        components: PluginComponents | None,
         oauth_app_for: Callable[[str], OAuthAppRef | None],
     ) -> DirectoryRequires:
-        """The plugin's merged credential slots, ``oauth2_app`` ones resolved."""
+        """The plugin's merged credential slots, ``oauth2_app`` ones resolved,
+        and the repositories and MCP servers of its validated ``components``."""
         return DirectoryRequires(
             credentials=[
                 SkillCredentialRequirementPublic(
@@ -386,7 +389,9 @@ class AddonDirectoryService:
                     fields=slot.get("fields"),
                 )
                 for slot in merged_credential_slots(plugin.components)
-            ]
+            ],
+            repositories=components.repositories if components else [],
+            mcp=components.mcp if components else [],
         )
 
     @staticmethod
@@ -459,7 +464,9 @@ class AddonDirectoryService:
             version=_clean(plugin.version),
             digest=f"sha256:{plugin.archive_sha256}" if plugin.archive_sha256 else None,
             components=components,
-            requires=AddonDirectoryService._marketplace_requires(plugin, oauth_app_for),
+            requires=AddonDirectoryService._marketplace_requires(
+                plugin, components, oauth_app_for
+            ),
             runs_code=bool(runs_code),
             status=status,
             unsupported_reason=reason,

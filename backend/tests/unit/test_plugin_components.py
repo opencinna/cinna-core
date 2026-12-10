@@ -562,3 +562,495 @@ def test_merged_credential_slots_first_auth_wins_and_fields_union_by_key() -> No
     assert s["fields"] == [{"key": "a", "required": True}, {"key": "b", "required": True}]
     # undeclared slot: keys omitted
     assert merged[1] == {"slot": "plain", "type": "api_token", "description": None, "source": "plugin"}
+
+
+# ── repositories[] and mcp[] needs (plugin-requirements T1, plan §1.1 / §2.3) ──
+#
+# Plan: docs/plans/plugin-requirements.md. Pure analyser tests; the served
+# shapes are covered in tests/api/addons/addons_directory_test.py and the
+# re-analysis of old rows in
+# tests/api/agents/marketplace_skills/marketplace_plugin_credentials_test.py.
+
+_WHERE = "in .cinna-plugin/plugin.json"
+_REPO_URL = "https://github.com/acme/product-specs"
+
+
+def _R(n: int, problem: str) -> str:
+    return f"The repository entry {n} {_WHERE} was ignored: {problem}"
+
+
+def _M(n: int, problem: str) -> str:
+    return f"The MCP entry {n} {_WHERE} was ignored: {problem}"
+
+
+def _analyse_needs(tmp_path: Path, manifest: dict, files: dict | None = None, entry=None):
+    _put(tmp_path, {_CINNA: {"schema": 1, **manifest}, **(files or {})})
+    return analyse_plugin_tree(tmp_path, entry or {"name": "p"}, "claude")
+
+
+def _repos(tmp_path: Path, raw) -> tuple[list[dict], list[str]]:
+    a = _analyse_needs(tmp_path, {"repositories": raw})
+    warnings = a.components["warnings"]
+    assert {w["code"] for w in warnings} <= {"cinna_repository_invalid"}
+    assert a.components["mcp"] == []
+    return a.components["repositories"], [w["message"] for w in warnings]
+
+
+def _entry(**kw) -> dict:
+    return {"role": "specs", "url": _REPO_URL, **kw}
+
+
+def _kept(**kw) -> dict:
+    return {
+        "role": "specs", "url": _REPO_URL, "owner": None, "access": "read",
+        "description": None, **kw,
+    }
+
+
+_REPO_SHAPE = "the url must look like https://<host>/<owner>/<repo>"
+_ROLE_MSG = (
+    "it needs a role of lower case letters, digits, '_' or '-', "
+    "starting with a letter, at most 40 characters"
+)
+
+_REPO_CASES = [
+    ("not-a-list-string", "x", [],
+     [f"The repositories {_WHERE} were ignored: it must be a list of entries, each with a role and a url"]),
+    ("not-a-list-null", "NULL", [],
+     [f"The repositories {_WHERE} were ignored: it must be a list of entries, each with a role and a url"]),
+    ("entry-not-object", ["x", 5], [],
+     [_R(1, "it must be an object with a role and a url"), _R(2, "it must be an object with a role and a url")]),
+    ("role-absent", [{"url": None}], [], [_R(1, _ROLE_MSG)]),
+    ("role-not-text", [_entry(role=5)], [], [_R(1, _ROLE_MSG)]),
+    ("role-uppercase", [_entry(role="Specs")], [], [_R(1, _ROLE_MSG)]),
+    ("role-padded", [_entry(role=" specs")], [], [_R(1, _ROLE_MSG)]),
+    ("role-digit-first", [_entry(role="1specs")], [], [_R(1, _ROLE_MSG)]),
+    ("role-41-chars", [_entry(role="a" * 41)], [], [_R(1, _ROLE_MSG)]),
+    ("role-40-chars-ok", [_entry(role="a" * 40)], [_kept(role="a" * 40)], []),
+    ("role-with-dash-underscore", [_entry(role="a-b_c9")], [_kept(role="a-b_c9")], []),
+    ("role-duplicate", [_entry(), _entry(url=None)], [_kept()],
+     [_R(2, "the role 'specs' is declared twice")]),
+    ("url-key-absent", [{"role": "specs"}], [],
+     [_R(1, "it needs a url (null when the user chooses the repository)")]),
+    ("url-not-text", [_entry(url=5)], [], [_R(1, "the url must be text or null")]),
+    ("url-null", [_entry(url=None)], [_kept(url=None)], []),
+    ("url-over-300", [_entry(url="https://github.com/acme/" + "a" * 300)], [],
+     [_R(1, "the url is longer than 300 characters")]),
+    ("url-http", [_entry(url="http://github.com/acme/x")], [], [_R(1, "the url must start with https://")]),
+    ("url-git-at", [_entry(url="git@github.com:acme/x.git")], [], [_R(1, "the url must start with https://")]),
+    ("url-ssh", [_entry(url="ssh://git@github.com/acme/x")], [], [_R(1, "the url must start with https://")]),
+    ("url-no-scheme", [_entry(url="github.com/acme/x")], [], [_R(1, "the url must start with https://")]),
+    ("url-empty", [_entry(url="")], [], [_R(1, "the url must start with https://")]),
+    ("url-userinfo", [_entry(url="https://user:pw@github.com/acme/x")], [],
+     [_R(1, "the url must not contain a user name or password")]),
+    ("url-token-userinfo", [_entry(url="https://tok@github.com/acme/x")], [],
+     [_R(1, "the url must not contain a user name or password")]),
+    ("url-port", [_entry(url="https://github.com:8443/acme/x")], [], [_R(1, _REPO_SHAPE)]),
+    ("url-query", [_entry(url="https://github.com/acme/x?a=1")], [], [_R(1, _REPO_SHAPE)]),
+    ("url-fragment", [_entry(url="https://github.com/acme/x#a")], [], [_R(1, _REPO_SHAPE)]),
+    ("url-missing-segment", [_entry(url="https://github.com/acme")], [], [_R(1, _REPO_SHAPE)]),
+    ("url-extra-segment", [_entry(url="https://github.com/acme/x/tree/main")], [], [_R(1, _REPO_SHAPE)]),
+    ("url-whitespace", [_entry(url="https://github.com/acme/my repo")], [], [_R(1, _REPO_SHAPE)]),
+    ("url-trailing-space", [_entry(url=_REPO_URL + " ")], [], [_R(1, _REPO_SHAPE)]),
+    ("url-non-ascii", [_entry(url="https://github.com/acme/spécs")], [], [_R(1, _REPO_SHAPE)]),
+    ("url-dot-segment", [_entry(url="https://github.com/./x")], [], [_R(1, _REPO_SHAPE)]),
+    ("url-dotdot-segment", [_entry(url="https://github.com/acme/..")], [], [_R(1, _REPO_SHAPE)]),
+    ("url-at-after-slash", [_entry(url="https://github.com/acme/x@y")], [], [_R(1, _REPO_SHAPE)]),
+    ("url-normalised",
+     [_entry(url="HTTPS://GitHub.COM/Acme/Product-Specs.GIT///")], [_kept(url="https://github.com/Acme/Product-Specs")], []),
+    ("url-only-one-git-removed",
+     [_entry(url="https://github.com/acme/x.git.git")], [_kept(url="https://github.com/acme/x.git")], []),
+    ("url-trailing-slash-after-git",
+     [_entry(url="https://github.com/acme/x.git/")], [_kept(url="https://github.com/acme/x")], []),
+    ("two-roles-share-a-url", [_entry(role="a"), _entry(role="b")], [_kept(role="a"), _kept(role="b")], []),
+    ("owner-with-null-url", [_entry(url=None, owner="Acme")], [_kept(url=None, owner="Acme")], []),
+    ("owner-null-is-absent", [_entry(url=None, owner=None)], [_kept(url=None)], []),
+    ("owner-not-text", [_entry(url=None, owner=5)], [], [_R(1, "the owner must be an account name")]),
+    ("owner-bad-chars", [_entry(url=None, owner="a b")], [], [_R(1, "the owner must be an account name")]),
+    ("owner-leading-dash", [_entry(url=None, owner="-acme")], [], [_R(1, "the owner must be an account name")]),
+    ("owner-with-url-is-nulled", [_entry(owner="acme")], [_kept()],
+     [f"The repository entry 1 {_WHERE} has both a url and an owner: the owner is ignored"]),
+    ("bad-owner-with-url-drops-the-entry", [_entry(owner="a b")], [],
+     [_R(1, "the owner must be an account name")]),
+    ("access-write", [_entry(access="write")], [_kept(access="write")], []),
+    ("access-null-is-read", [_entry(access=None)], [_kept()], []),
+    ("access-uppercase", [_entry(access="WRITE")], [], [_R(1, "access must be read or write")]),
+    ("access-other", [_entry(access="admin")], [], [_R(1, "access must be read or write")]),
+    ("access-not-text", [_entry(access=5)], [], [_R(1, "access must be read or write")]),
+    ("description-blank", [_entry(description="   ")], [_kept()], []),
+    ("description-null", [_entry(description=None)], [_kept()], []),
+    ("description-trimmed", [_entry(description="  Specs live here \n")],
+     [_kept(description="Specs live here")], []),
+    ("description-not-text", [_entry(description=5)], [], [_R(1, "the description must be text")]),
+    ("description-lone-surrogate", [_entry(description="a\ud800b")], [],
+     [_R(1, "the description must be text")]),
+    ("description-300-after-trim", [_entry(description="  " + "é" * 300 + "  ")],
+     [_kept(description="é" * 300)], []),
+    ("description-301", [_entry(description="d" * 301)], [],
+     [_R(1, "the description is longer than 300 characters")]),
+    ("first-problem-wins", [{"role": "BAD", "url": "http://x", "access": "no"}], [], [_R(1, _ROLE_MSG)]),
+    ("unknown-keys-ignored", [_entry(extra="x", priority=1)], [_kept()], []),
+    ("good-entry-after-a-bad-one", [5, _entry()], [_kept()],
+     [_R(1, "it must be an object with a role and a url")]),
+]
+
+
+@pytest.mark.parametrize(
+    "raw,expected,messages",
+    [c[1:] for c in _REPO_CASES],
+    ids=[c[0] for c in _REPO_CASES],
+)
+def test_repository_entries_are_normalised_or_dropped_with_the_exact_warning(
+    tmp_path: Path, raw, expected: list, messages: list
+) -> None:
+    if raw == "NULL":
+        raw = None
+    entries, got = _repos(tmp_path, raw)
+    assert entries == expected
+    assert got == messages
+
+
+def test_repositories_absent_or_empty_declare_nothing_silently(tmp_path: Path) -> None:
+    a = _analyse_needs(tmp_path, {})
+    assert a.components["repositories"] == [] and a.components["mcp"] == []
+    assert a.components["warnings"] == []
+    assert _repos(tmp_path / "e", []) == ([], [])
+
+
+def test_more_than_ten_repositories_reads_the_first_ten_and_warns_before_entry_warnings(
+    tmp_path: Path,
+) -> None:
+    raw = [_entry(role=f"r{i}") for i in range(12)]
+    raw[1] = 5  # position 2 is bad; position 11 and 12 are never read
+    raw[10] = 7
+    entries, messages = _repos(tmp_path, raw)
+    assert [e["role"] for e in entries] == [f"r{i}" for i in range(10) if i != 1]
+    assert messages == [
+        f"Only the first 10 repositories {_WHERE} are used",
+        _R(2, "it must be an object with a role and a url"),
+    ]
+
+
+def test_repository_manifest_order_is_kept(tmp_path: Path) -> None:
+    entries, _ = _repos(tmp_path, [_entry(role="zeta"), _entry(role="alpha", url=None)])
+    assert [e["role"] for e in entries] == ["zeta", "alpha"]
+
+
+# ── mcp[] ─────────────────────────────────────────────────────────────
+
+_MCP_SERVERS = _mcp({"atlassian": {"type": "http", "url": "https://mcp.example.com/v1/mcp"}})
+
+
+def _needs_mcp(tmp_path: Path, raw, files=None, entry=None) -> tuple[list[dict], list[str]]:
+    a = _analyse_needs(tmp_path, {"mcp": raw}, files if files is not None else _MCP_SERVERS, entry)
+    warnings = a.components["warnings"]
+    assert {w["code"] for w in warnings} <= {"cinna_mcp_invalid"}
+    assert a.components["repositories"] == []
+    return a.components["mcp"], [w["message"] for w in warnings]
+
+
+def _mcp_need(**kw) -> dict:
+    return {"server": "atlassian", **kw}
+
+
+def _mcp_kept(**kw) -> dict:
+    return {
+        "server": "atlassian", "description": None, "transport": "http",
+        "url": "https://mcp.example.com/v1/mcp", "auth": "none", **kw,
+    }
+
+
+_MCP_CASES = [
+    ("not-a-list", "x", [],
+     [f"The MCP servers {_WHERE} were ignored: it must be a list of entries, each with a server"]),
+    ("null", None, [],
+     [f"The MCP servers {_WHERE} were ignored: it must be a list of entries, each with a server"]),
+    ("entry-not-object", ["x"], [], [_M(1, "it must be an object with a server")]),
+    ("server-absent", [{}], [], [_M(1, "it needs a server name")]),
+    ("server-blank", [_mcp_need(server="  ")], [], [_M(1, "it needs a server name")]),
+    ("server-not-text", [_mcp_need(server=5)], [], [_M(1, "it needs a server name")]),
+    ("server-unknown", [_mcp_need(server="nope")], [],
+     [_M(1, "the plugin defines no MCP server named 'nope'")]),
+    ("server-case-sensitive", [_mcp_need(server="Atlassian")], [],
+     [_M(1, "the plugin defines no MCP server named 'Atlassian'")]),
+    ("server-name-cut-at-64", [_mcp_need(server="x" * 100)], [],
+     [_M(1, "the plugin defines no MCP server named '" + "x" * 64 + "…'")]),
+    ("server-repeated", [_mcp_need(), _mcp_need(description="again")], [_mcp_kept()],
+     [_M(2, "the server 'atlassian' is listed twice")]),
+    ("valid", [_mcp_need(description="  Jira and Confluence ")],
+     [_mcp_kept(description="Jira and Confluence")], []),
+    ("description-blank", [_mcp_need(description=" ")], [_mcp_kept()], []),
+    ("description-null", [_mcp_need(description=None)], [_mcp_kept()], []),
+    ("description-not-text", [_mcp_need(description=5)], [], [_M(1, "the description must be text")]),
+    ("description-301", [_mcp_need(description="d" * 301)], [],
+     [_M(1, "the description is longer than 300 characters")]),
+    ("description-300", [_mcp_need(description="d" * 300)], [_mcp_kept(description="d" * 300)], []),
+    ("good-after-bad", [7, _mcp_need()], [_mcp_kept()], [_M(1, "it must be an object with a server")]),
+]
+
+
+@pytest.mark.parametrize(
+    "raw,expected,messages",
+    [c[1:] for c in _MCP_CASES],
+    ids=[c[0] for c in _MCP_CASES],
+)
+def test_mcp_entries_are_checked_against_the_plugins_servers_with_exact_warnings(
+    tmp_path: Path, raw, expected: list, messages: list
+) -> None:
+    entries, got = _needs_mcp(tmp_path, raw)
+    assert entries == expected
+    assert got == messages
+
+
+def test_more_than_ten_mcp_needs_reads_the_first_ten_and_warns_before_entry_warnings(
+    tmp_path: Path,
+) -> None:
+    servers = {f"s{i}": {"type": "http", "url": f"https://h{i}.example.com/mcp"} for i in range(12)}
+    raw = [{"server": f"s{i}"} for i in range(12)]
+    raw[1] = 5
+    entries, messages = _needs_mcp(tmp_path, raw, _mcp(servers))
+    assert [e["server"] for e in entries] == [f"s{i}" for i in range(10) if i != 1]
+    assert messages == [
+        f"Only the first 10 MCP servers {_WHERE} are used",
+        _M(2, "it must be an object with a server"),
+    ]
+
+
+def test_mcp_needs_check_the_merged_server_map_from_every_source(tmp_path: Path) -> None:
+    http = lambda host: {"type": "http", "url": f"https://{host}.example.com/mcp"}  # noqa: E731
+    files = {
+        **_mcp({"from-file": http("file")}),
+        ".claude-plugin/plugin.json": {
+            "mcpServers": [
+                {"from-inline": http("inline")},
+                "./extra/servers.json",
+            ]
+        },
+        "extra/servers.json": {"mcpServers": {"from-path": http("path")}},
+    }
+    entry = {"name": "p", "mcpServers": {"from-entry": http("entry")}}
+    names = ["from-file", "from-inline", "from-path", "from-entry", "nowhere"]
+    a = _analyse_needs(tmp_path, {"mcp": [{"server": n} for n in names]}, files, entry)
+    assert [n["server"] for n in a.components["mcp"]] == names[:4]
+    assert [n["url"] for n in a.components["mcp"]] == [
+        f"https://{h}.example.com/mcp" for h in ("file", "inline", "path", "entry")
+    ]
+    assert [w["message"] for w in a.components["warnings"]] == [
+        _M(5, "the plugin defines no MCP server named 'nowhere'")
+    ]
+    # the same names are the ones listed as the plugin's MCP servers
+    assert {s["name"] for s in a.components["mcp_servers"]} >= set(names[:4])
+
+
+# §2.3: every row of the derivation table. (config, transport, url, auth)
+_URL = "https://h/mcp"
+_MCP_MATRIX = [
+    ("stdio-literal-env", {"command": "npx", "args": ["-y", "x", "--key", "sk-lit"],
+                           "env": {"API_KEY": "sk-lit"}}, "stdio", None, "env"),
+    ("stdio-plugin-root", {"command": "node", "args": ["${CLAUDE_PLUGIN_ROOT}/s.js"]},
+     "stdio", None, "none"),
+    ("command-and-url-no-type", {"command": "x", "url": _URL}, "stdio", None, "none"),
+    ("command-and-url-with-env", {"command": "x", "url": _URL, "env": {"K": "v"}},
+     "stdio", None, "env"),
+    ("http-typed", {"type": "http", "url": _URL}, "http", _URL, "none"),
+    ("http-untyped", {"url": _URL}, "http", _URL, "none"),
+    ("streamable-http", {"type": "streamable-http", "url": _URL}, "http", _URL, "none"),
+    ("sse", {"type": "sse", "url": "https://h/sse"}, "sse", "https://h/sse", "none"),
+    ("oauth-http", {"type": "http", "url": _URL, "oauth": {"clientId": "c"}}, "http", _URL, "oauth"),
+    ("oauth-sse", {"type": "sse", "url": _URL, "oauth": True}, "sse", _URL, "oauth"),
+    ("empty-oauth-is-falsy", {"type": "http", "url": _URL, "oauth": {}}, "http", _URL, "none"),
+    ("bearer-header", {"type": "http", "url": _URL, "headers": {"Authorization": "Bearer ${T}"}},
+     "http", _URL, "bearer"),
+    ("bearer-header-default", {"type": "sse", "url": _URL, "headers": {"Authorization": "Bearer ${T:-x}"}},
+     "sse", _URL, "bearer"),
+    ("env-header", {"type": "http", "url": _URL, "headers": {"X-Key": "${KEY}"}},
+     "http", _URL, "env"),
+    ("literal-secret-header", {"type": "http", "url": _URL, "headers": {"X-Key": "sk-lit"}},
+     "http", _URL, "none"),
+    ("url-host-variable", {"type": "http", "url": "https://${HOST}/mcp"}, "http", None, "none"),
+    ("url-default-variable", {"type": "http", "url": "${URL:-https://h/mcp}"}, "http", None, "none"),
+    ("url-userinfo", {"type": "http", "url": "https://user:pw@h/mcp"}, "http", None, "none"),
+    ("url-query", {"type": "http", "url": "https://h/mcp?api_key=x"}, "http", None, "none"),
+    ("url-fragment", {"type": "http", "url": "https://h/mcp#x"}, "http", None, "none"),
+    ("url-http-scheme", {"type": "http", "url": "http://localhost:3000/mcp"}, "http", None, "none"),
+    ("url-wss", {"type": "http", "url": "wss://h/mcp"}, "http", None, "none"),
+    ("url-whitespace-inside", {"type": "http", "url": "https://h/m cp"}, "http", None, "none"),
+    ("url-over-2048", {"type": "http", "url": "https://h/" + "a" * 2048}, "http", None, "none"),
+    ("url-not-text", {"type": "http", "url": 5}, "http", None, "none"),
+    ("url-trimmed", {"type": "http", "url": "  https://h/mcp  "}, "http", _URL, "none"),
+    ("no-url-no-command", {}, "http", None, "none"),
+    ("unknown-type", {"type": "weird"}, "http", None, "none"),
+]
+
+
+@pytest.mark.parametrize(
+    "config,transport,url,auth",
+    [c[1:] for c in _MCP_MATRIX],
+    ids=[c[0] for c in _MCP_MATRIX],
+)
+def test_mcp_need_transport_url_and_auth_derivation(
+    tmp_path: Path, config: dict, transport: str, url, auth: str
+) -> None:
+    entries, messages = _needs_mcp(tmp_path, [{"server": "srv"}], _mcp({"srv": config}))
+    assert messages == []
+    assert entries == [
+        {"server": "srv", "description": None, "transport": transport, "url": url, "auth": auth}
+    ]
+
+
+def test_literal_secrets_never_reach_the_stored_needs_or_any_warning(tmp_path: Path) -> None:
+    secrets = ["sk-header-1", "sk-env-2", "sk-arg-3", "pw-userinfo-4", "sk-query-5", "sk-desc-6"]
+    servers = {
+        "hdr": {"type": "http", "url": _URL, "headers": {"X-Key": secrets[0]}},
+        "env": {"command": "npx", "args": ["x", secrets[2]], "env": {"K": secrets[1]}},
+        "usr": {"type": "http", "url": f"https://u:{secrets[3]}@h/mcp"},
+        "qry": {"type": "http", "url": f"https://h/mcp?api_key={secrets[4]}"},
+    }
+    a = _analyse_needs(
+        tmp_path,
+        {
+            "mcp": [{"server": s} for s in servers] + [{"server": "gone-" + secrets[5]}],
+            "repositories": [
+                _entry(role="a", url=f"https://tok-{secrets[5]}@github.com/acme/x"),
+                _entry(role="b", description=5),
+                _entry(role="c", url=f"http://github.com/{secrets[5]}/x"),
+                _entry(role="d", description=secrets[5] * 100),
+            ],
+        },
+        _mcp(servers),
+    )
+    served = json.dumps(a.components["mcp"])
+    assert [n["server"] for n in a.components["mcp"]] == list(servers)
+    messages = " ".join(w["message"] for w in a.components["warnings"])
+    for secret in secrets:
+        assert secret not in served
+    for secret in secrets[:5]:
+        assert secret not in messages
+    # a url or a description is never echoed by a repository warning
+    repo_messages = " ".join(
+        w["message"] for w in a.components["warnings"] if w["code"] == "cinna_repository_invalid"
+    )
+    assert secrets[5] not in repo_messages and "github.com" not in repo_messages
+    assert a.components["repositories"] == []
+
+
+def test_invalid_credentials_do_not_stop_repositories_and_mcp_from_being_read(
+    tmp_path: Path,
+) -> None:
+    a = _analyse_needs(
+        tmp_path,
+        {
+            "credentials": "oops",
+            "repositories": [_entry()],
+            "mcp": [{"server": "atlassian"}],
+        },
+        _MCP_SERVERS,
+    )
+    assert a.components["credentials"] == []
+    assert a.components["repositories"] == [_kept()]
+    assert a.components["mcp"] == [_mcp_kept()]
+    assert [w["code"] for w in a.components["warnings"]] == ["cinna_manifest_invalid"]
+
+
+def test_a_bad_repositories_array_leaves_mcp_and_credentials_alone(tmp_path: Path) -> None:
+    a = _analyse_needs(
+        tmp_path,
+        {
+            "credentials": [{"slot": "api.example.com", "type": "api_token"}],
+            "repositories": "no",
+            "mcp": [{"server": "atlassian"}],
+        },
+        _MCP_SERVERS,
+    )
+    assert [c["slot"] for c in a.components["credentials"]] == ["api.example.com"]
+    assert a.components["repositories"] == []
+    assert a.components["mcp"] == [_mcp_kept()]
+    assert [w["code"] for w in a.components["warnings"]] == ["cinna_repository_invalid"]
+
+
+def test_warning_order_is_credentials_repositories_mcp_then_skills(tmp_path: Path) -> None:
+    a = _analyse_needs(
+        tmp_path,
+        {"credentials": "oops", "repositories": "no", "mcp": "no"},
+        {
+            "skills/broken/SKILL.md": (
+                "---\nname: broken\ndescription: Does broken.\ncredentials:\n"
+                "  - slot: not a uri\n    type: api_token\n---\n\n# broken\n"
+            )
+        },
+    )
+    assert [w["code"] for w in a.components["warnings"]] == [
+        "cinna_manifest_invalid",
+        "cinna_repository_invalid",
+        "cinna_mcp_invalid",
+        "skill_credentials_invalid",
+    ]
+
+
+@pytest.mark.parametrize(
+    "manifest,code",
+    [
+        ({"schema": 2, "repositories": [_entry()], "mcp": [{"server": "atlassian"}]},
+         "cinna_manifest_schema_unsupported"),
+        ({"repositories": [_entry()], "mcp": [{"server": "atlassian"}]}, "cinna_manifest_invalid"),
+    ],
+    ids=["schema-2", "schema-missing"],
+)
+def test_manifest_with_a_bad_schema_declares_no_needs(tmp_path: Path, manifest: dict, code: str) -> None:
+    _put(tmp_path, {_CINNA: manifest, **_MCP_SERVERS})
+    a = analyse_plugin_tree(tmp_path, {"name": "p"}, "claude")
+    assert a.components["repositories"] == [] and a.components["mcp"] == []
+    assert [w["code"] for w in a.components["warnings"]] == [code]
+
+
+def test_unreadable_manifest_and_missing_manifest_declare_no_needs(tmp_path: Path) -> None:
+    _put(tmp_path / "bad", {_CINNA: "{not json", "commands/go.md": "# go"})
+    a = analyse_plugin_tree(tmp_path / "bad", {"name": "p"}, "claude")
+    assert a.components["repositories"] == [] and a.components["mcp"] == []
+    assert [w["code"] for w in a.components["warnings"]] == ["cinna_manifest_invalid"]
+
+    _put(tmp_path / "none", {"commands/go.md": "# go"})
+    a = analyse_plugin_tree(tmp_path / "none", {"name": "p"}, "claude")
+    assert a.components["repositories"] == [] and a.components["mcp"] == []
+    assert a.components["warnings"] == [] and a.components["has_cinna_manifest"] is False
+
+
+def test_manifests_without_the_new_keys_are_unchanged_plus_two_empty_arrays(tmp_path: Path) -> None:
+    """Plan §G regression: credentials, warnings and every other key as before."""
+    slots, warnings = _cinna_slots(tmp_path / "ok", [_token_slot(description="GitHub token")])
+    assert warnings == []
+    assert slots == [
+        {"slot": "api.example.com", "type": "api_token",
+         "description": "GitHub token", "source": "plugin"}
+    ]
+    a = analyse_plugin_tree(tmp_path / "ok", {"name": "p"}, "claude")
+    assert a.components == {
+        "skills": [], "commands": [], "agents": [], "hooks": None,
+        "mcp_servers": [], "lsp_servers": [],
+        "credentials": slots, "repositories": [], "mcp": [],
+        "has_cinna_manifest": True, "warnings": [], "manifest_version": None,
+    }
+
+    bad_slots, bad_warnings = _cinna_slots(tmp_path / "bad", [{"slot": "x y", "type": "api_token"}])
+    assert bad_slots == []
+    assert [w["code"] for w in bad_warnings] == ["cinna_manifest_invalid"]
+
+
+def test_stored_components_always_carry_both_needs_keys_even_when_analysis_fails(
+    tmp_path: Path,
+) -> None:
+    _put(tmp_path / "esc", {".claude-plugin/plugin.json": {"commands": "../outside"}})
+    unsafe = analyse_plugin_tree(tmp_path / "esc", {"name": "p"}, "claude")
+    assert unsafe.reason == "unsafe_path"
+
+    _put(tmp_path / "big", {"commands/x.md": "x"})
+    with open(tmp_path / "big" / "big.bin", "wb") as fh:
+        fh.truncate(DEFAULT_MAX_TOTAL_BYTES + 1)
+    too_large = analyse_plugin_tree(tmp_path / "big", {"name": "p"}, "claude")
+    assert too_large.reason == "too_large"
+
+    _put(tmp_path / "empty", {"README.md": "x"})
+    empty = analyse_plugin_tree(tmp_path / "empty", {"name": "p"}, "claude")
+    for a in (unsafe, too_large, empty):
+        assert a.components["repositories"] == [], a.reason
+        assert a.components["mcp"] == [], a.reason

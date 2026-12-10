@@ -630,6 +630,23 @@ def make_components_pre_feature(db: Session, plugin_id: str) -> None:
     db.commit()
 
 
+def make_components_pre_needs(db: Session, plugin_id: str) -> None:
+    """Drop only the ``repositories`` and ``mcp`` keys from a row's ``components``.
+
+    A documented DB seam: rows analysed before plugin requirements existed
+    carry credentials, ``has_cinna_manifest`` and ``warnings`` but not the two
+    new arrays, and no endpoint can produce such a row any more. Everything
+    else in ``components`` is left as the sync wrote it.
+    """
+    row = _plugin_row(db, plugin_id)
+    components = dict(row.components or {})
+    for key in ("repositories", "mcp"):
+        components.pop(key, None)
+    row.components = components
+    db.add(row)
+    db.commit()
+
+
 def make_components_pre_manifest_version(db: Session, plugin_id: str) -> None:
     """Make a claude row look analysed before the plugin manifest's version was read.
 

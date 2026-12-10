@@ -453,10 +453,34 @@ class PluginCredentialSlot(SQLModel):
     fields: Optional[list[SlotField]] = None
 
 
+class PluginRepositoryNeed(SQLModel):
+    """One repository a plugin works with (``.cinna-plugin/plugin.json``)."""
+
+    role: str
+    #: ``None``: the user chooses the repository.
+    url: Optional[str] = None
+    #: Suggested account; only with ``url: None``.
+    owner: Optional[str] = None
+    access: Literal["read", "write"] = "read"
+    description: Optional[str] = None
+
+
+class PluginMcpNeed(SQLModel):
+    """One of the plugin's own MCP servers it can't work without."""
+
+    server: str
+    description: Optional[str] = None
+    transport: Literal["stdio", "http", "sse"]
+    #: ``None`` for a local server, or a url that is not plain literal https.
+    url: Optional[str] = None
+    auth: Literal["none", "oauth", "bearer", "env"]
+
+
 class PluginComponentWarning(SQLModel):
     """A problem found while reading a plugin that did not fail the entry.
 
     Codes: ``cinna_manifest_invalid``, ``cinna_manifest_schema_unsupported``,
+    ``cinna_repository_invalid``, ``cinna_mcp_invalid``,
     ``skill_credentials_invalid``.
     """
 
@@ -475,6 +499,8 @@ class PluginComponents(SQLModel):
     lsp_servers: list[str] = Field(default_factory=list)
     #: Declared slots, not deduped (``merged_credential_slots`` merges them).
     credentials: list[PluginCredentialSlot] = Field(default_factory=list)
+    repositories: list[PluginRepositoryNeed] = Field(default_factory=list)
+    mcp: list[PluginMcpNeed] = Field(default_factory=list)
     has_cinna_manifest: bool = False
     warnings: list[PluginComponentWarning] = Field(default_factory=list)
 

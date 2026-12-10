@@ -16,6 +16,10 @@ Scenarios:
   3. A skills-format entry carries its SKILL.md slots.
   4. An external entry analysed before this feature (no ``credentials`` key,
      sha unchanged) is re-queued by one sync and gains its slots.
+  5. Plugin requirements (docs/plans/plugin-requirements.md §3.1, T2): an
+     external row with a Cinna manifest but without ``repositories`` / ``mcp``
+     is re-fetched by one sync (pinned sha and ref-tracking), then not again;
+     a row without a Cinna manifest is never re-fetched for it.
 """
 import json
 import uuid
@@ -29,6 +33,7 @@ from tests.utils.llm_plugin import (
     entries_by_name,
     list_marketplace_entries,
     make_components_pre_feature,
+    make_components_pre_needs,
     stubbed_plugin_fetch,
     sync_marketplace,
 )
@@ -314,3 +319,139 @@ def test_manifest_credentials_null_warns_and_absent_key_is_valid(
     assert rows["nokey"]["components"]["credentials"] == []
     assert rows["nokey"]["components"]["has_cinna_manifest"] is True
     assert _codes(rows["nokey"]) == []
+
+
+def _needs_manifest() -> str:
+    return json.dumps(
+        {
+            "schema": 1,
+            "repositories": [{"role": "specs", "url": "https://github.com/acme/specs"}],
+        }
+    )
+
+
+def _external_entry(url: str, **source) -> dict:
+    return {
+        "name": "ext",
+        "description": "ext plugin",
+        "source": {"source": "url", "url": url, **source},
+    }
+
+
+def test_row_without_the_needs_keys_is_reanalysed_once_when_it_has_a_cinna_manifest(
+    client: TestClient, superuser_token_headers: dict[str, str], db: Session
+) -> None:
+    """
+    Pinned sha, Cinna manifest declaring a repository:
+      1. First sync fetches once and stores the repository need; an unchanged
+         re-sync does not fetch
+      2. The row is rewritten without repositories / mcp (DB seam; credentials,
+         has_cinna_manifest and warnings stay)
+      3. One sync fetches it again and the need is back
+      4. The next sync does not fetch again
+    """
+    su = superuser_token_headers
+    ext_url = f"https://github.com/acme/needs-{uuid.uuid4().hex[:8]}.git"
+    entry = _external_entry(ext_url, sha="2" * 40)
+    tree = {"commands/go.md": "# go\n", ".cinna-plugin/plugin.json": _needs_manifest()}
+    market = create_marketplace(
+        client, su, url=f"https://github.com/example/needs-{uuid.uuid4().hex[:8]}.git"
+    )
+    expected = [
+        {"role": "specs", "url": "https://github.com/acme/specs", "owner": None,
+         "access": "read", "description": None}
+    ]
+
+    # ── Phase 1: first sync, unchanged re-sync ────────────────────────
+    with stubbed_plugin_fetch({ext_url: tree}) as fetch:
+        sync_marketplace(client, su, market["id"], populate=claude_repo([entry]))
+        row = _rows(client, su, market["id"])["ext"]
+        assert row["snapshot_status"] == "ready", row
+        assert row["components"]["repositories"] == expected
+        assert row["components"]["mcp"] == []
+        sha_before = row["archive_sha256"]
+        assert sha_before
+        assert len(fetch.fetch_calls) == 1
+        sync_marketplace(client, su, market["id"], populate=claude_repo([entry]))
+        assert len(fetch.fetch_calls) == 1
+
+    # ── Phase 2: pre-needs components ─────────────────────────────────
+    make_components_pre_needs(db, row["id"])
+    comps = _rows(client, su, market["id"])["ext"]["components"]
+    assert comps["has_cinna_manifest"] is True
+    assert comps["repositories"] == [] and comps["mcp"] == []  # model defaults
+
+    # ── Phase 3: one sync re-fetches it ───────────────────────────────
+    with stubbed_plugin_fetch({ext_url: tree}) as fetch:
+        sync_marketplace(client, su, market["id"], populate=claude_repo([entry]))
+        assert len(fetch.fetch_calls) == 1
+        row = _rows(client, su, market["id"])["ext"]
+        assert row["snapshot_status"] == "ready"
+        assert row["components"]["repositories"] == expected
+        assert row["archive_sha256"] == sha_before
+
+        # ── Phase 4: and not again ────────────────────────────────────
+        sync_marketplace(client, su, market["id"], populate=claude_repo([entry]))
+        assert len(fetch.fetch_calls) == 1
+
+
+def test_row_without_a_cinna_manifest_is_not_refetched_for_the_needs_keys(
+    client: TestClient, superuser_token_headers: dict[str, str], db: Session
+) -> None:
+    """A tree with no .cinna-plugin/plugin.json has nothing to re-read: no fetch."""
+    su = superuser_token_headers
+    ext_url = f"https://github.com/acme/plain-{uuid.uuid4().hex[:8]}.git"
+    entry = _external_entry(ext_url, sha="3" * 40)
+    tree = {"commands/go.md": "# go\n"}
+    market = create_marketplace(
+        client, su, url=f"https://github.com/example/plain-{uuid.uuid4().hex[:8]}.git"
+    )
+
+    with stubbed_plugin_fetch({ext_url: tree}) as fetch:
+        sync_marketplace(client, su, market["id"], populate=claude_repo([entry]))
+        row = _rows(client, su, market["id"])["ext"]
+        assert row["snapshot_status"] == "ready", row
+        assert row["components"]["has_cinna_manifest"] is False
+        assert len(fetch.fetch_calls) == 1
+
+        make_components_pre_needs(db, row["id"])
+        sync_marketplace(client, su, market["id"], populate=claude_repo([entry]))
+        assert len(fetch.fetch_calls) == 1
+        again = _rows(client, su, market["id"])["ext"]
+        assert again["snapshot_status"] == "ready"
+        assert again["components"]["repositories"] == []
+
+
+def test_ref_tracking_row_without_the_needs_keys_is_refetched_once(
+    client: TestClient, superuser_token_headers: dict[str, str], db: Session
+) -> None:
+    """
+    Ref-tracking entry (no sha): the same remote commit is normally "unchanged"
+    (ls-remote only). A row lacking the needs keys is fetched once, then settles.
+    """
+    su = superuser_token_headers
+    ext_url = f"https://github.com/acme/track-{uuid.uuid4().hex[:8]}.git"
+    entry = _external_entry(ext_url, ref="main")
+    tree = {"commands/go.md": "# go\n", ".cinna-plugin/plugin.json": _needs_manifest()}
+    market = create_marketplace(
+        client, su, url=f"https://github.com/example/track-{uuid.uuid4().hex[:8]}.git"
+    )
+
+    with stubbed_plugin_fetch({ext_url: tree}, commits_by_url={ext_url: "a" * 40}) as fetch:
+        sync_marketplace(client, su, market["id"], populate=claude_repo([entry]))
+        row = _rows(client, su, market["id"])["ext"]
+        assert row["snapshot_status"] == "ready", row
+        assert len(row["components"]["repositories"]) == 1
+        assert len(fetch.fetch_calls) == 1
+        sync_marketplace(client, su, market["id"], populate=claude_repo([entry]))
+        assert len(fetch.fetch_calls) == 1  # unchanged commit: no fetch
+
+        make_components_pre_needs(db, row["id"])
+        sync_marketplace(client, su, market["id"], populate=claude_repo([entry]))
+        assert len(fetch.fetch_calls) == 2
+        row = _rows(client, su, market["id"])["ext"]
+        assert row["snapshot_status"] == "ready"
+        assert len(row["components"]["repositories"]) == 1
+
+        sync_marketplace(client, su, market["id"], populate=claude_repo([entry]))
+        assert len(fetch.fetch_calls) == 2

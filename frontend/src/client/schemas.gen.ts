@@ -25354,6 +25354,20 @@ export const DirectoryRequiresSchema = {
             },
             type: 'array',
             title: 'Credentials'
+        },
+        repositories: {
+            items: {
+                '$ref': '#/components/schemas/PluginRepositoryNeed'
+            },
+            type: 'array',
+            title: 'Repositories'
+        },
+        mcp: {
+            items: {
+                '$ref': '#/components/schemas/PluginMcpNeed'
+            },
+            type: 'array',
+            title: 'Mcp'
         }
     },
     type: 'object',
@@ -36432,6 +36446,7 @@ export const PluginComponentWarningSchema = {
     description: `A problem found while reading a plugin that did not fail the entry.
 
 Codes: \`\`cinna_manifest_invalid\`\`, \`\`cinna_manifest_schema_unsupported\`\`,
+\`\`cinna_repository_invalid\`\`, \`\`cinna_mcp_invalid\`\`,
 \`\`skill_credentials_invalid\`\`.`
 } as const;
 
@@ -36488,6 +36503,20 @@ export const PluginComponentsSchema = {
             },
             type: 'array',
             title: 'Credentials'
+        },
+        repositories: {
+            items: {
+                '$ref': '#/components/schemas/PluginRepositoryNeed'
+            },
+            type: 'array',
+            title: 'Repositories'
+        },
+        mcp: {
+            items: {
+                '$ref': '#/components/schemas/PluginMcpNeed'
+            },
+            type: 'array',
+            title: 'Mcp'
         },
         has_cinna_manifest: {
             type: 'boolean',
@@ -36712,6 +36741,51 @@ export const PluginMcpEnvSchema = {
     description: 'One environment value an MCP server needs from the user.'
 } as const;
 
+export const PluginMcpNeedSchema = {
+    properties: {
+        server: {
+            type: 'string',
+            title: 'Server'
+        },
+        description: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Description'
+        },
+        transport: {
+            type: 'string',
+            enum: ['stdio', 'http', 'sse'],
+            title: 'Transport'
+        },
+        url: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Url'
+        },
+        auth: {
+            type: 'string',
+            enum: ['none', 'oauth', 'bearer', 'env'],
+            title: 'Auth'
+        }
+    },
+    type: 'object',
+    required: ['server', 'transport', 'auth'],
+    title: 'PluginMcpNeed',
+    description: "One of the plugin's own MCP servers it can't work without."
+} as const;
+
 export const PluginMcpServerSchema = {
     properties: {
         name: {
@@ -36750,6 +36824,58 @@ export const PluginMcpServerSchema = {
     required: ['name', 'transport'],
     title: 'PluginMcpServer',
     description: 'One MCP server a plugin snapshot declares.'
+} as const;
+
+export const PluginRepositoryNeedSchema = {
+    properties: {
+        role: {
+            type: 'string',
+            title: 'Role'
+        },
+        url: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Url'
+        },
+        owner: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Owner'
+        },
+        access: {
+            type: 'string',
+            enum: ['read', 'write'],
+            title: 'Access',
+            default: 'read'
+        },
+        description: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Description'
+        }
+    },
+    type: 'object',
+    required: ['role'],
+    title: 'PluginRepositoryNeed',
+    description: 'One repository a plugin works with (``.cinna-plugin/plugin.json``).'
 } as const;
 
 export const PluginSkillComponentSchema = {

@@ -107,6 +107,18 @@ def _analyse_and_stage(
 # =============================================================================
 
 
+def _needs_reanalysis(components: dict | None) -> bool:
+    """Whether a stored analysis predates something the analyser reads now.
+
+    Credential slots concern every plugin; repositories and MCP needs only
+    one with a Cinna manifest, so the others are not fetched again.
+    """
+    components = components or {}
+    return "credentials" not in components or (
+        bool(components.get("has_cinna_manifest")) and "repositories" not in components
+    )
+
+
 class PluginSnapshotPlanner:
     @staticmethod
     def plan(
@@ -229,12 +241,12 @@ class PluginSnapshotPlanner:
             # config, which this sync updates.
             return
         if src.sha and same_source and existing.snapshot_commit == src.sha:
-            # A row analysed before credential slots were read has no
-            # ``credentials`` key: re-queue it once so the slots appear.
+            # A row analysed before something was read off the plugin lacks
+            # its key: re-queue it once so the data appears.
             if (
                 existing.snapshot_status == "ready"
                 and existing.archive_sha256
-                and "credentials" in (existing.components or {})
+                and not _needs_reanalysis(existing.components)
                 and not version_unread
                 and MarketplaceSkillSnapshots.existing_archive(
                     existing.marketplace_id, existing.id, existing.archive_sha256
@@ -258,11 +270,10 @@ class PluginSnapshotPlanner:
         if not same_source or version_unread or (
             existing is not None
             and existing.snapshot_status == "ready"
-            and "credentials" not in (existing.components or {})
+            and _needs_reanalysis(existing.components)
         ):
-            # The kept commit describes another source, or the row predates
-            # credential slots or the manifest version and must be
-            # re-analysed: the worker must not short-circuit on the commit.
+            # The kept commit describes another source, or the stored analysis
+            # is out of date: the worker must not short-circuit on the commit.
             entry["snapshot_commit"] = None
 
 

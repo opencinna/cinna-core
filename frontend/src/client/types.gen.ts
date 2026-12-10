@@ -5867,6 +5867,8 @@ export type source3 = 'core-catalog' | 'core-marketplace' | 'core-mcp-directory'
 
 export type DirectoryRequires = {
     credentials?: Array<SkillCredentialRequirementPublic>;
+    repositories?: Array<PluginRepositoryNeed>;
+    mcp?: Array<PluginMcpNeed>;
 };
 
 /**
@@ -8584,6 +8586,8 @@ export type PluginComponents = {
     mcp_servers?: Array<PluginMcpServer>;
     lsp_servers?: Array<(string)>;
     credentials?: Array<PluginCredentialSlot>;
+    repositories?: Array<PluginRepositoryNeed>;
+    mcp?: Array<PluginMcpNeed>;
     has_cinna_manifest?: boolean;
     warnings?: Array<PluginComponentWarning>;
 };
@@ -8592,6 +8596,7 @@ export type PluginComponents = {
  * A problem found while reading a plugin that did not fail the entry.
  *
  * Codes: ``cinna_manifest_invalid``, ``cinna_manifest_schema_unsupported``,
+ * ``cinna_repository_invalid``, ``cinna_mcp_invalid``,
  * ``skill_credentials_invalid``.
  */
 export type PluginComponentWarning = {
@@ -8665,6 +8670,17 @@ export type PluginMcpEnv = {
 };
 
 /**
+ * One of the plugin's own MCP servers it can't work without.
+ */
+export type PluginMcpNeed = {
+    server: string;
+    description?: (string | null);
+    transport: 'stdio' | 'http' | 'sse';
+    url?: (string | null);
+    auth: 'none' | 'oauth' | 'bearer' | 'env';
+};
+
+/**
  * One MCP server a plugin snapshot declares.
  */
 export type PluginMcpServer = {
@@ -8674,6 +8690,19 @@ export type PluginMcpServer = {
     auth?: string;
     env?: Array<PluginMcpEnv>;
 };
+
+/**
+ * One repository a plugin works with (``.cinna-plugin/plugin.json``).
+ */
+export type PluginRepositoryNeed = {
+    role: string;
+    url?: (string | null);
+    owner?: (string | null);
+    access?: 'read' | 'write';
+    description?: (string | null);
+};
+
+export type access4 = 'read' | 'write';
 
 /**
  * One skill folder a plugin snapshot ships.

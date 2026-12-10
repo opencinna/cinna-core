@@ -958,6 +958,8 @@ class LLMPluginService:
                 "credentials": credential_slots(
                     skill.get("credentials") or [], f"skill:{skill_name}"
                 ),
+                "repositories": [],
+                "mcp": [],
                 "has_cinna_manifest": False,
                 "warnings": [],
             },

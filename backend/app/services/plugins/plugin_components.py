@@ -29,6 +29,7 @@ from app.services.agents.skill_manifest import (
 )
 from app.services.plugins.llm_plugin_service import LLMPluginService
 from app.services.plugins.plugin_credential_slots import credential_slots
+from app.services.plugins.plugin_needs import parse_mcp_needs, parse_repositories
 
 logger = logging.getLogger(__name__)
 
@@ -82,6 +83,9 @@ def empty_components() -> dict[str, Any]:
         # Declared credential slots, plugin manifest first, then skills in
         # component order. Not deduped: ``merged_credential_slots`` does that.
         "credentials": [],
+        # Repositories and MCP servers ``.cinna-plugin/plugin.json`` asks for.
+        "repositories": [],
+        "mcp": [],
         "has_cinna_manifest": False,
         "warnings": [],
     }
@@ -358,45 +362,55 @@ def _skills(
     return components, credentials, warnings
 
 
+@dataclass
+class _CinnaManifest:
+    credentials: list[dict[str, Any]] = field(default_factory=list)
+    repositories: list[dict[str, Any]] = field(default_factory=list)
+    mcp: list[dict[str, Any]] = field(default_factory=list)
+    warnings: list[dict[str, str]] = field(default_factory=list)
+    present: bool = True
+
+
 def _cinna_manifest(
-    root: Path,
-) -> tuple[list[dict[str, Any]], list[dict[str, str]], bool]:
-    """``(credential slots, warnings, present)`` of ``.cinna-plugin/plugin.json``.
+    root: Path, mcp_servers: dict[str, dict[str, Any]]
+) -> _CinnaManifest:
+    """What ``.cinna-plugin/plugin.json`` declares.
 
     An absent file declares nothing. An invalid file, or one with a newer
     ``schema``, declares nothing and yields a warning; it never fails the
-    entry. Top-level keys other than ``schema`` and ``credentials`` are
-    reserved and ignored.
+    entry. ``credentials``, ``repositories`` and ``mcp`` are read
+    independently: a problem in one leaves the others alone. Other top-level
+    keys are reserved and ignored. ``mcp_servers`` is every MCP server the
+    plugin defines, which ``mcp`` entries must name.
     """
     path = root.joinpath(*CINNA_MANIFEST_PATH)
     if not path.exists():
-        return [], [], False
+        return _CinnaManifest(present=False)
+
+    def invalid(message: str, code: str = "cinna_manifest_invalid") -> _CinnaManifest:
+        return _CinnaManifest(warnings=[_warning(code, message)])
+
     data = _read_json(path)
     if not isinstance(data, dict):
-        return [], [_warning(
-            "cinna_manifest_invalid",
-            ".cinna-plugin/plugin.json is not a readable JSON object",
-        )], True
+        return invalid(".cinna-plugin/plugin.json is not a readable JSON object")
     schema = data.get("schema")
     if not isinstance(schema, int) or isinstance(schema, bool):
-        return [], [_warning(
-            "cinna_manifest_invalid",
-            ".cinna-plugin/plugin.json needs an integer 'schema'",
-        )], True
+        return invalid(".cinna-plugin/plugin.json needs an integer 'schema'")
     if schema > CINNA_MANIFEST_SCHEMA:
         logger.info(
             "Ignoring %s: schema %s is newer than %s", path, schema, CINNA_MANIFEST_SCHEMA
         )
-        return [], [_warning(
-            "cinna_manifest_schema_unsupported",
+        return invalid(
             f".cinna-plugin/plugin.json schema {schema} is not supported "
             f"(this server reads schema {CINNA_MANIFEST_SCHEMA})",
-        )], True
+            code="cinna_manifest_schema_unsupported",
+        )
     if schema < CINNA_MANIFEST_SCHEMA:
-        return [], [_warning(
-            "cinna_manifest_invalid",
-            f".cinna-plugin/plugin.json schema must be {CINNA_MANIFEST_SCHEMA}",
-        )], True
+        return invalid(
+            f".cinna-plugin/plugin.json schema must be {CINNA_MANIFEST_SCHEMA}"
+        )
+
+    found = _CinnaManifest()
     # The kit schema types ``credentials`` as an array, so a present ``null``
     # is invalid here even though the shared parser (skill frontmatter) takes it.
     if "credentials" in data and data["credentials"] is None:
@@ -407,11 +421,19 @@ def _cinna_manifest(
             data.get("credentials"), structured=True
         )
     if problem is not None:
-        return [], [_warning(
+        found.warnings.append(_warning(
             "cinna_manifest_invalid",
             f"The credentials in .cinna-plugin/plugin.json are invalid: {problem}",
-        )], True
-    return credential_slots(declarations, "plugin"), [], True
+        ))
+    else:
+        found.credentials = credential_slots(declarations, "plugin")
+    if "repositories" in data:
+        found.repositories, messages = parse_repositories(data["repositories"])
+        found.warnings += [_warning("cinna_repository_invalid", m) for m in messages]
+    if "mcp" in data:
+        found.mcp, messages = parse_mcp_needs(data["mcp"], mcp_servers, _mcp_server)
+        found.warnings += [_warning("cinna_mcp_invalid", m) for m in messages]
+    return found
 
 
 def _md_component(
@@ -637,10 +659,14 @@ def analyse_plugin_tree(
             components[MANIFEST_VERSION_KEY] = _claude_manifest_version(root)
         skills, skill_slots, skill_warnings = _skills(root, declared["skills"], name)
         components["skills"] = skills
-        plugin_slots, manifest_warnings, has_cinna = _cinna_manifest(root)
-        components["credentials"] = plugin_slots + skill_slots
-        components["has_cinna_manifest"] = has_cinna
-        components["warnings"] = manifest_warnings + skill_warnings
+        # Before the Cinna manifest: its ``mcp`` entries name these servers.
+        mcp = _collect_servers(root, ".mcp.json", declared["mcpServers"], name)
+        cinna = _cinna_manifest(root, mcp)
+        components["credentials"] = cinna.credentials + skill_slots
+        components["repositories"] = cinna.repositories
+        components["mcp"] = cinna.mcp
+        components["has_cinna_manifest"] = cinna.present
+        components["warnings"] = cinna.warnings + skill_warnings
         command_files = _md_component(
             root, "commands", declared["commands"], name, recursive=True
         )
@@ -650,7 +676,6 @@ def analyse_plugin_tree(
         components["commands"] = sorted({n for n, _ in command_files})
         components["agents"] = sorted({n for n, _ in agent_files})
         components["hooks"] = _hooks(root, declared["hooks"], name)
-        mcp = _collect_servers(root, ".mcp.json", declared["mcpServers"], name)
         components["mcp_servers"] = [
             _mcp_server(server_name, config) for server_name, config in sorted(mcp.items())
         ]

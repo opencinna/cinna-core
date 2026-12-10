@@ -585,7 +585,9 @@ from .plugins.llm_plugin import (
     PluginCredentialSlot,
     PluginHooksComponent,
     PluginMcpEnv,
+    PluginMcpNeed,
     PluginMcpServer,
+    PluginRepositoryNeed,
     PluginSkillComponent,
     PluginSnapshotRetryPublic,
     PluginSkillSummary,
@@ -1727,6 +1729,8 @@ __all__ = [
     "PluginComponents",
     "PluginComponentWarning",
     "PluginCredentialSlot",
+    "PluginMcpNeed",
+    "PluginRepositoryNeed",
     # Addons directory + MCP directory
     "McpDirectoryEntry",
     "McpDirectoryEntryCreate",
