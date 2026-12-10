@@ -1,4 +1,8 @@
-import { useMutation, useQueryClient } from "@tanstack/react-query"
+import {
+  useIsMutating,
+  useMutation,
+  useQueryClient,
+} from "@tanstack/react-query"
 
 import { LlmPluginsService } from "@/client"
 import useCustomToast from "@/hooks/useCustomToast"
@@ -9,6 +13,25 @@ import useCustomToast from "@/hooks/useCustomToast"
  */
 export const marketplaceEntriesKey = (marketplaceId: string) =>
   ["marketplace-entries", marketplaceId] as const
+
+/** Mutation keys, so a list row can read a write in flight on its marketplace. */
+export const marketplaceSyncKey = (marketplaceId: string) =>
+  ["marketplace-sync", marketplaceId] as const
+export const marketplaceDeleteKey = (marketplaceId: string) =>
+  ["marketplace-delete", marketplaceId] as const
+
+/** The write in flight on a marketplace, named for the row's spinner. */
+export function useMarketplaceRowPending(marketplaceId: string): string | null {
+  const deleting = useIsMutating({
+    mutationKey: marketplaceDeleteKey(marketplaceId),
+  })
+  const syncing = useIsMutating({
+    mutationKey: marketplaceSyncKey(marketplaceId),
+  })
+  if (deleting > 0) return "Deleting…"
+  if (syncing > 0) return "Syncing…"
+  return null
+}
 
 /**
  * "Sync this marketplace" — the one mutation, for all three places that offer
@@ -41,6 +64,7 @@ export function useMarketplaceSync(marketplaceId: string) {
   const { showSuccessToast, showErrorToast } = useCustomToast()
 
   return useMutation({
+    mutationKey: marketplaceSyncKey(marketplaceId),
     mutationFn: () => LlmPluginsService.syncMarketplace({ marketplaceId }),
     onSuccess: () => {
       showSuccessToast("Marketplace synced successfully")

@@ -125,7 +125,7 @@ export function AdminCatalogTable() {
         columns={columns}
         data={rows}
         getRowId={(item) => item.uuid}
-        // One of four tables on the Catalog tab, so it opens short.
+        // The one table among the Catalog tab's cards, so it opens short.
         initialPageSize={EMBEDDED_PAGE_SIZE}
         emptyState={
           <TableEmptyBlock text="No items match.">

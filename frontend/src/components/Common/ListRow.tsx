@@ -247,3 +247,29 @@ export function RowInfo({ facts }: RowInfoProps) {
     </Tooltip>
   )
 }
+
+/**
+ * Whether a click on a row's wrapper is a click on the row itself, for a row
+ * whose title is already the real control and whose wrapper adds the click as
+ * an enhancement (§2 "Rows that open Details"). A click that started on a
+ * link or button inside the row (the title, the `⋯` trigger) is that
+ * control's, and a click inside a portal the row rendered (a menu, a dialog)
+ * bubbles through React but is not inside the row's DOM.
+ */
+export function isRowBackgroundClick(event: {
+  currentTarget: EventTarget
+  target: EventTarget
+  metaKey?: boolean
+  ctrlKey?: boolean
+  shiftKey?: boolean
+  altKey?: boolean
+}): boolean {
+  // A modified click is the browser's (new tab, range select), not ours.
+  if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) {
+    return false
+  }
+  const target = event.target
+  if (!(target instanceof Element)) return false
+  if (!(event.currentTarget as Element).contains(target)) return false
+  return target.closest("a,button") === null
+}

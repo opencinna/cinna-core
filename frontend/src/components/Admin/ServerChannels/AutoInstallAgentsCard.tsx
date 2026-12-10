@@ -136,11 +136,13 @@ export function AutoInstallAgentsCard() {
           </CardTitle>
           <Button
             size="sm"
+            className="shrink-0"
+            aria-label="Add bundle"
             onClick={() => setAddOpen(true)}
             disabled={catalogError || addable.length === 0}
           >
             <Plus className="mr-1 h-4 w-4" />
-            Add bundle
+            Add
           </Button>
         </div>
         <CardDescription>{AUTO_INSTALL_AGENTS_DESCRIPTION}</CardDescription>

@@ -1,16 +1,9 @@
 import { useMutation, useQueryClient } from "@tanstack/react-query"
 import { useNavigate } from "@tanstack/react-router"
-import { EllipsisVertical, RefreshCw, Trash, Eye } from "lucide-react"
+import { EllipsisVertical, Eye, RefreshCw, Trash } from "lucide-react"
 import { useState } from "react"
 
 import { type LLMPluginMarketplacePublic, LlmPluginsService } from "@/client"
-import { Button } from "@/components/ui/button"
-import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuItem,
-  DropdownMenuTrigger,
-} from "@/components/ui/dropdown-menu"
 import {
   AlertDialog,
   AlertDialogAction,
@@ -21,14 +14,26 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog"
+import { Button } from "@/components/ui/button"
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu"
 import useCustomToast from "@/hooks/useCustomToast"
-import { useMarketplaceSync } from "@/hooks/useMarketplaceSync"
+import {
+  marketplaceDeleteKey,
+  useMarketplaceSync,
+} from "@/hooks/useMarketplaceSync"
 
 interface MarketplaceActionsMenuProps {
   marketplace: LLMPluginMarketplacePublic
 }
 
-export function MarketplaceActionsMenu({ marketplace }: MarketplaceActionsMenuProps) {
+export function MarketplaceActionsMenu({
+  marketplace,
+}: MarketplaceActionsMenuProps) {
   const [isDeleteDialogOpen, setIsDeleteDialogOpen] = useState(false)
   const queryClient = useQueryClient()
   const navigate = useNavigate()
@@ -40,7 +45,9 @@ export function MarketplaceActionsMenu({ marketplace }: MarketplaceActionsMenuPr
   const syncMutation = useMarketplaceSync(marketplace.id)
 
   const deleteMutation = useMutation({
-    mutationFn: () => LlmPluginsService.deleteMarketplace({ marketplaceId: marketplace.id }),
+    mutationKey: marketplaceDeleteKey(marketplace.id),
+    mutationFn: () =>
+      LlmPluginsService.deleteMarketplace({ marketplaceId: marketplace.id }),
     onSuccess: () => {
       showSuccessToast("Marketplace deleted successfully")
       queryClient.invalidateQueries({ queryKey: ["marketplaces"] })
@@ -75,7 +82,9 @@ export function MarketplaceActionsMenu({ marketplace }: MarketplaceActionsMenuPr
             onClick={() => syncMutation.mutate()}
             disabled={syncMutation.isPending}
           >
-            <RefreshCw className={`mr-2 h-4 w-4 ${syncMutation.isPending ? "animate-spin" : ""}`} />
+            <RefreshCw
+              className={`mr-2 h-4 w-4 ${syncMutation.isPending ? "animate-spin" : ""}`}
+            />
             {syncMutation.isPending ? "Syncing..." : "Sync Now"}
           </DropdownMenuItem>
           <DropdownMenuItem
@@ -88,12 +97,17 @@ export function MarketplaceActionsMenu({ marketplace }: MarketplaceActionsMenuPr
         </DropdownMenuContent>
       </DropdownMenu>
 
-      <AlertDialog open={isDeleteDialogOpen} onOpenChange={setIsDeleteDialogOpen}>
+      <AlertDialog
+        open={isDeleteDialogOpen}
+        onOpenChange={setIsDeleteDialogOpen}
+      >
         <AlertDialogContent>
           <AlertDialogHeader>
             <AlertDialogTitle>Delete Marketplace</AlertDialogTitle>
             <AlertDialogDescription>
-              Are you sure you want to delete "{marketplace.name}"? This will also remove all associated plugins and agent links. This action cannot be undone.
+              Are you sure you want to delete "{marketplace.name}"? This will
+              also remove all associated plugins and agent links. This action
+              cannot be undone.
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>

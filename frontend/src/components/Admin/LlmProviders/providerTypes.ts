@@ -90,7 +90,7 @@ export const MANAGED_CREDENTIALS_QUERY_PREFIX = [
  * React Query key for the connected **providers** (`/admin/ai-providers`).
  *
  * Read by the Providers tab, the create/edit surfaces, the invite wizard's
- * provisioning step and the Access tab's Company AI providers card. Every
+ * provisioning step and the Credentials tab's Company AI providers card. Every
  * provider mutation invalidates this *and* `MANAGED_CREDENTIALS_QUERY_PREFIX`:
  * a policy edit re-applies to the members of the credential the provider owns,
  * so the managed list is stale too.

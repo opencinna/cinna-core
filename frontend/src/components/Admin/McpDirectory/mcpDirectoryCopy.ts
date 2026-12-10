@@ -1,4 +1,14 @@
+import {
+  Globe,
+  KeyRound,
+  type LucideIcon,
+  Radio,
+  Terminal,
+  Variable,
+} from "lucide-react"
+
 import type { McpDirectoryEntryPublic } from "@/client"
+import { OAUTH_APP_ICON } from "@/components/Credentials/credentialTypes"
 import type { McpAuth, McpRegistry, McpTransport } from "./mcpEntryDraft"
 
 /** Own-key lookup, so a code like `constructor` cannot match a prototype key. */
@@ -28,6 +38,13 @@ export const TRANSPORT_COPY: Record<
   },
 }
 
+/** One glyph per transport: the Add wizard's tiles and the directory rows. */
+export const TRANSPORT_ICON: Record<McpTransport, LucideIcon> = {
+  http: Globe,
+  sse: Radio,
+  stdio: Terminal,
+}
+
 export const TRANSPORT_ORDER: readonly McpTransport[] = ["http", "sse", "stdio"]
 
 /** Auth a remote server can ask for; stdio derives its own (`env` / `none`). */
@@ -48,6 +65,24 @@ const AUTH_LABEL: Record<string, string> = {
 /** The Auth column's words; the raw code when the server sends a new one. */
 export function authLabel(auth: string): string {
   return lookup(AUTH_LABEL, auth) || auth
+}
+
+const AUTH_FLAG: Record<string, { icon: LucideIcon; label: string }> = {
+  oauth: { icon: OAUTH_APP_ICON, label: "Auth: OAuth" },
+  bearer: { icon: KeyRound, label: "Auth: Bearer token" },
+  env: { icon: Variable, label: "Auth: environment variables" },
+}
+
+/**
+ * The row's auth flag; `null` for `none` (a default renders nothing). A code
+ * from a newer server gets the generic key glyph and its raw word.
+ */
+export function authFlag(
+  auth: string,
+): { icon: LucideIcon; label: string } | null {
+  if (!auth || auth === "none") return null
+  if (Object.keys(AUTH_FLAG).includes(auth)) return AUTH_FLAG[auth]
+  return { icon: KeyRound, label: `Auth: ${authLabel(auth)}` }
 }
 
 export const REGISTRY_OPTIONS: readonly {
@@ -72,9 +107,9 @@ export function transportBadgeLabel(entry: McpDirectoryEntryPublic): string {
   return entry.transport
 }
 
-/** "Manual" / "opencinna" — the Source column. */
+/** Where the entry came from, as a line in the row's details. */
 export function sourceLabel(source: string): string {
-  return source === "opencinna" ? "opencinna" : "Manual"
+  return source === "opencinna" ? "Imported from opencinna" : "Added by hand"
 }
 
 const SKIPPED_REASON: Record<string, string> = {

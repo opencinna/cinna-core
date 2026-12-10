@@ -158,7 +158,7 @@ const InviteUserDialog = () => {
 
   const role = form.watch("role")
 
-  // Same key the Providers tab and the Access tab's card use, so the wizard
+  // Same key the Providers tab and the Credentials tab's card use, so the wizard
   // reads whatever those surfaces last wrote.
   //
   // It lists **providers**, not managed credentials: a manual managed

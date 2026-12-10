@@ -1,5 +1,12 @@
-import { useQueryClient } from "@tanstack/react-query"
-import { Ban, Globe, ListFilter, Plug, Plus, Terminal } from "lucide-react"
+import {
+  Ban,
+  Globe,
+  Import,
+  ListFilter,
+  Plug,
+  Plus,
+  Terminal,
+} from "lucide-react"
 import { useMemo, useRef, useState } from "react"
 import type { McpDirectoryEntryPublic } from "@/client"
 import { BanEntryDialog } from "@/components/Admin/Addons/BanEntryDialog"
@@ -7,18 +14,18 @@ import { AddMcpServerDialog } from "@/components/Admin/McpDirectory/AddMcpServer
 import { DeleteMcpServerDialog } from "@/components/Admin/McpDirectory/DeleteMcpServerDialog"
 import { EditMcpServerSheet } from "@/components/Admin/McpDirectory/EditMcpServerSheet"
 import { ImportMcpDirectoryDialog } from "@/components/Admin/McpDirectory/ImportMcpDirectoryDialog"
+import type { McpEntryActions } from "@/components/Admin/McpDirectory/McpEntryActionsMenu"
 import {
-  isRowPending,
+  entryTitleId,
+  McpEntryRow,
+} from "@/components/Admin/McpDirectory/McpEntryRow"
+import {
   useMcpDirectoryEntries,
   useSetEntryAccess,
 } from "@/components/Admin/McpDirectory/mcpDirectoryApi"
-import {
-  entryTitleId,
-  getMcpDirectoryColumns,
-} from "@/components/Admin/McpDirectory/mcpDirectoryColumns"
-import { DataTable } from "@/components/Common/DataTable"
-import { EMBEDDED_PAGE_SIZE } from "@/components/Common/DataTablePagination"
+import { CompactPager, useCompactPage } from "@/components/Common/CompactPager"
 import { FilterMenu, type FilterOption } from "@/components/Common/FilterMenu"
+import { ListRowGroup } from "@/components/Common/ListRow"
 import { QueryErrorAlert } from "@/components/Common/QueryErrorAlert"
 import {
   TableEmptyBlock,
@@ -33,6 +40,11 @@ import {
   CardTitle,
 } from "@/components/ui/card"
 import { Skeleton } from "@/components/ui/skeleton"
+import {
+  Tooltip,
+  TooltipContent,
+  TooltipTrigger,
+} from "@/components/ui/tooltip"
 import { useDialogSession } from "@/hooks/useDialogSession"
 
 type Entry = McpDirectoryEntryPublic
@@ -65,7 +77,7 @@ function PendingRows() {
   return (
     <div className="space-y-2">
       {Array.from({ length: 5 }).map((_, index) => (
-        <Skeleton key={index} className="h-[48px] w-full" />
+        <Skeleton key={index} className="h-10 w-full rounded-md" />
       ))}
     </div>
   )
@@ -74,7 +86,6 @@ function PendingRows() {
 function McpDirectoryList() {
   const entries = useMcpDirectoryEntries()
   const setAccess = useSetEntryAccess()
-  const queryClient = useQueryClient()
   const [search, setSearch] = useState("")
   const searchRef = useRef<HTMLInputElement>(null)
   const [filter, setFilter] = useState<ServerFilter>("all")
@@ -91,22 +102,21 @@ function McpDirectoryList() {
     clearSearch()
   }
 
-  const columns = useMemo(
-    () =>
-      getMcpDirectoryColumns({
-        onEdit: setEditTarget,
-        onBan: setBanTarget,
-        onDelete: setDeleteTarget,
-        onUnban: (entry) => {
-          setAccess.mutate({ entry, access: "default" })
-          // The menu trigger becomes the pending spinner; focus goes to the
-          // row's title once the menu has handed it back to the trigger.
-          setTimeout(
-            () => document.getElementById(entryTitleId(entry.id))?.focus(),
-            0,
-          )
-        },
-      }),
+  const actions = useMemo<McpEntryActions>(
+    () => ({
+      onEdit: setEditTarget,
+      onBan: setBanTarget,
+      onDelete: setDeleteTarget,
+      onUnban: (entry) => {
+        setAccess.mutate({ entry, access: "default" })
+        // The menu trigger becomes the pending spinner; focus goes to the
+        // row's title once the menu has handed it back to the trigger.
+        setTimeout(
+          () => document.getElementById(entryTitleId(entry.id))?.focus(),
+          0,
+        )
+      },
+    }),
     [setAccess.mutate],
   )
 
@@ -120,6 +130,8 @@ function McpDirectoryList() {
       ),
     [entries.data, filter, query],
   )
+  // A new filter or search starts at page 1; a refetch keeps the page.
+  const { pageItems, pager } = useCompactPage(rows, `${filter}|${query}`)
 
   if (entries.isError && entries.data === undefined) {
     return (
@@ -170,28 +182,22 @@ function McpDirectoryList() {
         />
       </div>
 
-      <DataTable
-        // A new filter or search starts at page 1; a refetch keeps the page.
-        key={`${filter}|${query}`}
-        autoResetPageIndex={false}
-        columns={columns}
-        data={rows}
-        getRowId={(entry) => entry.id}
-        tableClassName="table-fixed"
-        initialPageSize={EMBEDDED_PAGE_SIZE}
-        itemLabel="servers"
-        emptyState={
-          <TableEmptyBlock text="No servers match.">
-            <Button variant="link" size="sm" onClick={clearFilters}>
-              Clear filters
-            </Button>
-          </TableEmptyBlock>
-        }
-        onRowClick={(entry) => {
-          // A row with a write in flight is not a way into it.
-          if (!isRowPending(queryClient, entry.id)) setEditTarget(entry)
-        }}
-      />
+      {rows.length === 0 ? (
+        <TableEmptyBlock text="No servers match.">
+          <Button variant="link" size="sm" onClick={clearFilters}>
+            Clear filters
+          </Button>
+        </TableEmptyBlock>
+      ) : (
+        <div>
+          <ListRowGroup>
+            {pageItems.map((entry) => (
+              <McpEntryRow key={entry.id} entry={entry} actions={actions} />
+            ))}
+          </ListRowGroup>
+          <CompactPager {...pager} noun="servers" />
+        </div>
+      )}
 
       {editTarget && (
         <EditMcpServerSheet
@@ -250,13 +256,29 @@ export function McpDirectoryCard() {
             <Plug className="h-5 w-5" />
             MCP Directory
           </CardTitle>
+          {/* Half-width header (§2 Card header): the secondary action is an
+              icon button, the primary reads "Add" with the full phrase as
+              its accessible name — the title already names the noun. */}
           <div className="flex shrink-0 items-center gap-2">
-            <Button variant="outline" size="sm" onClick={importer.show}>
-              Import from opencinna
-            </Button>
-            <Button size="sm" onClick={add.show}>
+            <Tooltip>
+              <TooltipTrigger asChild>
+                <Button
+                  variant="outline"
+                  size="icon"
+                  className="h-8 w-8"
+                  aria-label="Import from opencinna"
+                  onClick={importer.show}
+                >
+                  <Import className="h-4 w-4" />
+                </Button>
+              </TooltipTrigger>
+              <TooltipContent side="top" className="text-xs">
+                Import from opencinna
+              </TooltipContent>
+            </Tooltip>
+            <Button size="sm" aria-label="Add MCP server" onClick={add.show}>
               <Plus className="mr-1 h-4 w-4" />
-              Add MCP server
+              Add
             </Button>
           </div>
         </div>

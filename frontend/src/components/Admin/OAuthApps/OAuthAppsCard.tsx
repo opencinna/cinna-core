@@ -1,21 +1,20 @@
-import { useQueryClient } from "@tanstack/react-query"
 import { Plus } from "lucide-react"
 import { useCallback, useMemo, useRef, useState } from "react"
 import type { OAuthAppAdminPublic } from "@/client"
 import { AddOAuthAppDialog } from "@/components/Admin/OAuthApps/AddOAuthAppDialog"
 import { DeleteOAuthAppDialog } from "@/components/Admin/OAuthApps/DeleteOAuthAppDialog"
 import { EditOAuthAppSheet } from "@/components/Admin/OAuthApps/EditOAuthAppSheet"
+import type { OAuthAppActions } from "@/components/Admin/OAuthApps/OAuthAppActionsMenu"
 import {
   appTitleId,
-  getOAuthAppColumns,
-} from "@/components/Admin/OAuthApps/oauthAppColumns"
+  OAuthAppRow,
+} from "@/components/Admin/OAuthApps/OAuthAppRow"
 import {
-  isRowPending,
   useAdminOauthApps,
   useSetOauthAppEnabled,
 } from "@/components/Admin/OAuthApps/oauthAppsApi"
-import { DataTable } from "@/components/Common/DataTable"
-import { EMBEDDED_PAGE_SIZE } from "@/components/Common/DataTablePagination"
+import { CompactPager, useCompactPage } from "@/components/Common/CompactPager"
+import { ListRowGroup } from "@/components/Common/ListRow"
 import { QueryErrorAlert } from "@/components/Common/QueryErrorAlert"
 import { OAUTH_APP_ICON } from "@/components/Credentials/credentialTypes"
 import { Button } from "@/components/ui/button"
@@ -35,7 +34,7 @@ function PendingRows() {
   return (
     <div className="space-y-2">
       {Array.from({ length: 5 }).map((_, index) => (
-        <Skeleton key={index} className="h-[48px] w-full" />
+        <Skeleton key={index} className="h-10 w-full rounded-md" />
       ))}
     </div>
   )
@@ -47,7 +46,6 @@ function OAuthAppsList({
   apps: ReturnType<typeof useAdminOauthApps>
 }) {
   const setEnabled = useSetOauthAppEnabled()
-  const queryClient = useQueryClient()
   const [editTarget, setEditTarget] = useState<App | null>(null)
   const [deleteTarget, setDeleteTarget] = useState<App | null>(null)
   const listRef = useRef<HTMLDivElement>(null)
@@ -62,15 +60,15 @@ function OAuthAppsList({
     [setEnabled.mutate],
   )
 
-  const columns = useMemo(
-    () =>
-      getOAuthAppColumns({
-        onEdit: setEditTarget,
-        onSetEnabled: toggle,
-        onDelete: setDeleteTarget,
-      }),
+  const actions = useMemo<OAuthAppActions>(
+    () => ({
+      onEdit: setEditTarget,
+      onSetEnabled: toggle,
+      onDelete: setDeleteTarget,
+    }),
     [toggle],
   )
+  const { pageItems, pager } = useCompactPage(apps.data?.data ?? [])
 
   if (apps.isError && apps.data === undefined) {
     return (
@@ -103,19 +101,12 @@ function OAuthAppsList({
 
   return (
     <div ref={listRef} tabIndex={-1} className="outline-none">
-      <DataTable
-        autoResetPageIndex={false}
-        columns={columns}
-        data={apps.data.data}
-        getRowId={(app) => app.id}
-        tableClassName="table-fixed"
-        initialPageSize={EMBEDDED_PAGE_SIZE}
-        itemLabel="applications"
-        onRowClick={(app) => {
-          // A row with a write in flight is not a way into it.
-          if (!isRowPending(queryClient, app.id)) setEditTarget(app)
-        }}
-      />
+      <ListRowGroup>
+        {pageItems.map((app) => (
+          <OAuthAppRow key={app.id} app={app} actions={actions} />
+        ))}
+      </ListRowGroup>
+      <CompactPager {...pager} noun="applications" />
 
       {editTarget && (
         <EditOAuthAppSheet
@@ -161,9 +152,16 @@ export function OAuthAppsCard() {
             <OAUTH_APP_ICON className="h-5 w-5" />
             OAuth Applications
           </CardTitle>
-          <Button size="sm" onClick={add.show}>
+          {/* Half-width header (§2 Card header): visible "Add", the full
+              phrase as the accessible name — the title names the noun. */}
+          <Button
+            size="sm"
+            className="shrink-0"
+            aria-label="Add application"
+            onClick={add.show}
+          >
             <Plus className="mr-1 h-4 w-4" />
-            Add application
+            Add
           </Button>
         </div>
         <CardDescription>

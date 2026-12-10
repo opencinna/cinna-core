@@ -45,6 +45,8 @@ export const Route = createFileRoute("/_layout/admin/server-configuration")({
   },
 })
 
+const HASH_ALIASES = { "mail-servers": "channels" }
+
 function AdminServerConfiguration() {
   const { setHeaderContent } = usePageHeader()
   const { user } = useAuth()
@@ -93,14 +95,13 @@ function AdminServerConfiguration() {
       title: "Access",
       content: (
         // Row-major, as the admin's own chain of questions: who may join, how
-        // they get in, what they become, what they receive — and last, the
-        // public page, the one concern here that is not an access rule. What
-        // users may install lives on the Catalog tab.
+        // they get in, what they become — and last, the public page, the one
+        // concern here that is not an access rule. What users may install
+        // lives on Catalog; the AI keys they receive live on Credentials.
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-6 items-start">
           <RegistrationCard />
           <SignInMethodsCard />
           <NewUserDefaultsCard />
-          <CompanyAiCredentialsCard />
           <LandingPageCard />
         </div>
       ),
@@ -109,29 +110,36 @@ function AdminServerConfiguration() {
       // Everything that decides what users can install: which addon sources
       // are allowed (the Addons policy, a rule about installing rather than
       // about access, so it sits here and not on Access), the bundles the
-      // channel router may auto-install, and the four managed lists that used
-      // to be their own admin pages — marketplaces, the MCP directory, the
-      // catalog and the OAuth providers credentials connect to. Those routes
-      // now redirect to `#catalog`. The lists are full-width manage tables,
-      // each wrapped so the cards themselves stay ignorant of the grid.
+      // channel router may auto-install, the marketplaces and the MCP
+      // directory — four half-width cards, the two lists folded to five rows
+      // a page. The catalog is the one full-width manage table: its rows
+      // genuinely need columns. The old /admin/marketplaces, /mcp-directory
+      // and /catalog routes redirect here; the OAuth providers moved to
+      // Credentials.
       value: "catalog",
       title: "Catalog",
       content: (
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-6 items-start">
           <AddonsPolicyCard />
           <AutoInstallAgentsCard />
-          <div className="lg:col-span-2">
-            <MarketplacesCard />
-          </div>
-          <div className="lg:col-span-2">
-            <McpDirectoryCard />
-          </div>
+          <MarketplacesCard />
+          <McpDirectoryCard />
           <div className="lg:col-span-2">
             <CatalogEntriesCard />
           </div>
-          <div className="lg:col-span-2">
-            <OAuthAppsCard />
-          </div>
+        </div>
+      ),
+    },
+    {
+      // Server-wide credential configuration: the OAuth providers users
+      // connect `oauth2_app` credentials to, and the AI keys new accounts
+      // receive by role. Further credential settings take the next free cell.
+      value: "credentials",
+      title: "Credentials",
+      content: (
+        <div className="grid grid-cols-1 lg:grid-cols-2 gap-6 items-start">
+          <OAuthAppsCard />
+          <CompanyAiCredentialsCard />
         </div>
       ),
     },
@@ -139,21 +147,14 @@ function AdminServerConfiguration() {
       value: "channels",
       title: "Channels",
       content: (
+        // Mail servers are a channel's transport configuration: an email
+        // channel references one by id, and the servers outlive any one
+        // channel. So they sit beside Channels; the debug tools, least used,
+        // come last.
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-6 items-start">
           <ServerChannelsCard />
-          <ServerDebugToolsCard />
-        </div>
-      ),
-    },
-    {
-      // A peer of Channels, not part of it: an email channel references a mail
-      // server by id the way a Google Chat channel references its service
-      // account, and the servers outlive any one channel.
-      value: "mail-servers",
-      title: "Mail Servers",
-      content: (
-        <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
           <MailServersCard />
+          <ServerDebugToolsCard />
         </div>
       ),
     },
@@ -175,7 +176,8 @@ function AdminServerConfiguration() {
   return (
     <div className="p-6 md:p-8 overflow-y-auto">
       <div className="mx-auto max-w-7xl">
-        <HashTabs tabs={tabs} />
+        {/* Round 2 retired the Mail Servers tab; its cards live on Channels. */}
+        <HashTabs tabs={tabs} aliases={HASH_ALIASES} />
       </div>
     </div>
   )

@@ -1,11 +1,11 @@
 import { useQuery } from "@tanstack/react-query"
 import { Store } from "lucide-react"
 import type { ReactNode } from "react"
-import { LlmPluginsService } from "@/client"
+import { type LLMPluginMarketplacePublic, LlmPluginsService } from "@/client"
 import AddMarketplace from "@/components/Admin/AddMarketplace"
-import { marketplaceColumns } from "@/components/Admin/marketplaceColumns"
-import { DataTable } from "@/components/Common/DataTable"
-import { EMBEDDED_PAGE_SIZE } from "@/components/Common/DataTablePagination"
+import { MarketplaceRow } from "@/components/Admin/MarketplaceRow"
+import { CompactPager, useCompactPage } from "@/components/Common/CompactPager"
+import { ListRowGroup } from "@/components/Common/ListRow"
 import { QueryErrorAlert } from "@/components/Common/QueryErrorAlert"
 import {
   Card,
@@ -16,11 +16,40 @@ import {
 } from "@/components/ui/card"
 import { Skeleton } from "@/components/ui/skeleton"
 
+function MarketplaceList({
+  marketplaces,
+}: {
+  marketplaces: readonly LLMPluginMarketplacePublic[]
+}) {
+  const { pageItems, pager } = useCompactPage(marketplaces)
+
+  if (marketplaces.length === 0) {
+    // One sentence, no button: the card header carries Add.
+    return (
+      <p className="py-8 text-center text-sm text-muted-foreground">
+        No marketplaces yet — add one to sync plugins and skills from a
+        repository.
+      </p>
+    )
+  }
+
+  return (
+    <div>
+      <ListRowGroup>
+        {pageItems.map((marketplace) => (
+          <MarketplaceRow key={marketplace.id} marketplace={marketplace} />
+        ))}
+      </ListRowGroup>
+      <CompactPager {...pager} noun="marketplaces" />
+    </div>
+  )
+}
+
 function PendingRows() {
   return (
     <div className="space-y-2">
       {Array.from({ length: 5 }).map((_, index) => (
-        <Skeleton key={index} className="h-[48px] w-full" />
+        <Skeleton key={index} className="h-10 w-full rounded-md" />
       ))}
     </div>
   )
@@ -53,15 +82,7 @@ export function MarketplacesCard() {
   } else if (marketplaces.data === undefined) {
     body = <PendingRows />
   } else {
-    body = (
-      <DataTable
-        columns={marketplaceColumns}
-        data={marketplaces.data.data}
-        autoResetPageIndex={false}
-        initialPageSize={EMBEDDED_PAGE_SIZE}
-        emptyState="No marketplaces yet."
-      />
-    )
+    body = <MarketplaceList marketplaces={marketplaces.data.data} />
   }
 
   return (

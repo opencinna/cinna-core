@@ -76,11 +76,11 @@ export function OAuthAppPills({
         No OAuth applications yet — add one in{" "}
         <Link
           to="/admin/server-configuration"
-          hash="catalog"
+          hash="credentials"
           onClick={onLeave}
           className="underline underline-offset-2 hover:text-foreground"
         >
-          Admin › Server Configuration › Catalog
+          Admin › Server Configuration › Credentials
         </Link>
         .
       </p>

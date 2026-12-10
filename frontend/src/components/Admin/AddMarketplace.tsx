@@ -235,9 +235,12 @@ const AddMarketplace = () => {
   return (
     <Dialog open={isOpen} onOpenChange={handleOpenChange}>
       <DialogTrigger asChild>
-        <Button size="sm">
+        {/* Visible "Add", full phrase as the name: the card title names the
+            noun, and the half-width header has no room for both (§2 Card
+            header). */}
+        <Button size="sm" className="shrink-0" aria-label="Add marketplace">
           <Plus className="mr-1 h-4 w-4" />
-          Add marketplace
+          Add
         </Button>
       </DialogTrigger>
       <DialogContent

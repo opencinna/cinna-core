@@ -1,5 +1,5 @@
 import { useLocation, useNavigate } from "@tanstack/react-router"
-import { useEffect, ReactNode } from "react"
+import { type ReactNode, useEffect } from "react"
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
 
 export interface TabConfig {
@@ -22,18 +22,44 @@ interface HashTabsProps {
    * Back that changes the hash both report, not just a click on the strip.
    */
   onTabChange?: (value: string) => void
+  /**
+   * Retired hashes and the tab each now lands on (`{ "mail-servers":
+   * "channels" }`). The mapped tab is active from the first render, and the
+   * address bar is rewritten with `replace`, so a bookmark keeps working and
+   * Back does not return to the dead hash.
+   */
+  aliases?: Record<string, string>
 }
 
-export function HashTabs({ tabs, defaultTab, onTabChange }: HashTabsProps) {
+/** Own-key lookup, so a hash like `#constructor` cannot match a prototype key. */
+function aliasFor(
+  aliases: Record<string, string> | undefined,
+  hash: string,
+): string | null {
+  return aliases && Object.keys(aliases).includes(hash) ? aliases[hash] : null
+}
+
+export function HashTabs({
+  tabs,
+  defaultTab,
+  onTabChange,
+  aliases,
+}: HashTabsProps) {
   // Router state updates for both browser hash changes and in-app Links. The
   // latter do not dispatch `hashchange`, so window event listeners leave a
   // same-page link pointing at the old tab.
   const hash = useLocation({ select: (location) => location.hash })
   const navigate = useNavigate()
   const validTabs = tabs.map((tab) => tab.value)
-  const activeTab = validTabs.includes(hash)
-    ? hash
+  const alias = aliasFor(aliases, hash)
+  const target = alias ?? hash
+  const activeTab = validTabs.includes(target)
+    ? target
     : defaultTab || tabs[0]?.value || ""
+
+  useEffect(() => {
+    if (alias) void navigate({ hash: alias, replace: true })
+  }, [alias, navigate])
 
   // Update hash when tab changes
   const handleTabChange = (value: string) => {

@@ -1,5 +1,4 @@
 import { useMutation, useQueryClient } from "@tanstack/react-query"
-import { Globe, type LucideIcon, Radio, Terminal } from "lucide-react"
 import { useEffect, useRef, useState } from "react"
 
 import { McpDirectoryService } from "@/client"
@@ -23,6 +22,7 @@ import { apiErrorCode } from "./mcpDirectoryApi"
 import {
   MCP_DIRECTORY_KEY,
   TRANSPORT_COPY,
+  TRANSPORT_ICON,
   TRANSPORT_ORDER,
 } from "./mcpDirectoryCopy"
 import {
@@ -43,12 +43,6 @@ const STEPS: readonly { step: Step; label: string }[] = [
   { step: "connection", label: "2 Connection" },
   { step: "listing", label: "3 Listing" },
 ]
-
-const TRANSPORT_ICON: Record<McpTransport, LucideIcon> = {
-  http: Globe,
-  sse: Radio,
-  stdio: Terminal,
-}
 
 interface AddMcpServerDialogProps {
   open: boolean
