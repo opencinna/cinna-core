@@ -1,18 +1,13 @@
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import { createFileRoute, useNavigate } from "@tanstack/react-router"
-import { useState, useEffect } from "react"
-import { useQuery, useQueryClient, useMutation } from "@tanstack/react-query"
-import { ArrowLeft, EllipsisVertical, Trash, RefreshCw } from "lucide-react"
+import { ArrowLeft, EllipsisVertical, RefreshCw, Trash } from "lucide-react"
+import { useEffect, useState } from "react"
 
 import { LlmPluginsService } from "@/client"
-import { useNavigationHistory } from "@/hooks/useNavigationHistory"
-import useCustomToast from "@/hooks/useCustomToast"
-import { Button } from "@/components/ui/button"
-import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuItem,
-  DropdownMenuTrigger,
-} from "@/components/ui/dropdown-menu"
+import { MarketplaceConfigurationTab } from "@/components/Admin/MarketplaceConfigurationTab"
+import { MarketplacePluginsTab } from "@/components/Admin/MarketplacePluginsTab"
+import { HashTabs } from "@/components/Common/HashTabs"
+import PendingItems from "@/components/Pending/PendingItems"
 import {
   AlertDialog,
   AlertDialogAction,
@@ -23,14 +18,21 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog"
-import { HashTabs } from "@/components/Common/HashTabs"
-import { MarketplaceConfigurationTab } from "@/components/Admin/MarketplaceConfigurationTab"
-import { MarketplacePluginsTab } from "@/components/Admin/MarketplacePluginsTab"
-import PendingItems from "@/components/Pending/PendingItems"
+import { Button } from "@/components/ui/button"
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu"
+import useCustomToast from "@/hooks/useCustomToast"
 import { useMarketplaceSync } from "@/hooks/useMarketplaceSync"
+import { useNavigationHistory } from "@/hooks/useNavigationHistory"
 import { usePageHeader } from "@/routes/_layout"
 
-export const Route = createFileRoute("/_layout/admin/marketplace/$marketplaceId")({
+export const Route = createFileRoute(
+  "/_layout/admin/marketplace/$marketplaceId",
+)({
   component: MarketplaceDetailPage,
 })
 
@@ -48,7 +50,11 @@ function MarketplaceDetailPage() {
     onSuccess: () => {
       showSuccessToast("Marketplace deleted")
       queryClient.invalidateQueries({ queryKey: ["marketplaces"] })
-      navigate({ to: "/admin/marketplaces" })
+      navigate({
+        to: "/admin/server-configuration",
+        hash: "catalog",
+        replace: true,
+      })
     },
     onError: (error: any) => {
       showErrorToast(error.message || "Failed to delete marketplace")
@@ -74,7 +80,7 @@ function MarketplaceDetailPage() {
   const { goBack } = useNavigationHistory()
 
   const handleBack = () => {
-    goBack("/admin/marketplaces")
+    goBack("/admin/server-configuration#catalog")
   }
 
   // Update header when marketplace loads
@@ -83,11 +89,18 @@ function MarketplaceDetailPage() {
       setHeaderContent(
         <>
           <div className="flex items-center gap-3 min-w-0">
-            <Button variant="ghost" size="sm" onClick={handleBack} className="shrink-0">
+            <Button
+              variant="ghost"
+              size="sm"
+              onClick={handleBack}
+              className="shrink-0"
+            >
               <ArrowLeft className="h-4 w-4" />
             </Button>
             <div className="min-w-0">
-              <h1 className="text-base font-semibold truncate">{marketplace.name}</h1>
+              <h1 className="text-base font-semibold truncate">
+                {marketplace.name}
+              </h1>
               <p className="text-xs text-muted-foreground">Addon marketplace</p>
             </div>
           </div>
@@ -102,7 +115,9 @@ function MarketplaceDetailPage() {
                 onClick={() => syncMutation.mutate()}
                 disabled={syncMutation.isPending}
               >
-                <RefreshCw className={`mr-2 h-4 w-4 ${syncMutation.isPending ? "animate-spin" : ""}`} />
+                <RefreshCw
+                  className={`mr-2 h-4 w-4 ${syncMutation.isPending ? "animate-spin" : ""}`}
+                />
                 {syncMutation.isPending ? "Syncing..." : "Sync Now"}
               </DropdownMenuItem>
               <DropdownMenuItem
@@ -114,7 +129,7 @@ function MarketplaceDetailPage() {
               </DropdownMenuItem>
             </DropdownMenuContent>
           </DropdownMenu>
-        </>
+        </>,
       )
     }
     return () => setHeaderContent(null)
@@ -136,7 +151,12 @@ function MarketplaceDetailPage() {
     {
       value: "configuration",
       title: "Configuration",
-      content: <MarketplaceConfigurationTab marketplace={marketplace} marketplaceId={marketplaceId} />,
+      content: (
+        <MarketplaceConfigurationTab
+          marketplace={marketplace}
+          marketplaceId={marketplaceId}
+        />
+      ),
     },
     {
       // The hash stays `plugins` — it is an address, and every link and
@@ -144,7 +164,12 @@ function MarketplaceDetailPage() {
       // `skills`-format marketplace publishes no plugins at all.
       value: "plugins",
       title: "Plugins and skills",
-      content: <MarketplacePluginsTab marketplace={marketplace} marketplaceId={marketplaceId} />,
+      content: (
+        <MarketplacePluginsTab
+          marketplace={marketplace}
+          marketplaceId={marketplaceId}
+        />
+      ),
     },
   ]
 
@@ -156,12 +181,17 @@ function MarketplaceDetailPage() {
         </div>
       </div>
 
-      <AlertDialog open={isDeleteDialogOpen} onOpenChange={setIsDeleteDialogOpen}>
+      <AlertDialog
+        open={isDeleteDialogOpen}
+        onOpenChange={setIsDeleteDialogOpen}
+      >
         <AlertDialogContent>
           <AlertDialogHeader>
             <AlertDialogTitle>Delete Marketplace</AlertDialogTitle>
             <AlertDialogDescription>
-              Are you sure you want to delete "{marketplace.name}"? This will also remove all associated plugins and agent links. This action cannot be undone.
+              Are you sure you want to delete "{marketplace.name}"? This will
+              also remove all associated plugins and agent links. This action
+              cannot be undone.
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>

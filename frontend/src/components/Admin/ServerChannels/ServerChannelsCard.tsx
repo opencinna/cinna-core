@@ -1,4 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
+import { Link } from "@tanstack/react-router"
 import {
   Bug,
   KeyRound,
@@ -43,7 +44,12 @@ import useCustomToast from "@/hooks/useCustomToast"
 import { getErrorMessage } from "@/utils"
 import { ChannelDebugDialog } from "./ChannelDebugDialog"
 import { ChannelSetupInstructionsPanel } from "./ChannelSetupInstructionsPanel"
-import { parseWhitelist, WHITELIST_EMPTY_WARNING } from "./channelCopy"
+import {
+  AUTO_INSTALL_POINTER_LEAD,
+  AUTO_INSTALL_POINTER_PLACE,
+  parseWhitelist,
+  WHITELIST_EMPTY_WARNING,
+} from "./channelCopy"
 import {
   DEFAULT_TRANSPORT_SHAPE,
   getChannelTypeMeta,
@@ -299,6 +305,17 @@ export function ServerChannelsCard() {
               })}
             </ListRowGroup>
           )}
+          <p className="mt-3 text-xs text-muted-foreground">
+            {AUTO_INSTALL_POINTER_LEAD}{" "}
+            <Link
+              to="/admin/server-configuration"
+              hash="catalog"
+              className="underline-offset-2 hover:underline"
+            >
+              {AUTO_INSTALL_POINTER_PLACE}
+            </Link>
+            .
+          </p>
         </CardContent>
       </Card>
 

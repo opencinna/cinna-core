@@ -1,18 +1,24 @@
 import { Link as RouterLink, useRouterState } from "@tanstack/react-router"
-import { Shield, User, Users, Store, BookOpen, Library, Plug, Server, Sparkles, SlidersHorizontal } from "lucide-react"
-
-import { OAUTH_APP_ICON as OAuthAppIcon } from "@/components/Credentials/credentialTypes"
 import {
-  SidebarMenuButton,
-  SidebarMenuItem,
-  useSidebar,
-} from "@/components/ui/sidebar"
+  BookOpen,
+  Server,
+  Shield,
+  SlidersHorizontal,
+  Sparkles,
+  User,
+  Users,
+} from "lucide-react"
 import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu"
+import {
+  SidebarMenuButton,
+  SidebarMenuItem,
+  useSidebar,
+} from "@/components/ui/sidebar"
 
 export function AdminMenu() {
   const { isMobile, setOpenMobile } = useSidebar()
@@ -25,7 +31,8 @@ export function AdminMenu() {
     }
   }
 
-  const isActive = currentPath.startsWith("/admin") ||
+  const isActive =
+    currentPath.startsWith("/admin") ||
     currentPath === "/knowledge-sources" ||
     currentPath.startsWith("/knowledge-source/")
 
@@ -70,37 +77,16 @@ export function AdminMenu() {
             </RouterLink>
           </DropdownMenuItem>
           <DropdownMenuItem asChild>
-            <RouterLink to="/admin/marketplaces" onClick={handleMenuClick}>
-              <Store className="mr-2 h-4 w-4" />
-              Addon Marketplaces
-            </RouterLink>
-          </DropdownMenuItem>
-          <DropdownMenuItem asChild>
-            <RouterLink to="/admin/mcp-directory" onClick={handleMenuClick}>
-              <Plug className="mr-2 h-4 w-4" />
-              MCP Directory
-            </RouterLink>
-          </DropdownMenuItem>
-          <DropdownMenuItem asChild>
-            <RouterLink to="/admin/catalog" onClick={handleMenuClick}>
-              <Library className="mr-2 h-4 w-4" />
-              Catalog
-            </RouterLink>
-          </DropdownMenuItem>
-          <DropdownMenuItem asChild>
             <RouterLink to="/admin/ai-credentials" onClick={handleMenuClick}>
               <Sparkles className="mr-2 h-4 w-4" />
               AI Credentials
             </RouterLink>
           </DropdownMenuItem>
           <DropdownMenuItem asChild>
-            <RouterLink to="/admin/oauth-apps" onClick={handleMenuClick}>
-              <OAuthAppIcon className="mr-2 h-4 w-4" />
-              OAuth Applications
-            </RouterLink>
-          </DropdownMenuItem>
-          <DropdownMenuItem asChild>
-            <RouterLink to="/admin/server-configuration" onClick={handleMenuClick}>
+            <RouterLink
+              to="/admin/server-configuration"
+              onClick={handleMenuClick}
+            >
               <SlidersHorizontal className="mr-2 h-4 w-4" />
               Server Configuration
             </RouterLink>

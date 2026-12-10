@@ -1,5 +1,5 @@
-import { useEffect, useCallback, useRef } from "react"
 import { useNavigate, useRouterState } from "@tanstack/react-router"
+import { useCallback, useEffect, useRef } from "react"
 
 const STORAGE_KEY = "nav_history"
 const MAX_STACK_SIZE = 50
@@ -34,13 +34,23 @@ function setStack(stack: string[]) {
 let skipNextPush = false
 
 /**
- * Records every route change into sessionStorage. Must be called once
+ * Records every page change into sessionStorage. Must be called once
  * in a component that is always mounted (e.g. the root layout).
+ *
+ * An entry is pushed only when the **pathname** changes, so switching tabs or
+ * filters on one page never stacks entries. What is pushed is the left page's
+ * last full href (pathname + search + hash), so Back returns to the tab,
+ * filter and hash the user left — e.g. `/admin/server-configuration#catalog`.
  */
 export function useNavigationTracker() {
-  const routerState = useRouterState()
-  const currentPath = routerState.location.pathname
+  const currentPath = useRouterState({
+    select: (state) => state.location.pathname,
+  })
+  const currentHref = useRouterState({
+    select: (state) => state.location.href,
+  })
   const prevPathRef = useRef<string | null>(null)
+  const prevHrefRef = useRef<string | null>(null)
 
   useEffect(() => {
     if (skipNextPush) {
@@ -49,9 +59,13 @@ export function useNavigationTracker() {
       return
     }
 
-    if (prevPathRef.current && prevPathRef.current !== currentPath) {
+    if (
+      prevPathRef.current &&
+      prevHrefRef.current &&
+      prevPathRef.current !== currentPath
+    ) {
       const stack = getStack()
-      stack.push(prevPathRef.current)
+      stack.push(prevHrefRef.current)
       if (stack.length > MAX_STACK_SIZE) {
         stack.splice(0, stack.length - MAX_STACK_SIZE)
       }
@@ -60,11 +74,22 @@ export function useNavigationTracker() {
 
     prevPathRef.current = currentPath
   }, [currentPath])
+
+  // Runs after the effect above (declaration order), so on a pathname change
+  // the push still sees the left page's href before it is overwritten.
+  useEffect(() => {
+    prevHrefRef.current = currentHref
+  }, [currentHref])
 }
 
 /**
  * Returns a `goBack` function that pops the most recent page from the
  * navigation stack. If the stack is empty, navigates to `fallback`.
+ *
+ * Both are hrefs: an entry or a fallback may carry a search and a hash
+ * (`/admin/server-configuration#catalog`), and Back lands on exactly that tab
+ * and filter. Entries recorded before the tracker kept hashes are plain paths,
+ * which are valid hrefs too.
  */
 export function useNavigationHistory() {
   const navigate = useNavigate()
@@ -76,7 +101,7 @@ export function useNavigationHistory() {
       setStack(stack)
 
       skipNextPush = true
-      navigate({ to: target || fallback })
+      navigate({ href: target || fallback })
     },
     [navigate],
   )

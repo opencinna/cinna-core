@@ -75,7 +75,7 @@ function PluginDetailPage() {
   const { goBack } = useNavigationHistory()
 
   const handleBack = () => {
-    goBack("/admin/marketplaces")
+    goBack("/admin/server-configuration#catalog")
   }
 
   useEffect(() => {

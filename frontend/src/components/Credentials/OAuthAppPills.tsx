@@ -75,12 +75,14 @@ export function OAuthAppPills({
       <p className="text-xs text-muted-foreground">
         No OAuth applications yet — add one in{" "}
         <Link
-          to="/admin/oauth-apps"
+          to="/admin/server-configuration"
+          hash="catalog"
           onClick={onLeave}
           className="underline underline-offset-2 hover:text-foreground"
         >
-          Admin › OAuth Applications
+          Admin › Server Configuration › Catalog
         </Link>
+        .
       </p>
     ) : (
       <p className="text-xs text-muted-foreground">

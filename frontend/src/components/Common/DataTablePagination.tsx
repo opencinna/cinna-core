@@ -16,6 +16,8 @@ import {
 } from "@/components/ui/select"
 
 export const DEFAULT_PAGE_SIZE = 30
+/** Page size of a table embedded among others on one tab, so it opens short. */
+export const EMBEDDED_PAGE_SIZE = 10
 export const PAGE_SIZE_OPTIONS = [10, 30, 50, 100]
 
 interface DataTablePaginationProps<TData> {

@@ -95,6 +95,12 @@ interface DataTableProps<TData, TValue> {
    */
   autoResetPageIndex?: boolean
   /**
+   * Client-side paging only: the page size the table opens at. Defaults to
+   * `DEFAULT_PAGE_SIZE`; a table embedded among others on one page opens
+   * smaller. The footer's size selector still changes it.
+   */
+  initialPageSize?: number
+  /**
    * Hide the header row visually, for a table whose rows read on their own (a
    * name, a few badges, a menu). It stays in the DOM as `sr-only`, so screen
    * readers still announce each cell's column.
@@ -134,6 +140,7 @@ export function DataTable<TData, TValue>({
   tableClassName,
   itemLabel,
   autoResetPageIndex,
+  initialPageSize = DEFAULT_PAGE_SIZE,
   hideHeader = false,
   rowSelection,
   onRowSelectionChange,
@@ -198,7 +205,7 @@ export function DataTable<TData, TValue>({
           ...(autoResetPageIndex !== undefined ? { autoResetPageIndex } : {}),
           ...(selectable ? { state: { rowSelection } } : {}),
           initialState: {
-            pagination: { pageIndex: 0, pageSize: DEFAULT_PAGE_SIZE },
+            pagination: { pageIndex: 0, pageSize: initialPageSize },
           },
         }),
   })

@@ -235,8 +235,8 @@ const AddMarketplace = () => {
   return (
     <Dialog open={isOpen} onOpenChange={handleOpenChange}>
       <DialogTrigger asChild>
-        <Button className="my-4">
-          <Plus className="mr-2" />
+        <Button size="sm">
+          <Plus className="mr-1 h-4 w-4" />
           Add marketplace
         </Button>
       </DialogTrigger>

@@ -1,14 +1,18 @@
 import { useQuery } from "@tanstack/react-query"
 import { Link, useNavigate } from "@tanstack/react-router"
-import { Search } from "lucide-react"
-import { type ReactNode, useMemo, useState } from "react"
+import { type ReactNode, useMemo, useRef, useState } from "react"
 
 import { type CatalogItem, CatalogService } from "@/client"
 import { CatalogKindTabs } from "@/components/Catalog/CatalogKindTabs"
 import { useCatalogItemActions } from "@/components/Catalog/useCatalogItemActions"
 import { DataTable } from "@/components/Common/DataTable"
+import { EMBEDDED_PAGE_SIZE } from "@/components/Common/DataTablePagination"
 import { QueryErrorAlert } from "@/components/Common/QueryErrorAlert"
-import { Input } from "@/components/ui/input"
+import {
+  TableEmptyBlock,
+  TableSearchInput,
+} from "@/components/Common/TableSearchInput"
+import { Button } from "@/components/ui/button"
 import { Skeleton } from "@/components/ui/skeleton"
 import {
   type CatalogKindParam,
@@ -30,14 +34,15 @@ function matchesQuery(item: CatalogItem, q: string): boolean {
 }
 
 /**
- * S4 body: every item in the catalog (`scope=all`), filtered by kind and a
- * client-side search, with the People dialog, the delete confirm and the
+ * The Catalog entries card's body: every item in the catalog (`scope=all`),
+ * filtered by kind and a client-side search, with the People dialog, the delete confirm and the
  * delist confirm owned here so a row's menu item only sets a target.
  */
 export function AdminCatalogTable() {
   const navigate = useNavigate()
   const [kind, setKind] = useState<CatalogKindParam>("all")
   const [query, setQuery] = useState("")
+  const searchRef = useRef<HTMLInputElement>(null)
   const actions = useCatalogItemActions()
 
   const itemsQuery = useQuery({
@@ -70,17 +75,16 @@ export function AdminCatalogTable() {
   const toolbar = (
     <div className="flex flex-wrap items-center justify-between gap-3">
       <CatalogKindTabs value={kind} onChange={setKind} />
-      {/* Narrow enough to share the row with the kind control at 1024. */}
-      <div className="relative w-full sm:w-40 xl:w-64">
-        <Search className="pointer-events-none absolute top-1/2 left-2.5 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
-        <Input
-          value={query}
-          onChange={(e) => setQuery(e.target.value)}
-          placeholder="Search"
-          aria-label="Search by name, id or maintainer"
-          className="pl-8"
-        />
-      </div>
+      <TableSearchInput
+        ref={searchRef}
+        value={query}
+        onChange={setQuery}
+        onClear={() => {
+          setQuery("")
+          searchRef.current?.focus()
+        }}
+        ariaLabel="Search by name, id or maintainer"
+      />
     </div>
   )
 
@@ -97,15 +101,15 @@ export function AdminCatalogTable() {
     body = (
       <div className="space-y-2">
         {Array.from({ length: 5 }, (_, i) => (
-          <Skeleton key={i} className="h-10 w-full rounded-md" />
+          <Skeleton key={i} className="h-[48px] w-full rounded-md" />
         ))}
       </div>
     )
   } else if (itemsQuery.data.data.length === 0) {
     // In place of the table rather than inside it: a header row over nothing
-    // reads as a table that failed to fill.
+    // reads as a table that failed to fill. No border: it sits in a card.
     body = (
-      <div className="flex flex-col items-center justify-center rounded-md border py-16 text-center">
+      <div className="flex flex-col items-center justify-center py-8 text-center">
         <p className="max-w-md text-sm text-muted-foreground">
           Nothing is in the catalog yet. Agents and skills appear here when
           someone shares them.{" "}
@@ -121,10 +125,21 @@ export function AdminCatalogTable() {
         columns={columns}
         data={rows}
         getRowId={(item) => item.uuid}
+        // One of four tables on the Catalog tab, so it opens short.
+        initialPageSize={EMBEDDED_PAGE_SIZE}
         emptyState={
-          <span className="text-sm text-muted-foreground">
-            {q ? `No items match "${query.trim()}".` : "No items of this kind."}
-          </span>
+          <TableEmptyBlock text="No items match.">
+            <Button
+              variant="link"
+              size="sm"
+              onClick={() => {
+                setQuery("")
+                setKind("all")
+              }}
+            >
+              Clear filters
+            </Button>
+          </TableEmptyBlock>
         }
       />
     )

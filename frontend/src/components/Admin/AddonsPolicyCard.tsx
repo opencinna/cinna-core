@@ -174,7 +174,7 @@ export function AddonsPolicyCard() {
       <CardHeader className="pb-3">
         <CardTitle className="flex items-center gap-2 min-w-0">
           <Blocks className="h-5 w-5" />
-          Addons
+          Addons policy
         </CardTitle>
         <CardDescription>
           What Cinna Desktop may let users add beyond the plugins and skills you

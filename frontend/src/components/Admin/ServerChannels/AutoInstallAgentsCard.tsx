@@ -36,6 +36,7 @@ import { getErrorMessage } from "@/utils"
 import { AutoInstallBundlePicker } from "./AutoInstallBundlePicker"
 import {
   ADD_PICKER_HELP,
+  AUTO_INSTALL_AGENTS_DESCRIPTION,
   NO_TRIGGER_PROMPT_WARNING,
   VISIBILITY_WARNING,
 } from "./channelCopy"
@@ -142,10 +143,7 @@ export function AutoInstallAgentsCard() {
             Add bundle
           </Button>
         </div>
-        <CardDescription>
-          When no agent a sender already has matches their message, these
-          bundles are considered and the best match is installed for them
-        </CardDescription>
+        <CardDescription>{AUTO_INSTALL_AGENTS_DESCRIPTION}</CardDescription>
       </CardHeader>
       <CardContent className="space-y-3">
         {/* The catalog is what the Add button picks from, so a failed fetch is

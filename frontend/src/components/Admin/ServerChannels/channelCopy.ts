@@ -210,8 +210,21 @@ export const DEFAULT_ENABLED_HELP =
 export const DEFAULT_AGENT_SCOPE_HELP =
   "Which of the sender's own agents the router may consider by default. Users can narrow this to a chosen list in their own settings."
 
+// Plain text, no link: a link out of the channel dialog would drop the form.
 export const ALLOW_AUTO_INSTALL_HELP =
-  "Lets the router install a bundle from the auto-install catalog when none of the sender's own agents match. Off means an unmatched message simply gets no answer."
+  "Lets the router install a bundle from the auto-install catalog when none of the sender's own agents match. Off means an unmatched message simply gets no answer. The bundles it picks from are listed under Server Configuration › Catalog › Auto-install agents."
+
+/** The Auto-install agents card's description: the list is router pass 2. */
+export const AUTO_INSTALL_AGENTS_DESCRIPTION =
+  "The channel router's second pass: when a message matches none of the sender's own agents, it installs the best match from these bundles on channels that allow auto-install."
+
+/**
+ * The Channels card's pointer to the Auto-install agents card, which lives on
+ * the Catalog tab. The place name is the link.
+ */
+export const AUTO_INSTALL_POINTER_LEAD =
+  "Bundles the router may auto-install are set in"
+export const AUTO_INSTALL_POINTER_PLACE = "Catalog › Auto-install agents"
 
 /** Restricted with nobody on the list is a channel nobody can use. */
 export const NO_GRANTS_WARNING =
