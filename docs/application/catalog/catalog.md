@@ -127,7 +127,7 @@ refused). Superusers can also delist or relist an item.
 
 ### Admin catalog
 
-A superuser page (`/admin/catalog`, "Catalog" in the admin menu) listing every item with its kind, maintainers, general access (delisted items are
+A superuser table, the Catalog entries card on Server Configuration → Catalog (`/admin/catalog` only redirects there; there is no admin-menu entry), listing every item with its kind, maintainers, general access (delisted items are
 marked), version, install count and last update, with the same People, delist and delete actions per
 row. It replaces the former admin team library page.
 

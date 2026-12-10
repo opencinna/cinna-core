@@ -7,7 +7,7 @@ docs:
 ---
 # Addon Marketplaces
 
-> The admin surface is called **Addon Marketplaces** (sidebar, page title, create dialog). The feature id, the route (`/admin/marketplaces`) and every table name stay `marketplace` / `plugin`. "Addon" is the presentation-layer umbrella over plugins and skills — see [agent_addons](../../agents/agent_addons/agent_addons.md).
+> The admin surface is called **Addon Marketplaces** (card title, create dialog). It is the Addon Marketplaces card on Server Configuration → Catalog; `/admin/marketplaces` only redirects there, and the detail pages go back to it. The feature id, the legacy route (`/admin/marketplaces`) and every table name stay `marketplace` / `plugin`. "Addon" is the presentation-layer umbrella over plugins and skills — see [agent_addons](../../agents/agent_addons/agent_addons.md).
 
 ## Purpose
 
@@ -34,7 +34,7 @@ This means marketplace sync is now purely a metadata operation — fast, statele
 ## User Stories / Flows
 
 ### Admin: Register a Marketplace
-1. Admin navigates to Admin → **Addon Marketplaces** and clicks "Add addon marketplace".
+1. Admin opens Server Configuration → **Catalog**, finds the **Addon Marketplaces** card and clicks "Add marketplace".
 2. Enters Git repo URL, picks the **Format** — "Claude plugins" (default) · "Codex plugins" · "Skills repository", with a help line naming the file each expects — optional branch (defaults to main), and optionally selects an SSH key for private repos.
 2b. Optionally clicks **Check connection**: core probes the repository the way sync will (see [Connection check](#connection-check)) and lists coded problems, some with a one-click fix. Saving with problems asks for confirmation; it is never blocked. Next to the SSH key picker, **New key** generates a key in place and selects it ([SSH Keys](../ssh_keys/ssh_keys.md)).
 3. Backend creates a `LLMPluginMarketplace` record as `syncing` and schedules the initial sync as a background job right after the response; the list and detail pages poll while any row is `syncing`.

@@ -14,13 +14,13 @@ Google is not the only OAuth provider users want their agents to reach. An admin
 
 ## Roles
 
-- **Administrator (superuser)** - manages the registry in the admin area (`/admin/oauth-apps`, sidebar entry in the admin menu). Registers, edits, disables and deletes applications.
-- **User** - sees only enabled applications (name, description, API base URL, the Service URIs they serve) in the Add Credential picker's "Applications" group and on the credential detail page. Never sees endpoints, client id or secret.
+- **Administrator (superuser)** - manages the registry on the OAuth Applications card of Server Configuration → Catalog (`/admin/oauth-apps` redirects there; no admin-menu entry). It sits there, not under Access, because applications are credential providers for agents and plugin slots, not sign-in methods. Registers, edits, disables and deletes applications.
+- **User** - sees only enabled applications (name, description, API base URL, the Service URIs they serve, the default Service URI) in the Add Credential picker's "Applications" group and on the credential detail page. Never sees endpoints, client id or secret.
 - **Agent** - receives the access token and the application's non-secret parameters, never the refresh token or client secret.
 
 ## Administrator flow
 
-1. Open the OAuth Applications admin page. The page shows the **redirect URI** to register at the provider (the same value as `GOOGLE_CREDENTIALS_REDIRECT_URI`, returned as `redirect_uri`; it is also present when no application exists yet, so the create wizard can show it first).
+1. Open the OAuth Applications card (Server Configuration → Catalog). The page shows the **redirect URI** to register at the provider (the same value as `GOOGLE_CREDENTIALS_REDIRECT_URI`, returned as `redirect_uri`; it is also present when no application exists yet, so the create wizard can show it first).
 2. Add an application. Optionally paste the provider's issuer URL and use **Discover**: the backend tries RFC 8414 (`/.well-known/oauth-authorization-server`) and then `/.well-known/openid-configuration` and prefills authorization, token, userinfo and revocation endpoints and supported scopes. Nothing is saved by discovery.
 3. Fill in name (unique), optional description, authorization and token endpoints (http or https), optional userinfo, revocation and `api_base_url`, client id, client secret, default scopes, token endpoint auth method, PKCE and `agent_params`.
 4. Register the redirect URI and client at the provider.
@@ -44,6 +44,14 @@ Each application records the provider's `issuer` (optional; the create wizard po
 - **Match rule.** Both sides are normalised to `host[:port]/path` (scheme, userinfo, query and fragment dropped, host lowercased, ports 80/443 dropped, trailing `/` stripped). A slot matches a URI when it equals it or sits under it (`odoo.example.com/api` is under `odoo.example.com`). Only enabled applications match; the longest matching URI wins, ties go by name.
 - Users read the match through `GET /api/v1/oauth-apps/match?service_uri=...` (the ranked enabled applications, 422 `invalid_service_uri` when the value has no host).
 - **Auto-binding.** When a plugin or skill install creates an `oauth2_app` placeholder credential, the application is preselected only if exactly one enabled application matches the slot; with none or several, the user picks.
+- **Default Service URI (`default_service_uri`).** Every application has one unique reverse-domain id that credentials of the app carry as their Service URI (for example `com.showheroes.do`).
+  - *Derivation.* On create, when the admin leaves it out, the server takes the first usable host of `issuer`, `api_base_url`, then each `match_uris` entry and reverses its labels (`do.showheroes.com` becomes `com.showheroes.do`). IP literals, single-label hosts and `.local` / `.internal` / `.localhost` hosts are skipped; with none usable the value is `local.<slug of the name>`. A derived value another app already holds gets `-2`, `-3`, ... on its last label (`com.showheroes.do-2`).
+  - *Admin-owned.* The admin may set it (stripped, lowercased, `^[a-z0-9-]+(\.[a-z0-9-]+)+$`, at most 255 characters). An explicit value another app holds is a 409 `oauth_app_service_uri_taken`. After create it is never re-derived when the endpoints change. On edit, omitting it keeps it and `""` is a 422.
+  - *Matching.* A slot equal to the default (exact, case-sensitive) ranks first in `/oauth-apps/match` and auto-binding, ahead of every URL match. `match_uris` does not list the default: a reverse-domain id there would be read as a host. Authors of manifests, skills and `cinna-agent.json` should declare the default id as the slot; a URL slot still selects the app but no longer finds credentials whose Service URI was rewritten to the default (credential lookup is by exact equality).
+  - *Credentials.* An `oauth2_app` credential bound to an app with an empty Service URI gets the app's default whenever core saves it (create, edit, desktop authorize). Clearing the field on an app-bound credential refills the default on save. Switching the app on a credential that has no grant yet moves the Service URI to the new app's default when it was empty or held the previous app's default; a custom value is kept. After a grant the app cannot change.
+  - *Admin change.* Changing the default rewrites, in the same transaction, the credentials of that app that held the old value, then re-syncs the affected agents. Credentials with a custom value or another app are untouched.
+  - *Backfill.* The migration derives a default for every existing app (oldest first, clashes suffixed) and rewrites app-bound credentials whose Service URI is empty or is a URL covered by the app's `match_uris` to the default. It also bumps the addons directory version. Running agents keep the old slot until their next env start; afterwards run `docker compose exec backend python -m app.scripts.resync_oauth_app_agents` to push it at once.
+  - *Admin form.* The create dialog and edit sheet have a "Default Service URI" field. On create it is prefilled with a TypeScript port of the derivation (display only) that follows the other fields live until the admin edits it; "Use derived" returns to following. While following, the field is omitted from the request and the server derives it (and suffixes clashes). On edit it shows the stored value.
 - Creating, editing, enabling or deleting an application invalidates the addons directory cache, because the directory shows the matched application per slot ([Addons Directory](../../application/addons_directory/addons_directory.md)).
 
 ### Disable versus delete
@@ -119,5 +127,6 @@ OAuth types need the platform locally too (no `.env` fallback): Desktop brokers 
 
 ## Changelog
 
+- Default Service URI: each application gets a unique reverse-domain `default_service_uri`, derived or admin-set, matched first, filled into app-bound credentials and propagated on change; migration `b3e8d41c7a92` backfills (kit contract 1.39.1 wording).
 - Plugin credential slots: `issuer`, `match_uris`, the match rule and `/oauth-apps/match`; placeholder auto-binding. See [Plugin Marketplaces](../../application/plugin_marketplaces/plugin_marketplaces.md).
 - Initial release: registry, discovery, `oauth2_app` credential type, PKCE, agent whitelist, desktop support, kit contract 1.34.0.

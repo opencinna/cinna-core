@@ -379,8 +379,8 @@ Detail pages use a tab-scoped navigation history stack for intuitive Back button
 
 Two hooks in `src/hooks/useNavigationHistory.ts`:
 
-- **`useNavigationTracker()`** — called once in `_layout.tsx`. Records every route change into a `sessionStorage` stack (max 50 entries). Since `sessionStorage` is per browser tab, different tabs maintain independent histories.
-- **`useNavigationHistory()`** — returns `goBack(fallback)`. Pops the most recent URL from the stack. If the stack is empty (e.g., direct URL access), navigates to `fallback`.
+- **`useNavigationTracker()`** — called once in `_layout.tsx`. Records every page change into a `sessionStorage` stack (max 50 entries). One entry is pushed per pathname change (switching tabs or filters on one page never stacks entries), and the entry is the left page's full href (pathname + search + hash), so Back returns to the tab, filter or hash the user left, e.g. `/admin/server-configuration#catalog`. Since `sessionStorage` is per browser tab, different tabs maintain independent histories.
+- **`useNavigationHistory()`** — returns `goBack(fallback)`. Pops the most recent href from the stack and navigates to it by href. If the stack is empty (e.g., direct URL access), navigates to `fallback`; a fallback may carry a hash (e.g. `/admin/server-configuration#catalog`).
 
 When `goBack` is called, the current page is **not** pushed back onto the stack, so repeated Back presses walk through the history linearly.
 

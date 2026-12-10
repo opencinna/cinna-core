@@ -36,7 +36,7 @@
 - **Access card**: `frontend/src/components/KnowledgeSources/KnowledgeSourceAccessCard.tsx` - Access-level radio group + `UserAllowlistPicker` share-list management (shown only for `shared`), rendered in the Configuration tab below the main config card
 - **Configuration tab**: `frontend/src/components/KnowledgeSources/KnowledgeSourceConfigurationTab.tsx` - Status display, check access, refresh, Enabled toggle, Created-by field. Renders `KnowledgeSourceAccessCard` as a second card
 - **Articles tab**: `frontend/src/components/KnowledgeSources/KnowledgeSourceArticlesTab.tsx` - Article list with tags and features; article preview dialog (`sm:max-w-4xl`, `max-h-[85vh]`, scrollable)
-- **Admin sidebar menu**: `frontend/src/components/Sidebar/AdminMenu.tsx` - Knowledge Sources entry (BookOpen icon) between Users and Plugin Marketplaces in the Admin dropdown
+- **Admin sidebar menu**: `frontend/src/components/Sidebar/AdminMenu.tsx` - Knowledge Sources entry (BookOpen icon) between Agent Environments and AI Credentials in the Admin dropdown
 - **Knowledge tool render**: `frontend/src/components/Chat/ToolCallBlock.tsx` - Detects `mcp__knowledge__query_integration_knowledge` tool calls, renders via `KnowledgeQueryToolBlock` component
 - **API client**: `frontend/src/client/sdk.gen.ts` - `KnowledgeSourcesService`
 
@@ -336,7 +336,7 @@ Default config: model `gemini-embedding-001`, 768 dimensions, 1000 char chunks, 
 
 ### `frontend/src/components/Sidebar/AdminMenu.tsx`
 
-- Admin dropdown menu containing: Users, **Knowledge Sources**, Plugin Marketplaces
+- Admin dropdown menu containing: Users, User Groups, Agent Environments, **Knowledge Sources**, AI Credentials, Server Configuration
 - Knowledge Sources entry uses `BookOpen` icon, links to `/knowledge-sources`
 - Sidebar button shows active state when current path is `/knowledge-sources` or starts with `/knowledge-source/`
 

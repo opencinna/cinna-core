@@ -25,7 +25,7 @@
 - `backend/app/env-templates/app_core_base/core/server/adapters/opencode_sdk_adapter.py` — `_materialize_opencode_config()`, `_copy_plugin_commands()`, `plugin_capability_warning` system event
 
 **Frontend**
-- `frontend/src/routes/_layout/admin/marketplaces.tsx` — Marketplace list page (admin)
+- `frontend/src/components/Admin/MarketplacesCard.tsx` — Marketplace list card (admin; Server Configuration → Catalog; `admin/marketplaces.tsx` only redirects)
 - `frontend/src/routes/_layout/admin/marketplace/$marketplaceId.tsx` — Marketplace detail with tabs (admin)
 - `frontend/src/components/Admin/AddMarketplace.tsx` — Create marketplace dialog
 - `frontend/src/components/Admin/MarketplaceConfigurationTab.tsx` — Edit marketplace settings

@@ -94,7 +94,7 @@ When a guard fails the proposal is a plain `proposed` card. OAuth is never autom
 - Chat: the capability card (states, progress, Sign in, Skip sign-in, Undo, "Always install from" menu, details), the `[Cinna]` status line, a one-line "Not recorded" row when no proposal matches the tool call.
 - Knowledge article page `/knowledge/$articleId` (read-only; reachable by anyone with access to the article's source, not only admins; the admin source page is a different surface). The card's "Open" and desktop's "Use in this chat" use `GET /capabilities/knowledge-articles/{id}`.
 - Settings > Security: the Trusted sources card (five rows, "Show all" sheet, remove).
-- Admin > Server configuration: the Addons policy card gains an "Agent proposals" select (`Off`, `Propose only`, `Auto-install allowed`).
+- Admin > Server configuration > Catalog: the Addons policy card gains an "Agent proposals" select (`Off`, `Propose only`, `Auto-install allowed`).
 - The OAuth step is labelled **Sign in** on the card and in the existing Finish setup row (`FinishSetupSlotRow`), which previously said Authorize.
 
 ## Integration points

@@ -19,7 +19,8 @@
 - `backend/app/services/plugins/plugin_snapshot_worker.py` — `PluginSnapshotPlanner` (sync-time) and `PluginSnapshotWorker` (background drain)
 
 **Frontend**
-- `frontend/src/routes/_layout/admin/marketplaces.tsx` — Marketplace list page
+- `frontend/src/components/Admin/MarketplacesCard.tsx` — Addon Marketplaces card on Server Configuration → Catalog (list, `AddMarketplace` in the card header)
+- `frontend/src/routes/_layout/admin/marketplaces.tsx` — redirect-only to `/admin/server-configuration#catalog`
 - `frontend/src/routes/_layout/admin/marketplace/$marketplaceId.tsx` — Marketplace detail page (tabbed)
 - `frontend/src/components/Admin/AddMarketplace.tsx` — Create marketplace dialog
 - `frontend/src/components/Admin/MarketplaceConnection/` — `MarketplaceConnectionDialog.tsx` (check + edit from a saved marketplace), `ConnectionCheckResult.tsx`, `ProceedWithProblemsDialog.tsx`, `MarketplaceKeyField.tsx` (SSH key picker with **New key**, reusing `UserSettings/GenerateKeyModal.tsx` with `defaultName` / `closeOnGenerated`), `connectionValues.ts`
@@ -192,15 +193,15 @@ Discovery:
 
 ## Frontend Components
 
-### Marketplace List Page (`marketplaces.tsx`)
+### Marketplace List Card (`MarketplacesCard.tsx`)
 
 The list query refetches every 3 s while any row is `syncing`; the detail page and plugin page poll the same way.
 
-- Route: `/_layout/admin/marketplaces`
+- Rendered inside the `catalog` `HashTabs` entry of `/_layout/admin/server-configuration`; `/_layout/admin/marketplaces` is a redirect to `#catalog`. Detail pages (`marketplace/$marketplaceId.tsx`, `marketplace/plugin/$pluginId.tsx`) use `goBack` with fallback `/admin/server-configuration#catalog`, and navigate there after a delete.
 - Query key: `["marketplaces"]` via `LlmPluginsService.listMarketplaces({ includePublic: true })`
-- Page `h1` / subtitle: **"Addon Marketplaces"** / "Manage plugin and skill repositories and sync their entries"; `Sidebar/AdminMenu.tsx` label follows (route and `Store` icon unchanged)
-- Renders `DataTable` with `marketplaceColumns` + `AddMarketplace` button in page header
-- Uses `Suspense` + `PendingItems` fallback
+- Card title **"Addon Marketplaces"** (`Store` icon); no admin-menu entry any more
+- Renders `DataTable` with `marketplaceColumns` and `initialPageSize={EMBEDDED_PAGE_SIZE}` (10); the `AddMarketplace` button ("Add marketplace") sits in the card header; empty state "No marketplaces yet."
+- `useQuery` with the card's own error state (no suspense), so a failed fetch does not blank the tab
 
 ### `marketplaceColumns.tsx`
 

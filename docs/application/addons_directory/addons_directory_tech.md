@@ -8,7 +8,7 @@
 - Services: `backend/app/services/addons/addon_directory_service.py`, `backend/app/services/addons/directory_version.py`, `backend/app/services/addons/summary.py`, `backend/app/services/mcp/mcp_directory_service.py`
 - Slot matching: `backend/app/services/plugins/plugin_credential_slots.py` (`merged_credential_slots`, `OAUTH2_APP_TYPE`), `backend/app/services/credentials/oauth_app_match.py` (`rank_apps`)
 - Config: `MCP_DIRECTORY_INDEX_URL` in `backend/app/core/config.py` (default `https://opencinna.io/.well-known/mcp_registry/index.json`)
-- Frontend: `frontend/src/routes/_layout/admin/mcp-directory.tsx`, `frontend/src/components/Admin/McpDirectory/`, entry in `frontend/src/components/Sidebar/AdminMenu.tsx`
+- Frontend: `frontend/src/components/Admin/McpDirectory/McpDirectoryCard.tsx` (card on Server Configuration → Catalog; Import and "Add MCP server" in its header; opens at 10 rows), `frontend/src/routes/_layout/admin/mcp-directory.tsx` (redirect-only to `/admin/server-configuration#catalog`); no `AdminMenu.tsx` entry
 - Tests: `backend/tests/api/addons/` (`addons_directory_test.py`, `mcp_directory_test.py`, `marketplace_access_test.py`, `README.md`), helpers `backend/tests/utils/addons.py`
 
 ## API
@@ -47,7 +47,7 @@ Capability search (`/capabilities/*`) is a second consumer of the same per-user 
 
 ## Frontend
 
-The admin MCP Directory page lists entries, offers an add wizard, edit, ban/unban, delete and an import dialog; it uses the generated client services for the `mcp-directory` tag.
+The admin MCP Directory card lists entries, offers an add wizard, edit, ban/unban, delete and an import dialog; it uses the generated client services for the `mcp-directory` tag.
 
 The add wizard and the edit Sheet share one controlled draft model and validator (`components/Admin/McpDirectory/mcpEntryDraft.ts`) instead of react-hook-form: the form's shape changes with the transport and the env list is a repeating group, both surfaces render the same field components, and the edit Sheet's dirty tracking and partial update (only changed fields are sent, never `null` on a required one) are computed by comparing wire bodies. The validator mirrors the service's rules and caps so most refusals appear beside the field. The ban dialog (`components/Admin/Addons/BanEntryDialog.tsx`) is generic so the marketplace entries list can reuse it.
 

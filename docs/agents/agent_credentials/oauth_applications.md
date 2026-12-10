@@ -14,13 +14,13 @@ Google is not the only OAuth provider users want their agents to reach. An admin
 
 ## Roles
 
-- **Administrator (superuser)** - manages the registry in the admin area (`/admin/oauth-apps`, sidebar entry in the admin menu). Registers, edits, disables and deletes applications.
+- **Administrator (superuser)** - manages the registry on the OAuth Applications card of Server Configuration → Catalog (`/admin/oauth-apps` redirects there; no admin-menu entry). It sits there, not under Access, because applications are credential providers for agents and plugin slots, not sign-in methods. Registers, edits, disables and deletes applications.
 - **User** - sees only enabled applications (name, description, API base URL, the Service URIs they serve, the default Service URI) in the Add Credential picker's "Applications" group and on the credential detail page. Never sees endpoints, client id or secret.
 - **Agent** - receives the access token and the application's non-secret parameters, never the refresh token or client secret.
 
 ## Administrator flow
 
-1. Open the OAuth Applications admin page. The page shows the **redirect URI** to register at the provider (the same value as `GOOGLE_CREDENTIALS_REDIRECT_URI`, returned as `redirect_uri`; it is also present when no application exists yet, so the create wizard can show it first).
+1. Open the OAuth Applications card (Server Configuration → Catalog). The page shows the **redirect URI** to register at the provider (the same value as `GOOGLE_CREDENTIALS_REDIRECT_URI`, returned as `redirect_uri`; it is also present when no application exists yet, so the create wizard can show it first).
 2. Add an application. Optionally paste the provider's issuer URL and use **Discover**: the backend tries RFC 8414 (`/.well-known/oauth-authorization-server`) and then `/.well-known/openid-configuration` and prefills authorization, token, userinfo and revocation endpoints and supported scopes. Nothing is saved by discovery.
 3. Fill in name (unique), optional description, authorization and token endpoints (http or https), optional userinfo, revocation and `api_base_url`, client id, client secret, default scopes, token endpoint auth method, PKCE and `agent_params`.
 4. Register the redirect URI and client at the provider.
