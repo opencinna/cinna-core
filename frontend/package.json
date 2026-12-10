@@ -9,6 +9,7 @@
     "lint": "biome check --write --unsafe --no-errors-on-unmatched --files-ignore-unknown=true ./",
     "preview": "vite preview",
     "generate-client": "openapi-ts",
+    "test:auto-install-picker": "node --experimental-strip-types --test tests/autoInstallPickerFilter.test.mjs",
     "test:skill-credentials": "node --experimental-strip-types --test tests/skillCredentials.test.mjs",
     "test:skill-credentials:ui": "node --test tests/skillInstallDialog.test.mjs",
     "test:acp:ui": "node --test tests/acpConnectors.test.mjs",

@@ -9,7 +9,6 @@ import {
   RowFlag,
   RowInfo,
 } from "@/components/Common/ListRow"
-import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import {
   Card,
@@ -26,13 +25,6 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog"
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from "@/components/ui/select"
 import { Skeleton } from "@/components/ui/skeleton"
 import {
   Tooltip,
@@ -41,6 +33,7 @@ import {
 } from "@/components/ui/tooltip"
 import useCustomToast from "@/hooks/useCustomToast"
 import { getErrorMessage } from "@/utils"
+import { AutoInstallBundlePicker } from "./AutoInstallBundlePicker"
 import {
   ADD_PICKER_HELP,
   NO_TRIGGER_PROMPT_WARNING,
@@ -96,6 +89,11 @@ export function AutoInstallAgentsCard() {
         c.latest != null,
     )
   }, [catalog, entries])
+
+  // A refetch can drop the chosen bundle from `addable`; don't submit it.
+  const effectiveSelected = addable.some((c) => c.uuid === selected)
+    ? selected
+    : ""
 
   const addMutation = useMutation({
     mutationFn: (bundleUuid: string) =>
@@ -261,39 +259,18 @@ export function AutoInstallAgentsCard() {
             <DialogTitle>Add a bundle to auto-install</DialogTitle>
             <DialogDescription>{ADD_PICKER_HELP}</DialogDescription>
           </DialogHeader>
-          <Select value={selected} onValueChange={setSelected}>
-            <SelectTrigger>
-              <SelectValue placeholder="Select a bundle">
-                {addable.find((c) => c.uuid === selected)?.display_name}
-              </SelectValue>
-            </SelectTrigger>
-            <SelectContent>
-              {addable.map((c) => (
-                <SelectItem key={c.uuid} value={c.uuid}>
-                  <span className="flex items-center gap-2">
-                    <span className="truncate">{c.display_name}</span>
-                    {c.publisher?.display_name && (
-                      <span className="truncate text-xs text-muted-foreground">
-                        {c.publisher.display_name}
-                      </span>
-                    )}
-                    <Badge variant="outline" className="shrink-0">
-                      {c.visibility}
-                    </Badge>
-                    {!c.is_listed && (
-                      <span className="shrink-0 text-xs text-muted-foreground">
-                        Delisted
-                      </span>
-                    )}
-                  </span>
-                </SelectItem>
-              ))}
-            </SelectContent>
-          </Select>
+          <AutoInstallBundlePicker
+            bundles={addable}
+            value={effectiveSelected}
+            onChange={setSelected}
+            disabled={addMutation.isPending}
+          />
           <DialogFooter>
             <Button
-              disabled={!selected || addMutation.isPending}
-              onClick={() => selected && addMutation.mutate(selected)}
+              disabled={!effectiveSelected || addMutation.isPending}
+              onClick={() =>
+                effectiveSelected && addMutation.mutate(effectiveSelected)
+              }
             >
               {addMutation.isPending ? "Adding…" : "Add bundle"}
             </Button>
