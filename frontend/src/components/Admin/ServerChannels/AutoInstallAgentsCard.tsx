@@ -9,6 +9,7 @@ import {
   RowFlag,
   RowInfo,
 } from "@/components/Common/ListRow"
+import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import {
   Card,
@@ -40,7 +41,11 @@ import {
 } from "@/components/ui/tooltip"
 import useCustomToast from "@/hooks/useCustomToast"
 import { getErrorMessage } from "@/utils"
-import { NO_TRIGGER_PROMPT_WARNING, VISIBILITY_WARNING } from "./channelCopy"
+import {
+  ADD_PICKER_HELP,
+  NO_TRIGGER_PROMPT_WARNING,
+  VISIBILITY_WARNING,
+} from "./channelCopy"
 
 export function AutoInstallAgentsCard() {
   const queryClient = useQueryClient()
@@ -53,26 +58,42 @@ export function AutoInstallAgentsCard() {
     queryFn: () => ServerChannelsService.listAutoInstallBundles(),
   })
 
-  // Reuses the existing catalog cache — this page is admin-only and the
-  // catalog listing is already fetched elsewhere in the app.
+  // Every published cloud agent on the server (superuser view), not just the
+  // admin's own catalog. Own key so it never shares a cache with ["catalog"].
   const {
     data: catalog,
     isError: catalogError,
     error: catalogErrorObj,
   } = useQuery({
-    queryKey: ["catalog"],
-    queryFn: () => CatalogService.listCatalog(),
+    queryKey: ["autoInstallCandidates"],
+    queryFn: () =>
+      CatalogService.listCatalogItems({
+        kind: "agent",
+        runsOn: "cloud",
+        scope: "all",
+      }),
   })
 
   const entries = data ?? []
+
+  // is_listed is not on the auto-install entry; read it from the candidates
+  // query (full list, not `addable`). Unknown bundle => treat as listed.
+  const delistedUuids = useMemo(
+    () =>
+      new Set(
+        (catalog?.data ?? []).filter((c) => !c.is_listed).map((c) => c.uuid),
+      ),
+    [catalog],
+  )
 
   const addable = useMemo(() => {
     const already = new Set(entries.map((e) => e.bundle_uuid))
     return (catalog?.data ?? []).filter(
       (c) =>
-        !already.has(c.bundle_uuid) &&
+        !already.has(c.uuid) &&
+        c.runs_on === "cloud" &&
         // A bundle with no published revision can't be installed at all.
-        c.latest_revision_id !== null,
+        c.latest != null,
     )
   }, [catalog, entries])
 
@@ -161,7 +182,8 @@ export function AutoInstallAgentsCard() {
         ) : (
           <ListRowGroup>
             {entries.map((entry) => {
-              const isPublic = entry.visibility === "public"
+              const isDelisted = delistedUuids.has(entry.bundle_uuid)
+              const limited = entry.visibility !== "public" || isDelisted
               return (
                 <ListRow
                   key={entry.bundle_uuid}
@@ -170,7 +192,7 @@ export function AutoInstallAgentsCard() {
                     // Each flag says WHY the bundle won't be auto-installed —
                     // a bare warning glyph would leave the admin guessing.
                     <>
-                      {!isPublic && (
+                      {limited && (
                         <RowFlag
                           icon={EyeOff}
                           tone="warning"
@@ -188,6 +210,7 @@ export function AutoInstallAgentsCard() {
                         facts={[
                           entry.bundle_id,
                           `Visibility: ${entry.visibility}`,
+                          ...(isDelisted ? ["Delisted"] : []),
                         ]}
                       />
                     </>
@@ -236,19 +259,33 @@ export function AutoInstallAgentsCard() {
         <DialogContent className="sm:max-w-md">
           <DialogHeader>
             <DialogTitle>Add a bundle to auto-install</DialogTitle>
-            <DialogDescription>
-              Only published bundles that are not already on the list are
-              offered.
-            </DialogDescription>
+            <DialogDescription>{ADD_PICKER_HELP}</DialogDescription>
           </DialogHeader>
           <Select value={selected} onValueChange={setSelected}>
             <SelectTrigger>
-              <SelectValue placeholder="Select a bundle" />
+              <SelectValue placeholder="Select a bundle">
+                {addable.find((c) => c.uuid === selected)?.display_name}
+              </SelectValue>
             </SelectTrigger>
             <SelectContent>
               {addable.map((c) => (
-                <SelectItem key={c.bundle_uuid} value={c.bundle_uuid}>
-                  {c.display_name}
+                <SelectItem key={c.uuid} value={c.uuid}>
+                  <span className="flex items-center gap-2">
+                    <span className="truncate">{c.display_name}</span>
+                    {c.publisher?.display_name && (
+                      <span className="truncate text-xs text-muted-foreground">
+                        {c.publisher.display_name}
+                      </span>
+                    )}
+                    <Badge variant="outline" className="shrink-0">
+                      {c.visibility}
+                    </Badge>
+                    {!c.is_listed && (
+                      <span className="shrink-0 text-xs text-muted-foreground">
+                        Delisted
+                      </span>
+                    )}
+                  </span>
                 </SelectItem>
               ))}
             </SelectContent>

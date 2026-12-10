@@ -48,7 +48,11 @@ export const EMAIL_SILENT_DECLINE_NOTE =
 
 /** Why a bundle on the auto-install list still won't be installed. */
 export const VISIBILITY_WARNING =
-  "Not public: external users can't install this until the bundle is made public or granted to them. It will simply never be offered."
+  "Not public or delisted: it only installs for senders who can already use it in the catalog."
+
+/** Add-picker helper: any published cloud bundle is offered, access stays per sender. */
+export const ADD_PICKER_HELP =
+  "Every published cloud agent on this server is offered. A bundle only installs for senders who can already use it in the catalog."
 
 export const NO_TRIGGER_PROMPT_WARNING =
   "No router trigger prompt on the latest revision, so routing can never match this bundle. Publish a revision with one."
