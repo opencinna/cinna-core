@@ -1,4 +1,4 @@
-// Admin Catalog tab end-to-end (plan admin_catalog_tab_plan §2, V1-V7): runs
+// Admin Catalog tab end-to-end (plan admin_catalog_tab_plan §2, V1-V11; round 2 adds V9-V11): runs
 // against the real stack.
 //
 //   E2E_SHOTS=/tmp/admin-catalog-shots npm run test:admin-catalog:e2e
@@ -31,6 +31,8 @@ const API = (process.env.E2E_API_URL || "http://localhost:8000").replace(
   "",
 )
 const CATALOG = "/admin/server-configuration#catalog"
+const CREDENTIALS = "/admin/server-configuration#credentials"
+const CHANNELS = "/admin/server-configuration#channels"
 const RUN = `e2e-catalog-${Date.now()}`
 
 function readEnv(name) {
@@ -167,12 +169,26 @@ async function assertTabActive(page, name) {
   assert.equal(await tab.getAttribute("aria-selected"), "true", `${name} tab`)
 }
 
-async function assertAtCatalog(page) {
+async function assertAtTab(page, hash, tabName) {
   await page.waitForURL(
     (url) =>
-      url.pathname === "/admin/server-configuration" && url.hash === "#catalog",
+      url.pathname === "/admin/server-configuration" && url.hash === `#${hash}`,
   )
-  await assertTabActive(page, "Catalog")
+  await assertTabActive(page, tabName)
+}
+
+const assertAtCatalog = (page) => assertAtTab(page, "catalog", "Catalog")
+
+/** Compact lists page at 5 rows: click "Next page" until `locator` shows. */
+async function revealRow(page, card, locator) {
+  for (let i = 0; i < 20; i++) {
+    if (await locator.first().isVisible()) return
+    const next = card.getByRole("button", { name: "Next page" })
+    if (!(await next.isVisible()) || (await next.isDisabled())) break
+    await next.click()
+    await page.waitForTimeout(150)
+  }
+  await locator.first().waitFor({ state: "visible" })
 }
 
 const CARDS = [
@@ -181,10 +197,9 @@ const CARDS = [
   "Addon Marketplaces",
   "MCP Directory",
   "Catalog entries",
-  "OAuth Applications",
 ]
 
-test("V1 deep link: #catalog shows the Catalog tab with its six cards", async (t) => {
+test("V1 deep link: #catalog shows the Catalog tab with its five cards", async (t) => {
   const page = await signedInPage(t)
   await open(page, CATALOG)
   await assertTabActive(page, "Catalog")
@@ -193,12 +208,17 @@ test("V1 deep link: #catalog shows the Catalog tab with its six cards", async (t
     "Interface",
     "Access",
     "Catalog",
+    "Credentials",
     "Channels",
-    "Mail Servers",
     "Features",
   ])
   for (const title of CARDS)
     await cardTitled(page, title).first().waitFor({ state: "visible" })
+  assert.equal(
+    await cardTitled(page, "OAuth Applications").count(),
+    0,
+    "OAuth Applications moved to Credentials",
+  )
   // Tables settle before the shot, so no skeleton rows are captured.
   await page.waitForTimeout(1500)
   await capture(page, "catalog-tab", { widths: [1440, 1024] })
@@ -210,7 +230,7 @@ test("V1 no hash: Interface is the active tab", async (t) => {
   await assertTabActive(page, "Interface")
 })
 
-test("V6 Access tab has no Addons policy; Channels points at Catalog", async (t) => {
+test("V6 Access tab has no Addons policy or AI providers; Channels points at Catalog", async (t) => {
   const page = await signedInPage(t)
   await open(page, "/admin/server-configuration#access")
   await assertTabActive(page, "Access")
@@ -226,8 +246,8 @@ test("V6 Access tab has no Addons policy; Channels points at Catalog", async (t)
   )
   assert.equal(
     await panel.locator('[data-slot="card-title"]').count(),
-    5,
-    "five cards on Access",
+    4,
+    "four cards on Access",
   )
   await capture(page, "access-tab")
 
@@ -239,11 +259,149 @@ test("V6 Access tab has no Addons policy; Channels points at Catalog", async (t)
     .getByText(/Bundles the router may auto-install are set in/)
     .waitFor()
   assert.equal(await cardTitled(page, "Auto-install agents").count(), 0)
-  await capture(page, "channels-tab")
 
   await link.click()
   await assertAtCatalog(page)
   await cardTitled(page, "Auto-install agents").waitFor({ state: "visible" })
+})
+
+test("V9 Credentials tab: OAuth Applications and Company AI providers", async (t) => {
+  const page = await signedInPage(t)
+  await open(page, CREDENTIALS)
+  await assertTabActive(page, "Credentials")
+  const panel = page.getByRole("tabpanel")
+  await cardTitled(page, "OAuth Applications").waitFor({ state: "visible" })
+  await cardTitled(page, "Company AI providers").waitFor({ state: "visible" })
+  await page.waitForTimeout(1500)
+  assert.deepEqual(
+    await panel.locator('[data-slot="card-title"]').allTextContents(),
+    ["OAuth Applications", "Company AI providers"],
+  )
+  await capture(page, "credentials-tab", { widths: [1440, 1024] })
+})
+
+test("V10 Channels holds Mail Servers; #mail-servers lands on #channels", async (t) => {
+  const page = await signedInPage(t)
+  await open(page, CHANNELS)
+  await assertTabActive(page, "Channels")
+  const panel = page.getByRole("tabpanel")
+  await cardTitled(page, "Mail Servers").waitFor({ state: "visible" })
+  await page.waitForTimeout(1500)
+  const titles = await panel
+    .locator('[data-slot="card-title"]')
+    .allTextContents()
+  assert.ok(titles.includes("Channels"), `Channels card in ${titles}`)
+  assert.ok(titles.includes("Mail Servers"), `Mail Servers card in ${titles}`)
+  await capture(page, "channels-tab", { widths: [1440, 1024] })
+
+  // The old alias: a fresh load of #mail-servers, rewritten with replace.
+  await page.goto(`${BASE}/admin/server-configuration#mail-servers`)
+  if (new URL(page.url()).pathname.startsWith("/login")) {
+    await signIn(page)
+    await open(page, "/admin/server-configuration#mail-servers")
+  }
+  await assertAtTab(page, "channels", "Channels")
+  await cardTitled(page, "Mail Servers").waitFor({ state: "visible" })
+  assert.equal(
+    await page.getByRole("tab", { name: "Mail Servers" }).count(),
+    0,
+    "no Mail Servers tab",
+  )
+})
+
+test("V11 compact lists are readable at 1440 and 1024; row menus work", async (t) => {
+  const page = await signedInPage(t)
+  const lists = [
+    {
+      route: CATALOG,
+      card: "Addon Marketplaces",
+      name: (c) => c.getByRole("link").first(),
+      menu: (c) => c.getByRole("button", { name: "Open menu" }).first(),
+      items: ["View Details", "Sync Now", "Delete"],
+    },
+    {
+      route: CATALOG,
+      card: "MCP Directory",
+      name: (c) => c.locator('[id^="mcp-entry-title-"]').first(),
+      menu: (c) =>
+        c.getByRole("button", { name: /^Actions for the MCP server / }).first(),
+      items: ["Edit", "Delete"],
+    },
+    {
+      route: CREDENTIALS,
+      card: "OAuth Applications",
+      name: (c) => c.locator('[id^="oauth-app-title-"]').first(),
+      menu: (c) =>
+        c
+          .getByRole("button", { name: /^Actions for the OAuth application / })
+          .first(),
+      items: ["Edit", "Delete"],
+    },
+  ]
+  for (const width of [1440, 1024]) {
+    await page.setViewportSize({ width, height: 1000 })
+    for (const list of lists) {
+      await open(page, list.route)
+      const card = cardTitled(page, list.card)
+      await card.waitFor({ state: "visible" })
+      await page.waitForTimeout(1500)
+      const label = `${list.card} @${width}`
+      const name = list.name(card)
+      if (!(await name.isVisible())) {
+        console.log(`V11: ${label} has no rows, skipped`)
+        continue
+      }
+      const cardBox = await card.boundingBox()
+      const nameBox = await name.boundingBox()
+      const menu = list.menu(card)
+      await menu.waitFor({ state: "visible" })
+      const menuBox = await menu.boundingBox()
+      // Readable: a long name may ellipsize, but never to a stub, and a short
+      // one must not be cut at all.
+      const clipped = await name.evaluate(
+        (el) => el.scrollWidth > el.clientWidth + 1,
+      )
+      assert.ok(
+        nameBox.width >= 60 || !clipped,
+        `${label}: name is ${nameBox.width}px wide and clipped`,
+      )
+      for (const [what, box] of [
+        ["name", nameBox],
+        ["menu", menuBox],
+      ]) {
+        assert.ok(
+          box.x >= cardBox.x - 0.5 &&
+            box.x + box.width <= cardBox.x + cardBox.width + 0.5,
+          `${label}: ${what} inside the card`,
+        )
+      }
+      assert.ok(
+        menuBox.x >= nameBox.x + nameBox.width - 0.5,
+        `${label}: menu right of the name`,
+      )
+      await menu.click()
+      for (const item of list.items)
+        await page
+          .getByRole("menuitem", { name: item, exact: true })
+          .waitFor({ state: "visible" })
+      await page.keyboard.press("Escape")
+      await page.getByRole("menuitem").first().waitFor({ state: "hidden" })
+    }
+  }
+
+  // The MCP card with a filter applied, at 1024 (spec screenshot).
+  await page.setViewportSize({ width: 1024, height: 1000 })
+  await open(page, CATALOG)
+  const mcp = cardTitled(page, "MCP Directory")
+  await mcp.waitFor({ state: "visible" })
+  await page.waitForTimeout(1500)
+  await mcp.getByRole("button", { name: /Filters/ }).click()
+  await page.getByRole("menuitemradio", { name: "Local process" }).click()
+  await page.waitForTimeout(500)
+  if (process.env.E2E_SHOTS)
+    await mcp.screenshot({
+      path: path.join(process.env.E2E_SHOTS, "mcp-card-filtered-1024.png"),
+    })
 })
 
 test("V2 admin menu has the six remaining entries", async (t) => {
@@ -263,13 +421,13 @@ test("V2 admin menu has the six remaining entries", async (t) => {
   await capture(page, "admin-menu", { element: '[role="menu"]' })
 })
 
-test("V3 old admin routes redirect to #catalog", async (t) => {
+test("V3 old admin routes redirect to #catalog (OAuth apps to #credentials)", async (t) => {
   const page = await signedInPage(t)
-  for (const route of [
-    "/admin/marketplaces",
-    "/admin/mcp-directory",
-    "/admin/catalog",
-    "/admin/oauth-apps",
+  for (const [route, hash, tab] of [
+    ["/admin/marketplaces", "catalog", "Catalog"],
+    ["/admin/mcp-directory", "catalog", "Catalog"],
+    ["/admin/catalog", "catalog", "Catalog"],
+    ["/admin/oauth-apps", "credentials", "Credentials"],
   ]) {
     await page.goto(`${BASE}${route}`)
     if (new URL(page.url()).pathname.startsWith("/login")) {
@@ -278,7 +436,7 @@ test("V3 old admin routes redirect to #catalog", async (t) => {
       await signIn(page)
       await open(page, route)
     }
-    await assertAtCatalog(page)
+    await assertAtTab(page, hash, tab)
     assert.equal(new URL(page.url()).pathname, "/admin/server-configuration")
   }
 })
@@ -299,9 +457,10 @@ test("V4 Catalog row -> marketplace detail -> Back lands on #catalog", async (t)
   const page = await signedInPage(t)
   await open(page, CATALOG)
   await assertTabActive(page, "Catalog")
-  await cardTitled(page, "Addon Marketplaces")
-    .getByRole("link", { name: marketplace.name, exact: true })
-    .click()
+  const mCard = cardTitled(page, "Addon Marketplaces")
+  const mLink = mCard.getByRole("link", { name: marketplace.name, exact: true })
+  await revealRow(page, mCard, mLink)
+  await mLink.click()
   await page.waitForURL(`**/admin/marketplace/${marketplace.id}`)
   await marketplaceBack(page, marketplace.name).click()
   await assertAtCatalog(page)
@@ -427,6 +586,8 @@ test("V5 MCP directory: import dialog, then create, edit, delete a server", asyn
   await dialog.locator("#add-mcp-title").fill(title)
   await dialog.getByRole("button", { name: "Add server" }).click()
   await dialog.waitFor({ state: "hidden" })
+  // The new row may sit on a later page: find it through the search.
+  await card.getByPlaceholder("Search servers").fill(title)
   await card.getByRole("button", { name: title, exact: true }).waitFor()
 
   // Edit through the row.
@@ -449,13 +610,14 @@ test("V5 MCP directory: import dialog, then create, edit, delete a server", asyn
   await card
     .getByRole("button", { name: edited, exact: true })
     .waitFor({ state: "detached" })
+  await card.getByText("No servers match.").waitFor()
 })
 
 test("V5 OAuth apps: create, edit, disable, delete an application", async (t) => {
   const name = `${RUN}-app`
   const edited = `${name}-edited`
   const page = await signedInPage(t)
-  await open(page, CATALOG)
+  await open(page, CREDENTIALS)
   const card = cardTitled(page, "OAuth Applications")
   await card.waitFor()
 
@@ -474,14 +636,18 @@ test("V5 OAuth apps: create, edit, disable, delete an application", async (t) =>
   await dialog.locator("#add-oauth-app-name").fill(name)
   await dialog.getByRole("button", { name: "Add application" }).click()
   await dialog.waitFor({ state: "hidden" })
-  await card.getByRole("button", { name, exact: true }).waitFor()
+  await revealRow(page, card, card.getByRole("button", { name, exact: true }))
 
   await card.getByRole("button", { name, exact: true }).click()
   const sheet = page.getByRole("dialog")
   await sheet.locator("#edit-oauth-app-name").fill(edited)
   await sheet.getByRole("button", { name: "Save", exact: true }).click()
   await sheet.waitFor({ state: "hidden" })
-  await card.getByRole("button", { name: edited, exact: true }).waitFor()
+  await revealRow(
+    page,
+    card,
+    card.getByRole("button", { name: edited, exact: true }),
+  )
 
   const actions = card.getByRole("button", {
     name: `Actions for the OAuth application ${edited}`,
@@ -500,7 +666,7 @@ test("V5 OAuth apps: create, edit, disable, delete an application", async (t) =>
     .waitFor({ state: "detached" })
 })
 
-test("V7 empty OAuth app list in Add credential links to #catalog", async (t) => {
+test("V7 empty OAuth app list in Add credential links to #credentials", async (t) => {
   const page = await signedInPage(t)
   await page.route(/\/api\/v1\/oauth-apps(\?.*)?$/, async (route) => {
     if (route.request().method() !== "GET") return route.fallback()
@@ -510,11 +676,11 @@ test("V7 empty OAuth app list in Add credential links to #catalog", async (t) =>
   await open(page, "/credentials")
   await page.getByRole("button", { name: "New Credential" }).first().click()
   const link = page.getByRole("link", {
-    name: "Admin › Server Configuration › Catalog",
+    name: "Admin › Server Configuration › Credentials",
   })
   await link.waitFor()
   await link.click()
-  await assertAtCatalog(page)
+  await assertAtTab(page, "credentials", "Credentials")
 })
 
 test("P4 hash-aware back: an agent's tab survives a detail page", async (t) => {
