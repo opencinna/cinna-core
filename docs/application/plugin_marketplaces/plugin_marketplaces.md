@@ -54,8 +54,8 @@ This means marketplace sync is now purely a metadata operation — fast, statele
 2. Backend temp-clones latest commits, compares with `sync_commit_hash`, upserts changed plugins, removes deleted ones, discards the clone.
 3. `sync_commit_hash` is updated to the current HEAD. This enables `has_update` detection for installed agent plugins.
 
-### Admin: Inspect a plugin's credential slots
-The plugin detail page shows a **Cinna manifest** card: the plugin's warnings and every merged credential slot, each `oauth2_app` slot with the OAuth application it resolves to on this server (or none). Read-only; see [Credential slots](#credential-slots).
+### Admin: Inspect what a plugin needs
+The plugin detail page shows a **Cinna manifest** card, "what this plugin needs": the manifest's warnings, then one section per kind of need the plugin declares: **Credentials** (every merged slot, each `oauth2_app` slot with the OAuth application it resolves to on this server, or none), **Repositories** (role, read or write, the fixed address or "chosen by the user") and **MCP servers** (name, transport, sign-in kind, address). Each section shows its first rows and a "Show all" sheet; an empty kind is skipped. The card is absent when the plugin has no Cinna manifest, no need and no warning, and says so when the manifest declares nothing. Read-only; see [Credential slots](#credential-slots) and [Repositories and MCP servers a plugin needs](#repositories-and-mcp-servers-a-plugin-needs).
 
 ### Admin: Control Plugin Visibility
 1. Admin edits the marketplace configuration and toggles `Public Discovery`.
@@ -212,12 +212,26 @@ An `oauth2_app` slot's name is a Service URI; the platform matches it to an admi
 - **SSH Keys** — Uses the same `user_ssh_keys` table as knowledge source Git repos for private repository authentication. See [ssh_keys](../ssh_keys/ssh_keys.md).
 - **Git Operations** — Shares the `backend/app/services/knowledge/git_operations.py` utility with knowledge sources for clone/pull operations.
 
+### Repositories and MCP servers a plugin needs
+
+Beside `credentials`, `.cinna-plugin/plugin.json` (schema 1) may declare two more arrays, shown to the user before the plugin is added (kit contract 1.40.0, see [Local Agent Kit](../local_agent_kit/local_agent_kit.md)):
+
+- **`repositories`**: `[{role, url, owner?, access?, description?}]`. `role` is the name the plugin's skills use (lower case letters, digits, `_`, `-`, at most 40 characters, unique). `url` is required: a plain `https://<host>/<owner>/<repo>` address (trailing `/` and `.git` removed, host lowercased), or `null` when the user chooses the repository. `owner` is a hint kept only with a `null` url. `access` is `read` (default) or `write`. Core stores and serves them but does not clone anything; GitHub is the supported host.
+- **`mcp`**: `[{server, description?}]` naming a server the plugin already defines in its `.mcp.json` or `mcpServers` (the plugin manifest's or the marketplace entry's). Core adds the server's `transport` and `auth` from that definition and a `url` only when it is a plain literal https address; anything that could carry a value (user name, query, variable) is served as `null`. `auth: none` means the plugin's own definition declares no sign-in, not that none exists: a remote OAuth server is usually written without one and found out on connect.
+
+At most 10 entries each. Entries are dropped one by one, each with a warning (`cinna_repository_invalid`, `cinna_mcp_invalid`) whose message never repeats a url or description; a bad entry never fails the plugin or its other arrays, and an invalid `credentials` array no longer stops the two new ones being read. Over 10 entries only the first 10 are read (one warning). Unlike the other warnings, an `owner` next to a url is only ignored, the entry stays. Stored as `components.repositories` / `components.mcp` and served through the plugin's `components` and the [Addons Directory](../addons_directory/addons_directory.md) `requires`.
+
+Rows analysed before this existed are re-queued once at the next sync, but only those with a Cinna manifest (the only ones that can declare these arrays); others are not fetched again.
+
+**Changing only the marketplace entry does not trigger a re-read.** For an external plugin, adding `mcpServers` to its `marketplace.json` entry without a new commit in the plugin leaves its commit unchanged, so the snapshot is not re-analysed: a "the plugin defines no MCP server named ..." warning and the dropped `mcp` need stay until the plugin's commit changes.
+
 ## Addons directory
 
 Entries of every marketplace the caller may discover (owner or public discovery) are also served through the [Addons Directory](../addons_directory/addons_directory.md), with their snapshot status, components and archive path. Syncs and snapshot worker batches refresh that directory.
 
 ## Changelog
 
+- Plugin repository and MCP needs: `repositories` and `mcp` in `.cinna-plugin/plugin.json` read into components with `cinna_repository_invalid` / `cinna_mcp_invalid` warnings; the Cinna manifest card lists credentials, repositories and MCP servers.
 - Plugin credential slots: Cinna manifest (`.cinna-plugin/plugin.json`) and skill credentials read into component `credentials` / `warnings`; connection check; `syncing` status with stale repair and create-time background sync; plugin snapshots kept while an install pins them.
 - 2026-10-24: Marketplace access mode (`allow_all` / `allowlist`) and per-entry allow / ban; hidden entries leave discover, batch, archives and the directory.
 - 2026-10-24: Plugin-format (claude/codex) entries are snapshotted too, local ones in the sync and external ones by a background worker; entries carry a component analysis; new `archive`, `entries` and `snapshots/retry` routes.
