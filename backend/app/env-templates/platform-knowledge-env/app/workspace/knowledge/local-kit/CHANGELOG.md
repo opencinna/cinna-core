@@ -16,6 +16,48 @@ folder role moved, or a manifest field changed meaning; a tool whose major is
 older than the folder's must refuse to operate it and ask to be updated.
 **Minor** bumps are additive and safe to ignore. See "Compatibility" below.
 
+## 1.40.0 — repositories and MCP servers a plugin needs
+
+Additive. Every 1.x folder stays valid; no folder role changes. Older tools
+accept the new keys, because the schemas allow unknown keys.
+
+A marketplace plugin can declare the repositories it works with, by role, and
+the MCP servers it needs, so the user sets them up before the first turn.
+
+### Added
+
+- **`schema/cinna-plugin.schema.json`**: `repositories` (`[{role, url, owner?,
+  access?, description?}]`, where a `url` of `null` means the user chooses) and
+  `mcp` (`[{server, description?}]`), at most 10 entries each. A bad entry is
+  dropped on its own with a warning; the rest of the file still counts. Guide 08.
+- **`cinna-agent.json` `marketplace_plugins[].repositories`**: an object of
+  `role -> https URL` holding the repositories the user chose. Hosts write it;
+  nobody writes it by hand. `kit.py validate` reports anything but an object of
+  strings as an error. New conformance cases:
+  `marketplace-plugins-repositories-valid` and
+  `marketplace-plugins-repositories-malformed`.
+- **`templates/agent/scripts/cinna_repos.py`** (`HELPER_VERSION` 1.40.0):
+  `require_repo(role, plugin=None)`, `list_repos()` and
+  `uv run scripts/cinna_repos.py require <role>`. `kit.py validate` never asks
+  for it to be catalogued in `scripts/README.md`, since a host may create it.
+- **Guide 15**, "Repositories a plugin needs".
+
+### Compatibility
+
+- An older reader ignores both manifest arrays and the pin's `repositories`.
+- Where `CINNA_REPOS_FILE` is not set, the helper raises `RepoError` with the
+  code `not_in_cinna` (exit code 3) and the plugin's own instructions apply.
+
+### Hosts
+
+- Before each turn, write the JSON file `CINNA_REPOS_FILE` names:
+  `{"schema": 1, "repositories": [{"plugin", "role", "url", "owner", "name",
+  "access", "path", "cloned", "status"}]}`, every key always present. `status`
+  is `ready`, `needs_choice`, `needs_sign_in`, `needs_reconnect`,
+  `needs_access`, `unsupported_host` or `unknown`.
+- `kit.py refresh` never touches an agent's `scripts/`. Create
+  `scripts/cinna_repos.py` from the template in an agent that lacks it.
+
 ## 1.39.1 — OAuth application default Service URI as the slot
 
 Wording only. No manifest, schema rule, helper or folder role changes.

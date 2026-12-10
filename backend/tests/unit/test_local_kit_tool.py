@@ -308,6 +308,31 @@ def test_new_scaffolds_and_validate_exits_zero(scaffolded_agent: Path) -> None:
     assert "cinna-agent.schema.json" in result.stdout
 
 
+def test_the_repositories_helper_never_warns_about_the_catalog(
+    kit_module, scaffolded_agent: Path
+) -> None:
+    """A new agent has the helper; a host adds it to one whose catalog predates it."""
+    scripts = scaffolded_agent / "scripts"
+    assert (scripts / "cinna_repos.py").is_file()
+    assert "cinna_repos.py" in kit_module.SHIPPED_SCRIPTS
+    assert "cinna_repos.py" in (scripts / "README.md").read_text(encoding="utf-8")
+
+    def catalog_warnings() -> list[str]:
+        result = run_kit("validate", str(scaffolded_agent), "--json")
+        assert result.returncode == 0, result.stdout
+        return [w for w in json.loads(result.stdout)["warnings"] if "scripts/" in w]
+
+    assert catalog_warnings() == []
+    (scripts / "README.md").write_text(
+        "`cinna_credentials.py` and `update_status.py`\n", encoding="utf-8"
+    )
+    assert catalog_warnings() == []
+    # The exemption is that one file, not every uncatalogued script.
+    (scripts / "fetch.py").write_text("", encoding="utf-8")
+    (warning,) = catalog_warnings()
+    assert "scripts/fetch.py" in warning
+
+
 def test_validate_json_report_is_machine_readable(scaffolded_agent: Path) -> None:
     result = run_kit("validate", str(scaffolded_agent), "--json")
     assert result.returncode == 0

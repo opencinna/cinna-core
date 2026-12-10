@@ -290,7 +290,8 @@ EXPECTED_FILES = (
     "credentials/.env.example",
 )
 
-SHIPPED_SCRIPTS = ("cinna_credentials.py", "update_status.py")
+REPOS_HELPER = "cinna_repos.py"
+SHIPPED_SCRIPTS = ("cinna_credentials.py", REPOS_HELPER, "update_status.py")
 
 # Directories never walked when scanning an agent tree.
 SKIP_DIRS = {".git", ".venv", "__pycache__", "node_modules", ".mypy_cache", ".ruff_cache"}
@@ -2845,10 +2846,14 @@ def _validate_scripts_catalog(agent_dir: Path, report: Report) -> None:
     scripts_dir = agent_dir / "scripts"
     if not scripts_dir.is_dir():
         return
+    # A host may create the repositories helper in an agent made before it existed,
+    # so a catalog that doesn't list it isn't the author's omission.
     scripts = [
         path
         for path in iter_files(scripts_dir)
-        if path.suffix == ".py" and path.name != "__init__.py"
+        if path.suffix == ".py"
+        and path.name != "__init__.py"
+        and path != scripts_dir / REPOS_HELPER
     ]
     if not scripts:
         return
@@ -3540,6 +3545,15 @@ def _validate_marketplace_plugins(manifest: dict, report: Report) -> None:
             value = pin.get(key)
             if value is not None and not isinstance(value, str):
                 report.error(f"{MANIFEST_NAME}: `{label}.{key}` must be a string or null.")
+        if "repositories" in pin:
+            repositories = pin["repositories"]
+            if not isinstance(repositories, dict) or not _is_string_list(
+                list(repositories.values())
+            ):
+                report.error(
+                    f"{MANIFEST_NAME}: `{label}.repositories` must be an object of "
+                    "repository roles and URLs."
+                )
         disabled = pin.get("disabled")
         if disabled is None:
             continue

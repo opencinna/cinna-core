@@ -539,6 +539,15 @@
             },
             "x-scope": "portable",
             "x-import": "ignored"
+          },
+          "repositories": {
+            "description": "The repositories the user chose for this plugin's roles whose manifest url is null: role -> https URL (contract 1.40.0). Only chosen repositories are listed; a fixed one comes from the plugin. A role the plugin no longer declares is ignored and kept until the next save. Never a user name, password or token in the URL.",
+            "type": "object",
+            "additionalProperties": {
+              "type": "string"
+            },
+            "x-scope": "portable",
+            "x-import": "ignored"
           }
         }
       }

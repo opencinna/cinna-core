@@ -414,8 +414,9 @@ share. Do not edit `publications.json` to get past that refusal.
 ### Marketplace plugins: `.cinna-plugin/plugin.json`
 
 This is for the author of a plugin marketplace repository, not for an agent folder.
-A plugin whose skills need credentials declares them once, at the plugin level, in
-`<plugin>/.cinna-plugin/plugin.json` beside its `.claude-plugin/` (contract 1.35.0;
+A plugin whose skills need credentials, repositories or MCP servers declares them
+once, at the plugin level, in `<plugin>/.cinna-plugin/plugin.json` beside its
+`.claude-plugin/` (contract 1.35.0, `repositories` and `mcp` since 1.40.0;
 `schema/cinna-plugin.schema.json`):
 
 ```json
@@ -427,6 +428,23 @@ A plugin whose skills need credentials declares them once, at the plugin level, 
       "type": "oauth2_app",
       "description": "Your company Odoo account. Sign in with Odoo; the agent acts as you."
     }
+  ],
+  "repositories": [
+    {
+      "role": "specs",
+      "url": "https://github.com/example-org/specs",
+      "description": "Where the feature specifications live."
+    },
+    {
+      "role": "product",
+      "url": null,
+      "owner": "example-org",
+      "access": "write",
+      "description": "The product you are working on."
+    }
+  ],
+  "mcp": [
+    {"server": "issues", "description": "Reads and updates the team's issues."}
   ]
 }
 ```
@@ -437,13 +455,25 @@ A plugin whose skills need credentials declares them once, at the plugin level, 
   (`slot`, `type`, optional `description`), at most 20, each `slot` at most once.
   Unknown keys inside an entry are ignored; other top-level keys are reserved for
   Cinna and ignored now.
+- `repositories` entries name a repository by `role` (lower case letters, digits,
+  `_` or `-`, at most 40 characters, starting with a letter), at most 10, each role
+  once. `url` is required: `https://<host>/<owner>/<repo>`, or `null` when the user
+  chooses the repository. With `null`, the optional `owner` says whose repository to
+  look for. `access` is `read` (the default) or `write`. A repository is not a
+  credential: do not declare a slot for it.
+- `mcp` entries name, in `server`, an MCP server the plugin needs, at most 10. The
+  server itself is defined in the plugin's `.mcp.json` or `mcpServers`; `mcp` does
+  not define it.
 - An invalid file never fails the plugin: it shows as a warning on the plugin in
-  the marketplace views and declares nothing.
+  the marketplace views and declares nothing. A bad `repositories` or `mcp` entry is
+  dropped on its own.
 - The plugin's skills may still declare `credentials:` in their SKILL.md. Cinna
   merges both on `(type, slot)`; for a slot declared in both, this file's
   `description` wins. Keeping the slots here lets each SKILL.md stay portable
   (`name` and `description` only) and just name the slot URI in its connection
   section.
+- A SKILL.md names a repository by its role, never by its URL, sends the agent to
+  guide 15 for it, and says what to do outside Cinna, where no roles are provided.
 - Never a secret: the file names what is needed, the user connects the account.
 
 When the plugin is installed for an agent, each slot is filled with a connected

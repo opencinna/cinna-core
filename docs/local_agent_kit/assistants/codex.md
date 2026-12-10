@@ -39,8 +39,8 @@ missing and you cannot install it, say so plainly and stop rather than falling b
 to a system `python` with hand-installed packages — the resulting agent will not
 match the cloud runtime.
 
-The two shipped helper scripts (`scripts/cinna_credentials.py` and
-`scripts/update_status.py`) and the kit tool `.cinna-kit/tools/kit.py` are all
+The three shipped helper scripts (`scripts/cinna_credentials.py`,
+`scripts/cinna_repos.py` and `scripts/update_status.py`) and the kit tool `.cinna-kit/tools/kit.py` are all
 standard-library-only on purpose — no packages, no network. They do need Python
 3.10+, which the macOS system `python3` (3.9) is not, so run them through
 `uv run …`: the kit tool carries inline script metadata and uv provisions the

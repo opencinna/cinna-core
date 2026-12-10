@@ -2,8 +2,8 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://opencinna.io/schema/cinna-plugin.schema.json",
   "title": ".cinna-plugin/plugin.json",
-  "description": "Cinna's declaration file for one marketplace plugin: <plugin>/.cinna-plugin/plugin.json, beside the plugin's .claude-plugin/. Declares the credential slots the plugin needs, so Cinna can provision them when the plugin is installed. Never holds a secret. Contract 1.35.0.",
-  "$comment": "additionalProperties is true at both levels on purpose: other top-level keys are reserved for later Cinna use and ignored now, and unknown keys inside an entry are ignored. Rules JSON Schema cannot state: every slot is unique within the file; a reader that sees a schema value other than 1 ignores the file and warns. An invalid file never fails the plugin: it surfaces as a component warning and declares nothing. The slot entries merge with the plugin's skills' SKILL.md credentials on (type, slot), and this file's description wins.",
+  "description": "Cinna's declaration file for one marketplace plugin: <plugin>/.cinna-plugin/plugin.json, beside the plugin's .claude-plugin/. Declares the credential slots, MCP servers and repositories the plugin needs, so Cinna can provision them when the plugin is installed. Never holds a secret. Contract 1.35.0; `repositories` and `mcp` since 1.40.0.",
+  "$comment": "additionalProperties is true at both levels on purpose: other top-level keys are reserved for later Cinna use and ignored now, and unknown keys inside an entry are ignored. Rules JSON Schema cannot state: every slot is unique within the file; every role and every mcp server is unique; a bad repositories or mcp entry is dropped on its own; a reader that sees a schema value other than 1 ignores the file and warns. An invalid file never fails the plugin: it surfaces as a component warning and declares nothing. The slot entries merge with the plugin's skills' SKILL.md credentials on (type, slot), and this file's description wins.",
   "type": "object",
   "required": ["schema"],
   "additionalProperties": true,
@@ -85,6 +85,65 @@
                 "placeholder": {"type": "string", "maxLength": 255}
               }
             }
+          }
+        }
+      }
+    },
+    "repositories": {
+      "description": "Repositories the plugin works with, at most 10, each role at most once (contract 1.40.0). A skill asks for one by role (guide 15).",
+      "type": "array",
+      "maxItems": 10,
+      "items": {
+        "type": "object",
+        "required": ["role", "url"],
+        "additionalProperties": true,
+        "properties": {
+          "role": {
+            "description": "The name the plugin's skills use for this repository, e.g. specs.",
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9_-]{0,39}$"
+          },
+          "url": {
+            "description": "https://<host>/<owner>/<repo>, or null when the user chooses the repository. Never a user name, password or token. Without `owner`.",
+            "type": ["string", "null"],
+            "maxLength": 300,
+            "pattern": "^https://[^/?#@\\s]+/[^/?#\\s]+/[^/?#\\s]+/?$"
+          },
+          "owner": {
+            "description": "Only with a null url: the account the user's choice is expected to belong to.",
+            "type": ["string", "null"],
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]{0,99}$"
+          },
+          "access": {
+            "description": "What the plugin does with the repository. Defaults to read.",
+            "enum": ["read", "write", null]
+          },
+          "description": {
+            "description": "What the repository is for, shown to the user. Plain text.",
+            "type": ["string", "null"],
+            "maxLength": 300
+          }
+        }
+      }
+    },
+    "mcp": {
+      "description": "MCP servers the plugin cannot work without, at most 10, each at most once (contract 1.40.0). Names a server the plugin already defines; it does not define one.",
+      "type": "array",
+      "maxItems": 10,
+      "items": {
+        "type": "object",
+        "required": ["server"],
+        "additionalProperties": true,
+        "properties": {
+          "server": {
+            "description": "The server's name in the plugin's `.mcp.json` or `mcpServers`, same letter case.",
+            "type": "string",
+            "minLength": 1
+          },
+          "description": {
+            "description": "What the server is for, shown to the user. Plain text.",
+            "type": ["string", "null"],
+            "maxLength": 300
           }
         }
       }

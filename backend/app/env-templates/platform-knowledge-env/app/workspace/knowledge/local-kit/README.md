@@ -24,7 +24,7 @@ Kit version `{{KIT_VERSION}}` · contract version in `CONTRACT_VERSION` · insta
 | `guides/12-keeping-up-to-date.md` | The kit may be stale, or a convention changed under you. |
 | `guides/13-design-patterns.md` | Interviewing for any new agent (§0, the role in §12), whenever the agent reaches an external system, sends or posts, answers several kinds of question, or will serve other people, and when the user asks to "review my agent" (§13). |
 | `guides/14-dashboards.md` | The owner wants to see, track or keep an eye on something over time in Cinna Desktop, or in Cinna for a cloud agent. |
-| `guides/15-github-repos.md` | The user wants to work on a GitHub repository. |
+| `guides/15-github-repos.md` | The user wants to work on a GitHub repository, or a plugin needs one. |
 | `guides/16-agent-details.md` | The user asks for a Details page for the agent. |
 | `assistants/claude-code.md` | You are Claude Code. |
 | `assistants/codex.md` | You are Codex or another sandboxed CLI assistant. |
@@ -32,7 +32,7 @@ Kit version `{{KIT_VERSION}}` · contract version in `CONTRACT_VERSION` · insta
 | `assistants/cinna-desktop.md` | You are the assistant building agents inside Cinna Desktop. |
 | `assistants/other.md` | You are anything else. |
 | `schema/cinna-agent.schema.json` | You need the exact manifest contract. |
-| `schema/cinna-plugin.schema.json` | You author a marketplace plugin that declares credential slots in `.cinna-plugin/plugin.json` (guide 08). |
+| `schema/cinna-plugin.schema.json` | You author a marketplace plugin that declares credential slots, repositories or MCP servers in `.cinna-plugin/plugin.json` (guide 08). |
 | `protocols/tasks.schema.json` | You implement a host's `cinna` task tools, or need their exact names and schemas — the Cinna Task Protocol. |
 | `skills/cinna-tasks/` | The skill that teaches agents the task protocol. Hosts deliver it; it is not part of an agent folder. |
 | `protocols/artifacts.schema.json` | You implement a host's `artifacts_publish` tool on the same `cinna` server, or need its exact schema. |

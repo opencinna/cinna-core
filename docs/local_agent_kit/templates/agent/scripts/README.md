@@ -28,6 +28,17 @@ Reads the platform-injected `credentials/credentials.json` when it exists (cloud
 otherwise assembles the values from `credentials/.env` using the `env_prefix` and
 `fields` declared for that slot in `cinna-agent.json` (local). Never prints anything.
 
+### `cinna_repos.py`
+
+The repositories this agent's plugins need, by role. Exits 1 with a sentence for the
+user when one isn't ready, and 3 where Cinna provides no repositories.
+
+```bash
+uv run scripts/cinna_repos.py require <role>
+```
+
+Reads the file named by `CINNA_REPOS_FILE`. Prints the repository as JSON.
+
 ### `update_status.py`
 
 Writes `app-data/storage/STATUS.md` atomically with `status`, `summary` and

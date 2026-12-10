@@ -27,6 +27,33 @@ gh pr view 12 --repo owner/repo
 Use `git -C app-data/repos/<owner>__<repo> …` and `gh … --repo owner/repo` instead
 of `cd … && git`. Engines' own command checks block the `cd` form.
 
+## Repositories a plugin needs
+
+A plugin can name the repositories it works with by role (`specs`, `product`). Ask
+for a role; never ask the user for a URL a role already names:
+
+    uv run scripts/cinna_repos.py require specs
+
+It prints the repository as JSON: `url`, `owner`, `name`, `access`, `path`, `cloned`.
+In a script: `from cinna_repos import require_repo`. If two plugins use the same role,
+add `--plugin <plugin name>`.
+
+1. If `cloned` is false, run `gh repo clone <owner>/<name> <path>`.
+2. Work in `path`. With `access` `read`, don't push.
+3. Exit code 3 means Cinna provides no repositories here: follow the plugin's own
+   instructions for that case.
+4. If it names several plugins, run it again with `--plugin <one of the names it
+   printed>`. If it stops with any other sentence, relay that sentence to the user
+   word for word and end your turn. Run it again when the user says to go on.
+
+If `scripts/cinna_repos.py` doesn't exist, read the JSON file named by
+`$CINNA_REPOS_FILE` instead and find the entry by `role`: `ready` and `unknown` are
+usable. A null `url` means the repository hasn't been chosen yet: the user has to
+finish setup under the message box. `unsupported_host` can't be fixed by setup: only
+GitHub repositories work for now, so tell the user that. Any other status means the
+user has to finish setup under the message box. No such variable means the same as
+exit code 3.
+
 ## Access on Cinna Desktop
 
 `gh` and `git` are already authenticated. Cinna Desktop signs them in as the user.

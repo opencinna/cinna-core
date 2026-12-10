@@ -165,6 +165,83 @@ def test_agent_schema_registers_plugins_and_mcp_servers() -> None:
     assert item["properties"]["env"]["items"]["not"] == {"required": ["value"]}
 
 
+def test_a_plugin_pin_may_hold_the_chosen_repositories() -> None:
+    plugins = _load("schema/cinna-agent.schema.json")["properties"]["marketplace_plugins"]
+    field = plugins["items"]["properties"]["repositories"]
+    # Loose on purpose: a share push is refused on any schema error.
+    assert field["type"] == "object"
+    assert field["additionalProperties"] == {"type": "string"}
+    assert field["x-scope"] == "portable"
+    assert field["x-import"] == "ignored"
+    stems = {p.stem for p in CASE_FILES}
+    assert {
+        "marketplace-plugins-repositories-valid",
+        "marketplace-plugins-repositories-malformed",
+    } <= stems
+
+
+@pytest.mark.parametrize(
+    "repositories, valid",
+    [
+        ({}, True),
+        ({"product": "https://github.com/example-org/product"}, True),
+        (None, False),
+        ([], False),
+        ("product", False),
+        ({"product": None}, False),
+        ({"product": {"url": "https://github.com/example-org/product"}}, False),
+    ],
+)
+def test_kit_py_and_the_schema_agree_on_chosen_repositories(
+    kit_module, repositories, valid
+) -> None:
+    jsonschema = pytest.importorskip("jsonschema")
+    path = CASES_DIR / "marketplace-plugins-repositories-valid.json"
+    manifest = json.loads(path.read_text(encoding="utf-8"))["manifest"]
+    (pin,) = manifest["marketplace_plugins"]
+    pin["repositories"] = repositories
+
+    report = kit_module.Report()
+    kit_module.validate_manifest(manifest, report)
+    assert reported_paths(report.errors) == (
+        set() if valid else {"marketplace_plugins.repositories"}
+    )
+    schema = jsonschema.Draft202012Validator(_load("schema/cinna-agent.schema.json"))
+    assert schema.is_valid(manifest) is valid
+
+
+def test_plugin_schema_declares_repositories_and_mcp() -> None:
+    jsonschema = pytest.importorskip("jsonschema")
+    schema = _load("schema/cinna-plugin.schema.json")
+    jsonschema.Draft202012Validator.check_schema(schema)
+    validator = jsonschema.Draft202012Validator(schema)
+
+    # Guide 08's example is what a plugin author copies.
+    guide = (KIT_DIR / "guides" / "08-knowledge-and-local-skills.md").read_text(encoding="utf-8")
+    section = guide.split("### Marketplace plugins:", 1)[1]
+    example = json.loads(re.search(r"```json\n(.*?)```", section, re.DOTALL).group(1))
+    assert example["repositories"] and example["mcp"]
+    assert validator.is_valid(example)
+
+    url = "https://github.com/example-org/specs"
+    for bad in (
+        {"url": url},
+        {"role": "specs"},
+        {"role": "Specs", "url": url},
+        {"role": "specs", "url": "http://github.com/example-org/specs"},
+        {"role": "specs", "url": "https://user:secret@github.com/example-org/specs"},
+        {"role": "specs", "url": "https://github.com/example-org"},
+        {"role": "specs", "url": url + "?ref=main"},
+        {"role": "specs", "url": url, "access": "admin"},
+        {"role": "specs", "url": url, "description": "x" * 301},
+    ):
+        assert not validator.is_valid({"schema": 1, "repositories": [bad]}), bad
+    assert not validator.is_valid({"schema": 1, "mcp": [{"description": "no server"}]})
+    for key, entry in (("repositories", {"role": "specs", "url": None}), ("mcp", {"server": "s"})):
+        assert validator.is_valid({"schema": 1, key: [entry] * 10})
+        assert not validator.is_valid({"schema": 1, key: [entry] * 11})
+
+
 def test_agent_schema_registers_sync_and_its_cases_are_in_the_set() -> None:
     sync = _load("schema/cinna-agent.schema.json")["properties"]["sync"]
     assert set(sync["properties"]) == {"auto", "on_request"}
@@ -189,7 +266,7 @@ def _load(rel: str):
 def test_contract_version_is_coherent_across_the_four_carriers() -> None:
     # LocalAgentKitService 503s the contract when these disagree.
     file_version = (KIT_DIR / "CONTRACT_VERSION").read_text(encoding="utf-8").strip()
-    assert file_version == "1.39.1"
+    assert file_version == "1.40.0"
     assert _load("kit.json")["contract_version"] == file_version
     assert _load("layout.json")["contract_version"] == file_version
     changelog = (KIT_DIR / "CHANGELOG.md").read_text(encoding="utf-8")

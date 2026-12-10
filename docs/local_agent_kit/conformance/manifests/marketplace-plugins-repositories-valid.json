@@ -1,0 +1,31 @@
+{
+  "description": "A marketplace plugin pin holding the repository the user chose for one of the plugin's roles (contract 1.40.0). Nothing to report.",
+  "manifest": {
+    "contract_version": "1.40.0",
+    "id": "0f6d2c1e-8a4b-4c3d-9e2f-1a2b3c4d5e6f",
+    "name": "Conformance Agent",
+    "slug": "conformance-agent",
+    "description": "Answers questions about invoices.",
+    "example_prompts": [
+      "Which invoices are overdue?"
+    ],
+    "marketplace_plugins": [
+      {
+        "entry_uuid": "7a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d",
+        "marketplace_uuid": "9b8c7d6e-5f4a-4b3c-8d2e-1f0a9b8c7d6e",
+        "marketplace_name": "Team plugins",
+        "name": "code-review",
+        "archive_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "repositories": {
+          "product": "https://github.com/example-org/product"
+        }
+      }
+    ]
+  },
+  "expect": {
+    "errors": [],
+    "no_warnings": [
+      "marketplace_plugins.repositories"
+    ]
+  }
+}
