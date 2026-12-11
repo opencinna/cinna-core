@@ -58,7 +58,7 @@ A sign-in in progress ends as `connected`, `denied`, `expired` or `failed`. Repo
 ### Connect
 
 1. Settings > Security > GitHub card, "Connect GitHub".
-2. The card shows a code and a link to github.com; the user approves there. The page polls every `interval` seconds; a reload resumes the same sign-in (the status carries the live flow). The user can cancel.
+2. That one click starts the sign-in, opens GitHub's code page in a new tab and copies the code where the browser allows it. The card shows the code and an "Open GitHub" link (for a blocked or closed tab); the user enters the code on github.com and approves. "Reconnect GitHub" and "Get a new code" behave the same. The page polls every `interval` seconds; a reload resumes the same sign-in (the status carries the live flow) without opening a tab. The user can cancel.
 3. When connected, the card shows the login and the installations with "manage" links, plus an "install the app" link when nothing is installed. Returning to the tab after visiting GitHub re-reads the installations; there is also an explicit check-again action.
 
 ### Sign out

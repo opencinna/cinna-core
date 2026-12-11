@@ -98,7 +98,7 @@ export function GitHubSignInStep({ reconnect }: { reconnect: boolean }) {
                 </p>
                 <p className="flex items-start gap-1.5 text-xs text-muted-foreground">
                   <Loader2 className="mt-0.5 h-3 w-3 shrink-0 animate-spin" />
-                  Waiting for you to approve in the browser…
+                  Waiting for you to approve on GitHub…
                 </p>
               </>
             ) : (
@@ -110,7 +110,7 @@ export function GitHubSignInStep({ reconnect }: { reconnect: boolean }) {
         {flow ? (
           <div className="flex shrink-0 items-center gap-1">
             <Button size="sm" asChild>
-              {/* A real link: a window opened after a request is blocked. */}
+              {/* For a blocked or closed tab, and a flow resumed on reload. */}
               <a
                 ref={openRef}
                 href={flow.verification_uri}

@@ -58,6 +58,7 @@ The gate is checked again after the GitHub calls, right before answering. Declar
 
 - `components/UserSettings/GitHub/`: `GitHubCard` (hidden when `enabled` is false), `GitHubConnection`, `GitHubInstallationRow`.
 - `components/GitHub/GitHubSignInStep.tsx`: code and link step of the device flow.
+- `utils/githubDeviceTab.ts`: the tab and the copy made by the click that starts a sign-in. The blank tab opens inside the click, has its `opener` nulled, and is only ever sent to an `https://github.com` URL (closed otherwise, or when the start fails), so a server pointed at a fake GitHub gets no automatic tab.
 - Hooks: `useGitHubStatus` (`GITHUB_QUERY_KEY`, `useGitHubRefresh`, `useRefreshGitHubOnReturn`), `useGitHubSignIn` (start, poll at the flow's `interval`, cancel).
 
 ## Tests

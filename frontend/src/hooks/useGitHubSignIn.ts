@@ -15,6 +15,11 @@ import {
   useGitHubStatus,
 } from "@/hooks/useGitHubStatus"
 import { apiErrorDetail } from "@/utils/apiErrorCode"
+import {
+  copyWhenReady,
+  openBlankTab,
+  showGitHubPage,
+} from "@/utils/githubDeviceTab"
 
 const UNREACHABLE = "GitHub could not be reached. Try again in a moment."
 
@@ -36,13 +41,21 @@ function endOf(
   return data && data.state !== "pending" ? data.state : undefined
 }
 
+/** What one click on start holds until the server has answered. */
+type StartClick = {
+  tab: Window | null
+  resolveCode: (code: string) => void
+  rejectCode: (reason: unknown) => void
+}
+
 function startMessage(error: unknown): string {
   const message = apiErrorDetail(error)?.message
   return typeof message === "string" && message ? message : UNREACHABLE
 }
 
 /**
- * Signing in to GitHub with its device flow: start, poll, cancel. A flow
+ * Signing in to GitHub with its device flow: start, poll, cancel. Starting
+ * also opens GitHub's page in a new tab and copies the code. A flow
  * already in progress (a reload, another tab) is picked up from the status.
  *
  * The flow is kept here once seen: the status stops naming it the moment it
@@ -70,19 +83,47 @@ export function useGitHubSignIn() {
       (old) => old && { ...old, device },
     )
 
+  // `isPending` lags a render behind; a second click must not open a tab.
+  const starting = useRef(false)
+
+  // The tab and the code are handled here, not in `mutate`'s callbacks: these
+  // run even if the step is closed mid-request.
   const start = useMutation({
-    mutationFn: () => GithubService.startGithubSignIn(),
+    mutationFn: (_: StartClick) => GithubService.startGithubSignIn(),
     // The user code must not outlive the flow in the cache.
     gcTime: 0,
-    onSuccess: (started) => {
+    onSuccess: (started, { tab, resolveCode }) => {
+      resolveCode(started.user_code)
+      showGitHubPage(tab, started.verification_uri)
       // Cached too, so the step resumes if it was closed meanwhile.
       setCachedFlow(started)
       setFailure(null)
       setFlow(started)
     },
-    onError: (error) =>
-      setFailure({ kind: "failed", message: startMessage(error) }),
+    onError: (error, { tab, rejectCode }) => {
+      rejectCode(error)
+      tab?.close()
+      setFailure({ kind: "failed", message: startMessage(error) })
+    },
+    onSettled: () => {
+      starting.current = false
+    },
   })
+
+  /** Call from a click: the new tab and the copy need one. */
+  const startFromClick = () => {
+    if (starting.current) return
+    starting.current = true
+    let resolveCode: StartClick["resolveCode"] = () => {}
+    let rejectCode: StartClick["rejectCode"] = () => {}
+    const code = new Promise<string>((resolve, reject) => {
+      resolveCode = resolve
+      rejectCode = reject
+    })
+    // Before the tab takes the focus the copy needs.
+    copyWhenReady(code)
+    start.mutate({ tab: openBlankTab(), resolveCode, rejectCode })
+  }
 
   const resetStart = start.reset
 
@@ -153,7 +194,7 @@ export function useGitHubSignIn() {
     /** The sign-in waiting for the user's approval on GitHub. */
     flow,
     failure,
-    start: () => start.mutate(),
+    start: startFromClick,
     isStarting: start.isPending,
     cancel: () => {
       if (flow) cancel.mutate(flow.flow_id)
