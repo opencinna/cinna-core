@@ -1,0 +1,92 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://cinna.dev/protocols/messages/v1/messages.schema.json",
+  "title": "Cinna Messages — MCP binding",
+  "description": "The message tool Cinna Desktop registers on the MCP server named `cinna`, beside the task tools of `tasks.schema.json`. Cinna Desktop only: agents in the cloud don't have it. The host loads this file and asserts its registered tool matches it. Engine-visible names are derived by the host: Claude Code `mcp__cinna__<tool>`, Codex `mcp.cinna.<tool>`, OpenCode `cinna_<tool>`; Antigravity calls its built-in `call_mcp_tool` with `ServerName: \"cinna\"` and `ToolName: \"<tool>\"`. Every call waits for the user's approval inside the tool, whatever the engine's permission mode, and no setting turns that off. No list or read tool exists: an agent sees a message only when the user opens it in that agent's chat. `declined` and `failed` are normal results (`isError: false`).",
+  "protocol_version": 1,
+  "server": "cinna",
+  "cinna_protocol": "messages/1",
+  "$defs": {},
+  "tools": {
+    "messages_send": {
+      "description": "Send a message with files to another person, by name or email, when the user explicitly asks. The user approves each send. Covers send, share, forward, message or email to a colleague or teammate.",
+      "inputSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "to",
+          "title",
+          "summary",
+          "body"
+        ],
+        "properties": {
+          "to": {
+            "type": "string",
+            "minLength": 1,
+            "description": "One person's name or email. If the name is ambiguous or unknown, the user picks the person when approving."
+          },
+          "title": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 200,
+            "description": "What the message is about, in one line."
+          },
+          "summary": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 500,
+            "description": "For the person who receives it: what this is and what is asked of them."
+          },
+          "body": {
+            "type": "string",
+            "description": "For that person's agent: a brief in Markdown, not a transcript. Goal, current state, decisions and why, what failed, next steps. At most 200 KB; empty when the summary says it all."
+          },
+          "files": {
+            "type": "array",
+            "maxItems": 20,
+            "items": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 1024
+            },
+            "description": "Files to attach, as paths relative to your workspace root. They must be inside your own folder; symlinks, folders and secrets (`.env`, keys, `credentials/`, `.git/`) are refused. At most 25 MiB each, 50 MiB in total."
+          }
+        }
+      },
+      "result": {
+        "type": "object",
+        "required": [
+          "status",
+          "message"
+        ],
+        "properties": {
+          "status": {
+            "type": "string",
+            "enum": [
+              "sent",
+              "declined",
+              "failed"
+            ],
+            "description": "`sent`: the message was delivered. `declined`: the user refused it; don't send it again unless they ask. `failed`: nothing was sent."
+          },
+          "message": {
+            "type": "string",
+            "minLength": 1,
+            "description": "A sentence you can act on: who received it, or why it wasn't sent and what to do next."
+          }
+        }
+      }
+    }
+  },
+  "x-conditional-properties": {
+    "reply_to": {
+      "description": "Added to `messages_send`'s `inputSchema.properties` only in a chat where a message was opened; never required. Elsewhere it must be absent: models fill it with an id of something else.",
+      "tool": "messages_send",
+      "schema": {
+        "type": "string",
+        "minLength": 1,
+        "description": "The id of the message opened in this chat, when you answer its sender. `to` is then that sender. Omit it for a new message."
+      }
+    }
+  }
+}
