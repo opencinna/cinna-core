@@ -99,7 +99,9 @@ async def reply_delegation(
 ) -> Any:
     """Answer the current blocked result of a delegated task; resumes its session."""
     try:
-        return await DelegationService.reply(session, current_user.id, id, data)
+        return await DelegationService.reply(
+            session, current_user.id, id, data, acting_user_id=current_user.id
+        )
     except InputTaskError as error:
         _handle_service_error(error)
 
@@ -160,7 +162,9 @@ async def create_task(
         # side effect is worse than the duplicate row the key exists to prevent.
         if created and task.auto_execute and task.selected_agent_id:
             create_task_with_error_logging(
-                InputTaskService._auto_execute_task(task),
+                InputTaskService._auto_execute_task(
+                    task, acting_user_id=current_user.id
+                ),
                 task_name=f"auto_execute_task_{task.id}"
             )
 
@@ -409,6 +413,7 @@ async def execute_task(
             user_id=current_user.id,
             mode=execute_in.mode,
             file_ids=file_ids,
+            acting_user_id=current_user.id,
         )
 
         if not success:

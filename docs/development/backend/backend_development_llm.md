@@ -217,6 +217,10 @@ sp.commit()
 
 Do not use `with session.begin_nested():` in this repo: the test harness restarts its savepoint on `after_transaction_end`, which breaks the `with` form. Example: `CapabilityKnowledgeSource.search`.
 
+### Run gate
+
+`backend/app/services/agents/run_gate.py` decides whether core hands out the owner's token to a run. A new way to start a run passes `acting_user_id` only where the code authenticated the agent's owner; otherwise it leaves it out, which closes the gate (an unstamped message is someone else's). A new call that reaches the container outside a chat turn takes `owner_run`, `someone_else_run` or `user_access` (the owner's direct access takes no lease). `backend/tests/unit/test_run_gate_call_sites.py` fails until a new call site or `acting_user_id` stamp is listed there.
+
 ### Environment lifecycle manager
 
 Always get it from `EnvironmentService.get_lifecycle_manager()` (a process-wide singleton); never construct `EnvironmentLifecycleManager()` in app code. The singleton is the one place the configured adapter and its per-environment instances live, so a second instance silently runs with a different adapter and loses instance state. Tests must patch `EnvironmentService.get_lifecycle_manager` (target `app.services.environments.environment_service.EnvironmentService.get_lifecycle_manager`) or use the `patch_environment_adapter` fixture, not a module-level `EnvironmentLifecycleManager` name. Test side: `backend/tests/README.md`.

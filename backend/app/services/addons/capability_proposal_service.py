@@ -70,6 +70,7 @@ from app.services.addons.capability_search_service import (
     ResolvedCapability,
     installed_addon_for,
 )
+from app.services.agents import run_gate
 from app.services.events.event_service import event_service
 from app.services.server_config.server_config_service import ServerConfigService
 from app.utils import create_task_with_error_logging
@@ -1530,6 +1531,7 @@ class CapabilityProposalService:
                 task, _name, created = await InputTaskService.create_task_from_agent(
                     db_session=db,
                     user_id=owner.id,
+                    sender_agent_id=agent.id,
                     with_created=True,
                     data=AgentTaskCreate(
                         title=brief.splitlines()[0].strip()[:120],
@@ -1553,7 +1555,10 @@ class CapabilityProposalService:
             # A retry after create_task_from_agent committed the task but its
             # turn never started: start it now instead of reporting success.
             success, _session, error = await InputTaskService.execute_task(
-                db_session=db, task=task, user_id=owner.id
+                db_session=db,
+                task=task,
+                user_id=owner.id,
+                acting_user_id=run_gate.agent_stamp(db, proposal.session_id, target),
             )
             if not success:
                 raise _InstallFailure(
@@ -1802,7 +1807,8 @@ class CapabilityProposalService:
         """
         from app.services.sessions.message_service import MessageService
 
-        if db.get(ChatSession, proposal.session_id) is None:
+        chat = db.get(ChatSession, proposal.session_id)
+        if chat is None:
             return
         item = CapabilityItem.model_validate(proposal.item) if proposal.item else None
         title = item.title if item else "the capability"
@@ -1823,9 +1829,28 @@ class CapabilityProposalService:
                 }
             },
             sent_to_agent_status="pending",
+            acting_user_id=CapabilityProposalService._continuation_stamp(db, chat),
             commit=False,
         )
         proposal.continuation_message_id = message.id
+
+    @staticmethod
+    def _continuation_stamp(db: Session, chat: ChatSession) -> uuid.UUID | None:
+        """The owner's id if the conversation's last user message was theirs.
+
+        The continuation carries on that message's turn, so it counts as the
+        same person's (see ``run_gate``).
+        """
+        agent = db.get(Agent, chat.agent_id) if chat.agent_id else None
+        last = db.exec(
+            select(SessionMessage)
+            .where(SessionMessage.session_id == chat.id, SessionMessage.role == "user")
+            .order_by(col(SessionMessage.sequence_number).desc())
+            .limit(1)
+        ).first()
+        if last is None or not run_gate.is_owner_batch([last], agent):
+            return None
+        return last.acting_user_id
 
     @staticmethod
     def continuation_text(

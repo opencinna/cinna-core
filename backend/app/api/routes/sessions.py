@@ -536,7 +536,9 @@ async def recover_session(
     if not current_user.is_superuser and (chat_session.user_id != current_user.id):
         raise HTTPException(status_code=400, detail="Not enough permissions")
 
-    has_resendable = SessionService.mark_session_for_recovery(db=session, session=chat_session)
+    has_resendable = SessionService.mark_session_for_recovery(
+        db=session, session=chat_session, acting_user_id=current_user.id
+    )
 
     # Add a system message to the chat indicating recovery
     from app.services.sessions.message_service import MessageService

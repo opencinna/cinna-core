@@ -29,7 +29,7 @@ import uuid
 
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.encoders import jsonable_encoder
-from fastapi.responses import JSONResponse, StreamingResponse
+from fastapi.responses import JSONResponse
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from sqlmodel import Session
 
@@ -55,6 +55,7 @@ from app.services.agent_api.agent_api_service import (
     AgentApiService,
 )
 from app.services.agent_api.agent_api_token_service import AgentApiTokenService
+from app.services.agents import run_gate
 from app.services.environments.environment_service import EnvironmentService
 from app.services.improvement.capability_request_body import (
     CapabilityRequestBodyError,
@@ -449,18 +450,19 @@ async def consumer_proxy(
 
     lifecycle = EnvironmentService.get_lifecycle_manager()
     adapter = lifecycle.get_adapter(environment)
-    try:
-        status_code, resp_headers, stream = await adapter.proxy_agent_api(
-            method=request.method,
-            path=path,
-            headers=fwd_headers,
-            body=body if body else None,
-            stream=True,
-            query_string=request.url.query,
-        )
-    except Exception as e:
-        logger.error("agent_api consumer proxy failed for agent %s path %s: %s", agent_id, path, e)
-        raise HTTPException(status_code=502, detail=f"Agent API proxy error: {e}")
+    with run_gate.someone_else_run(agent_id):
+        try:
+            status_code, resp_headers, stream = await adapter.proxy_agent_api(
+                method=request.method,
+                path=path,
+                headers=fwd_headers,
+                body=body if body else None,
+                stream=True,
+                query_string=request.url.query,
+            )
+        except Exception as e:
+            logger.error("agent_api consumer proxy failed for agent %s path %s: %s", agent_id, path, e)
+            raise HTTPException(status_code=502, detail=f"Agent API proxy error: {e}")
 
     def still_allowed(db: Session) -> bool:
         return AgentApiService.consumer_still_allowed(
@@ -472,9 +474,12 @@ async def consumer_proxy(
             path=path,
         )
 
-    return StreamingResponse(
-        AgentApiService.keep_alive_while_streaming(
-            environment.id, stream, still_allowed
+    return run_gate.LeasedStreamingResponse(
+        run_gate.lease_stream(
+            lambda: run_gate.someone_else_run(agent_id),
+            AgentApiService.keep_alive_while_streaming(
+                environment.id, stream, still_allowed
+            ),
         ),
         status_code=status_code,
         # Disable nginx buffering, so live event streams arrive as they are sent

@@ -10,6 +10,7 @@ from sqlmodel import Session as DBSession, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm.attributes import flag_modified
 from app.models import Session, SessionCreate, SessionUpdate, Agent, AgentEnvironment
+from app.services.agents import run_gate
 from app.services.environments.env_audit import (
     bind_env_action_context,
     env_action_default,
@@ -893,12 +894,17 @@ class SessionService:
         return session
 
     @staticmethod
-    def mark_session_for_recovery(db: DBSession, session: Session) -> bool:
+    def mark_session_for_recovery(
+        db: DBSession, session: Session, *, acting_user_id: UUID | None = None
+    ) -> bool:
         """Mark session for recovery. Clears external session and sets recovery_pending flag.
 
         Also detects if the last user message was followed only by system error
         messages (the typical failure pattern) and resets it to pending so it
         gets re-processed without creating a duplicate message.
+
+        ``acting_user_id``: the authenticated user who asked. The message stays
+        the agent owner's only if they are the owner.
 
         Returns:
             True if a resendable user message was found and reset to pending.
@@ -933,6 +939,7 @@ class SessionService:
         if i > 0 and i < len(messages) and messages[i].role == "user":
             messages[i].sent_to_agent_status = "pending"
             db.add(messages[i])
+            run_gate.restamp_for_resend(db, messages[i], session, acting_user_id)
             has_resendable = True
             logger.info(f"Reset user message {messages[i].id} to pending for recovery resend")
 
@@ -1476,6 +1483,7 @@ class SessionService:
         channel_reply_target: dict[str, Any] | None = None,
         client_message_id: str | None = None,
         dashboard_context: str | None = None,
+        acting_user_id: UUID | None = None,
     ) -> dict[str, Any]:
         """
         Send a message to a session and optionally initiate streaming.
@@ -1601,6 +1609,7 @@ class SessionService:
                 client_message_id=client_message_id,
                 dedupe=claim_key is not None,
                 dashboard_context=dashboard_context,
+                acting_user_id=acting_user_id,
             )
         finally:
             if claim_key is not None:
@@ -1630,6 +1639,7 @@ class SessionService:
         client_message_id: str | None = None,
         dedupe: bool = False,
         dashboard_context: str | None = None,
+        acting_user_id: UUID | None = None,
     ) -> dict[str, Any]:
         """Body of ``send_session_message``; see there.
 
@@ -1743,6 +1753,7 @@ class SessionService:
                 access_token_id=access_token_id,
                 frontend_host=settings.FRONTEND_HOST,
                 backend_base_url=backend_base_url or "",
+                acting_user_id=acting_user_id,
             )
 
             # If this handler requires a running env and the env isn't running,
@@ -1791,6 +1802,7 @@ class SessionService:
                         role="user",
                         content=content,
                         sent_to_agent_status="pending",  # queued for async streaming
+                        acting_user_id=acting_user_id,
                         message_metadata={
                             **({"channel_reply_target": channel_reply_target} if channel_reply_target else {}),
                             **client_id_metadata,
@@ -1845,6 +1857,7 @@ class SessionService:
                     content=content,
                     sent_to_agent_status="sent",
                     message_metadata=client_id_metadata or None,
+                    acting_user_id=acting_user_id,
                 )
 
             # Create system message with response (commands are deterministic, not LLM)
@@ -1960,6 +1973,7 @@ class SessionService:
                         session=db, file_ids=file_ids, environment_id=chat_session.environment_id,
                         user_id=user_id, uploader_user_id=uploader_user_id,
                         redelivered_file_ids=redelivered_file_ids,
+                        acting_user_id=acting_user_id,
                     )
                 except Exception as error:
                     db.rollback()
@@ -2000,7 +2014,8 @@ class SessionService:
                             file_ids=file_ids, agent_file_paths=uploaded_file_paths or {},
                             answers_to_message_id=answers_to_message_id,
                             message_metadata=base_message_metadata,
-                            agent_context_prefix=channel_context.transcript, commit=False,
+                            agent_context_prefix=channel_context.transcript,
+                            acting_user_id=acting_user_id, commit=False,
                         )
                     else:
                         # Prepare user message with files (uploads to agent-env)
@@ -2015,6 +2030,7 @@ class SessionService:
                             message_metadata=base_message_metadata,
                             uploader_user_id=uploader_user_id,
                             redelivered_file_ids=redelivered_file_ids,
+                            acting_user_id=acting_user_id,
                         )
                     logger.info(f"Prepared message with {len(file_ids)} files for session {session_id}")
                 except Exception as e:
@@ -2031,6 +2047,7 @@ class SessionService:
                     content=content,
                     answers_to_message_id=answers_to_message_id,
                     message_metadata=base_message_metadata if base_message_metadata else None,
+                    acting_user_id=acting_user_id,
                     commit=not context_transaction,
                 )
                 logger.info(f"Created user message for session {session_id}")

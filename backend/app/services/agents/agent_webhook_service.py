@@ -31,6 +31,7 @@ from app.models import (
     AgentWebhookUpdate,
     SessionCreate,
 )
+from app.services.agents import run_gate
 from app.services.agents.agent_webhook_errors import (
     WebhookNotFoundError,
     WebhookPermissionError,
@@ -768,14 +769,15 @@ class AgentWebhookService:
         timeout_seconds = webhook.command_timeout_seconds or 120
 
         try:
-            exec_result = await agent_env_connector.exec_command(
-                base_url=base_url,
-                auth_token=auth_token,
-                command=webhook.command or "",
-                timeout=timeout_seconds,
-                env=exec_env,
-                stdin=payload_text,
-            )
+            with run_gate.someone_else_run(environment.agent_id):
+                exec_result = await agent_env_connector.exec_command(
+                    base_url=base_url,
+                    auth_token=auth_token,
+                    command=webhook.command or "",
+                    timeout=timeout_seconds,
+                    env=exec_env,
+                    stdin=payload_text,
+                )
         except RuntimeError as exc:
             return cls._create_log(
                 db_session,

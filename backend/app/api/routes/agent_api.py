@@ -17,9 +17,10 @@ All routes require the authenticated owner (or a superuser).
 """
 import logging
 import uuid
+from contextlib import AbstractContextManager
 
 from fastapi import APIRouter, HTTPException, Request
-from fastapi.responses import JSONResponse, Response, StreamingResponse
+from fastapi.responses import JSONResponse, Response
 from sqlmodel import Session
 
 from app.api.deps import (
@@ -60,6 +61,7 @@ from app.services.agent_api.agent_api_token_service import (
     AgentApiTokenError,
     AgentApiTokenService,
 )
+from app.services.agents import run_gate
 from app.services.environments.environment_service import EnvironmentService
 from app.services.users.user_group_access import UserGroupAccess
 
@@ -254,18 +256,24 @@ async def proxy_agent_api(
     lifecycle = EnvironmentService.get_lifecycle_manager()
     adapter = lifecycle.get_adapter(environment)
 
-    try:
-        status_code, resp_headers, stream = await adapter.proxy_agent_api(
-            method=request.method,
-            path=path,
-            headers=fwd_headers,
-            body=body if body else None,
-            stream=True,
-            query_string=request.url.query,
-        )
-    except Exception as e:
-        logger.error("agent_api owner proxy failed for agent %s path %s: %s", agent_id, path, e)
-        raise HTTPException(status_code=502, detail=f"Agent API proxy error: {e}")
+    owner_id, user_id = agent.owner_id, current_user.id
+
+    def lease() -> AbstractContextManager[None]:
+        return run_gate.user_access(agent_id, owner_id, user_id)
+
+    with lease():
+        try:
+            status_code, resp_headers, stream = await adapter.proxy_agent_api(
+                method=request.method,
+                path=path,
+                headers=fwd_headers,
+                body=body if body else None,
+                stream=True,
+                query_string=request.url.query,
+            )
+        except Exception as e:
+            logger.error("agent_api owner proxy failed for agent %s path %s: %s", agent_id, path, e)
+            raise HTTPException(status_code=502, detail=f"Agent API proxy error: {e}")
 
     def still_allowed(db: Session) -> bool:
         user = recheck_user_claims(db, token_claims)
@@ -273,9 +281,12 @@ async def proxy_agent_api(
             db, agent_id, user
         )
 
-    return StreamingResponse(
-        AgentApiService.keep_alive_while_streaming(
-            environment.id, stream, still_allowed
+    return run_gate.LeasedStreamingResponse(
+        run_gate.lease_stream(
+            lease,
+            AgentApiService.keep_alive_while_streaming(
+                environment.id, stream, still_allowed
+            ),
         ),
         status_code=status_code,
         # Disable nginx buffering, so live event streams arrive as they are sent

@@ -145,6 +145,7 @@ from app.models.mcp.mcp_provider import (
 )
 from app.models.users.user_workspace import UserWorkspacesPublic
 from app.services.addons.capability_search_service import CapabilitySearchService
+from app.services.agents import run_gate
 from app.services.cli.account_api_proxy_policy import ApiProxyDenied
 from app.services.cli.account_api_proxy_service import AccountApiProxyService
 from app.services.cli.account_cli_service import (
@@ -909,12 +910,16 @@ async def exec_command(
             )
 
         timeout = body.timeout or CLIService.DEFAULT_CLI_EXEC_TIMEOUT_SECONDS
+        owner_id, user_id = cli_ctx.agent.owner_id, cli_ctx.user.id
         return HeldStreamingResponse(
-            CLIService.stream_exec(
-                environment=cli_ctx.environment,
-                command=body.command,
-                timeout=timeout,
-                audit_log_id=audit_log_id,
+            run_gate.lease_stream(
+                lambda: run_gate.user_access(agent_id, owner_id, user_id),
+                CLIService.stream_exec(
+                    environment=cli_ctx.environment,
+                    command=body.command,
+                    timeout=timeout,
+                    audit_log_id=audit_log_id,
+                ),
             ),
             hold=hold,
             run_lease_seconds=timeout + EXEC_LEASE_MARGIN_SECONDS,
@@ -944,7 +949,8 @@ async def sync_stream_ws(
         await websocket.close(code=1008)
         return
 
-    await CLIService.run_sync_tunnel(websocket, cli_ctx)
+    with run_gate.user_access(agent_id, cli_ctx.agent.owner_id, cli_ctx.user.id):
+        await CLIService.run_sync_tunnel(websocket, cli_ctx)
 
 
 # ── Account CLI Routes ───────────────────────────────────────────────────────

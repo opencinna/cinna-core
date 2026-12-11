@@ -123,6 +123,7 @@ class ChannelIngestionService:
         channel_reply_target: dict[str, Any] | None = None,
         client_message_id: str | None = None,
         dashboard_context: str | None = None,
+        acting_user_id: UUID | None = None,
     ) -> IngestionResult:
         """Run the full inbound ingestion flow (plan §4.1).
 
@@ -139,6 +140,8 @@ class ChannelIngestionService:
         ``_STAMPABLE_COLUMNS``. Ignored on resume.
 
         Args:
+            acting_user_id: The agent's owner, when the caller authenticated
+                them (see ``run_gate``); external channels leave it out.
             dashboard_context: Already sanitised dashboard context
                 (``dashboard_context.sanitize``), passed to
                 ``send_session_message``; only for a session with a dashboard.
@@ -213,6 +216,7 @@ class ChannelIngestionService:
             channel_reply_target=channel_reply_target,
             client_message_id=client_message_id,
             dashboard_context=dashboard_context,
+            acting_user_id=acting_user_id,
         )
 
         # Step 4: map the dict return into `IngestionResult`. `message` is a

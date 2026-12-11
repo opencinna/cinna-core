@@ -191,6 +191,7 @@ async def send_message_stream(
         answers_to_message_id=message_in.answers_to_message_id,
         page_context=safe_page_context,
         dashboard_context=safe_dashboard_context,
+        acting_user_id=None if isinstance(caller, GuestShareContext) else caller.id,
     )
 
     # Handle error results

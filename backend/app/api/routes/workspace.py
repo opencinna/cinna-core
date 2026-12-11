@@ -7,6 +7,7 @@ from pydantic import BaseModel
 
 from app.api.deps import CurrentUser, CurrentUserOrGuest, GuestShareContext, SessionDep
 from app.models import AgentEnvironment, Agent, User
+from app.services.agents import run_gate
 from app.services.environments.environment_service import EnvironmentService
 from app.services.ai_functions.ai_functions_service import AIFunctionsService
 from app.services.sharing.agent_guest_share_service import AgentGuestShareService
@@ -423,13 +424,14 @@ async def execute_database_query(
     try:
         lifecycle_manager = EnvironmentService.get_lifecycle_manager()
         adapter = lifecycle_manager.get_adapter(environment)
-        return await adapter.execute_database_query(
-            path=request.path,
-            query=request.query,
-            page=request.page,
-            page_size=request.page_size,
-            timeout_seconds=request.timeout_seconds
-        )
+        with run_gate.user_access(agent.id, agent.owner_id, current_user.id):
+            return await adapter.execute_database_query(
+                path=request.path,
+                query=request.query,
+                page=request.page,
+                page_size=request.page_size,
+                timeout_seconds=request.timeout_seconds
+            )
 
     except Exception as e:
         # Return error in response format rather than HTTP error

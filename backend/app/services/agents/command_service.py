@@ -29,6 +29,8 @@ class CommandContext:
     access_token_id: UUID | None = None
     frontend_host: str = ""
     backend_base_url: str = ""
+    # The authenticated user behind the command (see run_gate); None = unproven
+    acting_user_id: UUID | None = None
 
 
 CommandDisplay = Literal["notice", "document"]

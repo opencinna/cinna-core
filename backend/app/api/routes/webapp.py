@@ -17,6 +17,7 @@ from sqlmodel import Session
 from app.api.deps import CurrentUser, SessionDep, authenticate_user_jwt
 from app.core.config import settings
 from app.models import Agent, AgentEnvironment, User
+from app.services.agents import run_gate
 from app.services.environments.environment_service import EnvironmentService
 from app.services.webapp.webapp_service import (
     WebappService,
@@ -122,7 +123,8 @@ async def webapp_data_api(
     timeout = min(body.timeout if body else 60, 300)
 
     try:
-        status_code, content = await adapter.call_webapp_api(endpoint, params, timeout)
+        with run_gate.user_access(agent.id, agent.owner_id, current_user.id):
+            status_code, content = await adapter.call_webapp_api(endpoint, params, timeout)
         return Response(
             content=content,
             status_code=status_code,

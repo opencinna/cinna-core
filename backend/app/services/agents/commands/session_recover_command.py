@@ -19,6 +19,7 @@ from datetime import UTC, datetime
 from sqlalchemy.orm.attributes import flag_modified
 from sqlmodel import select
 
+from app.services.agents import run_gate
 from app.services.agents.command_service import CommandHandler, CommandContext, CommandResult
 from app.core.db import create_session as create_db_session
 
@@ -95,6 +96,9 @@ class SessionRecoverCommandHandler(CommandHandler):
             if i > start_idx and i < len(messages) and messages[i].role == "user":
                 messages[i].sent_to_agent_status = "pending"
                 db.add(messages[i])
+                run_gate.restamp_for_resend(
+                    db, messages[i], session, context.acting_user_id
+                )
                 has_resendable = True
                 logger.info(
                     f"Recovery command: reset user message {messages[i].id} to pending"

@@ -101,6 +101,7 @@ from app.models.events.security_event import (
     CLI_ACCOUNT_TOKEN_CREATED,
     SecurityEventCreate,
 )
+from app.services.agents import run_gate
 from app.services.agents.agent_service import AgentService, CanBuildError
 from app.services.cli.cli_auth import CLI_TOKEN_EXPIRY_DAYS, CLIAuthService
 from app.services.common.rate_limiter import RateLimiter
@@ -1029,14 +1030,15 @@ class AccountCLIService:
         lifecycle = EnvironmentService.get_lifecycle_manager()
         adapter = lifecycle.get_adapter(environment)
         try:
-            status_code, resp_headers, body_bytes = await adapter.proxy_agent_api(
-                method=method,
-                path=norm_path,
-                headers=headers,
-                body=body,
-                stream=False,
-                query_string=query_string,
-            )
+            with run_gate.user_access(agent.id, agent.owner_id, user.id):
+                status_code, resp_headers, body_bytes = await adapter.proxy_agent_api(
+                    method=method,
+                    path=norm_path,
+                    headers=headers,
+                    body=body,
+                    stream=False,
+                    query_string=query_string,
+                )
         except Exception as e:  # transport failure (env up, child unreachable)
             # Mirror the UI owner-preview proxy: a proxy transport error is a 502.
             raise AgentApiError(

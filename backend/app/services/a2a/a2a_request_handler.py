@@ -196,6 +196,13 @@ class A2ARequestHandler:
         """
         return None
 
+    def _acting_user_id(self) -> UUID | None:
+        """The authenticated user behind the message (see ``run_gate``).
+
+        Default: ``None`` — an A2A access token proves no user.
+        """
+        return None
+
     def _integration_type_for_new_session(self) -> str | None:
         """``integration_type`` to pass to ``SessionService.send_session_message``.
 
@@ -439,6 +446,7 @@ class A2ARequestHandler:
                 extra_session_kwargs=extra_kwargs or None,
                 client_message_id=client_message_id,
                 dashboard_context=safe_dashboard_context,
+                acting_user_id=self._acting_user_id(),
             )
 
         if ingestion.action == "error":
@@ -628,6 +636,7 @@ class A2ARequestHandler:
             backend_base_url=self.backend_base_url,
             client_message_id=client_message_id,
             dashboard_context=safe_dashboard_context,
+            acting_user_id=self._acting_user_id(),
         )
 
         if result["action"] == "error":

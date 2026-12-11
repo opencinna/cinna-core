@@ -11,6 +11,7 @@ from fastapi.responses import Response, HTMLResponse
 
 from app.api.deps import SessionDep
 from app.models import Agent, AgentWebappShare
+from app.services.agents import run_gate
 from app.services.webapp.agent_webapp_share_service import AgentWebappShareService
 from app.services.environments.environment_service import EnvironmentService
 from app.services.webapp.webapp_service import WebappService, WEBAPP_SIZE_LIMIT_BYTES
@@ -94,19 +95,20 @@ async def webapp_public_data_api(
     params = body.get("params", {})
     timeout = min(body.get("timeout", 60), 300)
 
-    try:
-        status_code, content = await adapter.call_webapp_api(endpoint, params, timeout)
-        return Response(
-            content=content,
-            status_code=status_code,
-            media_type="application/json",
-            headers={
-                "Cache-Control": "no-store",
-                "Content-Security-Policy": "frame-ancestors *",
-            },
-        )
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e))
+    with run_gate.someone_else_run(agent.id):
+        try:
+            status_code, content = await adapter.call_webapp_api(endpoint, params, timeout)
+            return Response(
+                content=content,
+                status_code=status_code,
+                media_type="application/json",
+                headers={
+                    "Cache-Control": "no-store",
+                    "Content-Security-Policy": "frame-ancestors *",
+                },
+            )
+        except Exception as e:
+            raise HTTPException(status_code=500, detail=str(e))
 
 
 @router.get("/{token}/{path:path}")

@@ -119,6 +119,10 @@ class SessionMessage(SQLModel, table=True):
     status: str = ""  # "" | "user_interrupted" | "error" | "aborted"
     status_message: str | None = None  # Error details or interrupt reason
     sent_to_agent_status: str = "pending"  # "pending" | "sent" - tracks if user message was sent to agent-env
+    # The authenticated user behind this message, set by the server only where
+    # it proved one; NULL = not the owner (see services/agents/run_gate.py). No
+    # FK: a deleted user's id can never equal an owner's. Not in MessagePublic.
+    acting_user_id: uuid.UUID | None = None
 
     # Note: 'files' attribute is populated at runtime by service layer
     # (Not declared as Field to avoid SQLModel table column creation)

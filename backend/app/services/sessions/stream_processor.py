@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from contextlib import AbstractContextManager
 from typing import Any, Awaitable, Callable, Protocol, runtime_checkable
 from uuid import UUID
 
@@ -26,6 +27,7 @@ from sqlmodel import Session as DbSession
 
 from app.models import Agent, Session as ChatSession
 from app.models.environments.environment import AgentEnvironment
+from app.services.agents import run_gate
 from app.services.sessions.message_service import MessageService
 from app.services.sessions.session_service import SessionService
 
@@ -238,6 +240,7 @@ class SessionStreamProcessor:
             )
 
             all_message_ids = [msg.id for b in batches for msg in b["messages"]]
+            clear_recovery_pending = False
 
             # Extract prior-command IDs attached by collect_pending_batches / build_non_llm_prefix
             included_command_ids: list[UUID] = batches[0].get("_included_command_ids", []) if batches else []
@@ -252,13 +255,8 @@ class SessionStreamProcessor:
                             if batch["routing"] is None:
                                 batch["content"] = f"{recovery_context}\n\n{batch['content']}"
                                 break
-                    # Clear recovery_pending flag
-                    chat_session.session_metadata.pop("recovery_pending", None)
-                    from sqlalchemy.orm.attributes import flag_modified
-                    flag_modified(chat_session, "session_metadata")
-                    db.add(chat_session)
-                    db.commit()
-                    db.refresh(chat_session)
+                    # Cleared once the run lease is held: a refused run keeps it.
+                    clear_recovery_pending = True
 
             # Step 3: Determine webapp context injection (UI path only)
             # Applies to the first LLM batch that has page_context messages
@@ -299,6 +297,59 @@ class SessionStreamProcessor:
                     return ""
                 self.environment = environment
 
+            lease = self._run_lease(db, batches)
+
+        with lease:
+            if clear_recovery_pending:
+                self._clear_recovery_pending()
+            return await self._stream_batches(
+                batches,
+                all_message_ids=all_message_ids,
+                included_command_ids=included_command_ids,
+                session_mode=session_mode,
+                external_session_id=external_session_id,
+                include_extra_instructions=include_extra_instructions,
+                extra_instructions_prepend=extra_instructions_prepend,
+            )
+
+    def _clear_recovery_pending(self) -> None:
+        """Drop the session's ``recovery_pending`` flag, in a session of its own."""
+        from sqlalchemy.orm.attributes import flag_modified
+
+        with self.get_fresh_db_session() as db:
+            chat_session = db.get(ChatSession, self.session_id)
+            if chat_session and chat_session.session_metadata.pop("recovery_pending", None):
+                flag_modified(chat_session, "session_metadata")
+                db.add(chat_session)
+                db.commit()
+
+    def _run_lease(
+        self, db: DbSession, batches: list[dict[str, Any]]
+    ) -> AbstractContextManager[None]:
+        """The run-gate lease of this run: the owner's, or someone else's.
+
+        The batches make one run, so a single message that is not the agent
+        owner's makes all of it someone else's. Entering that lease records the
+        run before anything reaches the container, and raises if it cannot.
+        """
+        agent_id = self.environment.agent_id
+        messages = [msg for batch in batches for msg in batch["messages"]]
+        if run_gate.is_owner_batch(messages, db.get(Agent, agent_id)):
+            return run_gate.owner_run(agent_id)
+        return run_gate.someone_else_run(agent_id)
+
+    async def _stream_batches(
+        self,
+        batches: list[dict[str, Any]],
+        *,
+        all_message_ids: list[UUID],
+        included_command_ids: list[UUID],
+        session_mode: str,
+        external_session_id: str | None,
+        include_extra_instructions: str | None,
+        extra_instructions_prepend: str | None,
+    ) -> str:
+        """Steps 4-7 of ``_process_inner``: mark sent → stream → complete."""
         # Step 4: Notify handler that streaming is about to start
         await self.event_handler.on_stream_starting(len(all_message_ids))
 

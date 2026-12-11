@@ -40,6 +40,7 @@ from app.models.tasks.task_protocol import (
     TasksReportRequest,
     TasksUpdateRequest,
 )
+from app.services.agents import run_gate
 from app.services.sessions.session_service import SessionService
 from app.services.tasks.delegation_service import DelegationService
 from app.services.tasks.input_task_service import (
@@ -595,6 +596,7 @@ class TaskProtocolService:
                 db_session=db,
                 parent_task_id=parent.id,
                 creating_agent_id=ctx.agent.id,
+                sender_agent_id=ctx.agent.id,
                 with_created=True,
                 data=AgentSubtaskCreate(
                     title=data.title,
@@ -618,6 +620,7 @@ class TaskProtocolService:
             task, _resolved, created = await InputTaskService.create_task_from_agent(
                 db_session=db,
                 user_id=ctx.owner.id,
+                sender_agent_id=ctx.agent.id,
                 with_created=True,
                 data=AgentTaskCreate(
                     title=data.title,
@@ -869,6 +872,9 @@ class TaskProtocolService:
                 db, ctx.owner.id, task.id,
                 DelegationReply(result_id=UUID(result["id"]), message=data.message),
                 require_delegation=False,
+                acting_user_id=TaskProtocolService._reply_stamp(
+                    db, session, result.get("session_id")
+                ),
             )
             return {
                 "ref": _ref_of(task),
@@ -888,10 +894,20 @@ class TaskProtocolService:
             content=data.message,
             get_fresh_db_session=create_session,
             client_message_id=TaskProtocolService._follow_up_id(db, session, task, data.message),
+            acting_user_id=TaskProtocolService._reply_stamp(db, session, linked.id),
         )
         if response.get("action") == "error":
             raise ValidationError(response.get("message") or "The conversation did not accept the message")
         return {"ref": _ref_of(task), "answered_question": False, "delivered": True}
+
+    @staticmethod
+    def _reply_stamp(
+        db: DBSession, sender: Session, recipient_id: UUID | str | None
+    ) -> UUID | None:
+        """Whose message a reply from one conversation to another is (``run_gate``)."""
+        recipient = db.get(Session, UUID(str(recipient_id))) if recipient_id else None
+        target = db.get(Agent, recipient.agent_id) if recipient and recipient.agent_id else None
+        return run_gate.agent_stamp(db, sender.id, target, sender_agent_id=sender.agent_id)
 
     @staticmethod
     def _follow_up_id(db: DBSession, session: Session, task: InputTask, message: str) -> str:

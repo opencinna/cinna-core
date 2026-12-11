@@ -53,6 +53,7 @@ from app.models import (
     Session as ChatSession,
 )
 from app.services.environments.environment_service import EnvironmentService
+from app.services.agents import run_gate
 from app.services.agents.agent_service import AgentService
 from app.models.agents.agent_details import AgentDetailsPublic
 from app.services.agents.agent_details.service import (
@@ -781,18 +782,20 @@ def create_schedule(
         )
 
     try:
-        return AgentSchedulerService.create_schedule(
-            session=session,
-            agent_id=id,
-            name=data.name,
-            cron_string=data.cron_string,
-            timezone=data.timezone,
-            description=data.description,
-            prompt=data.prompt,
-            enabled=data.enabled,
-            schedule_type=data.schedule_type,
-            command=data.command,
-        )
+        # A non-owner (superuser) deciding what runs closes the gate for the agent.
+        with run_gate.user_access(agent.id, agent.owner_id, current_user.id):
+            return AgentSchedulerService.create_schedule(
+                session=session,
+                agent_id=id,
+                name=data.name,
+                cron_string=data.cron_string,
+                timezone=data.timezone,
+                description=data.description,
+                prompt=data.prompt,
+                enabled=data.enabled,
+                schedule_type=data.schedule_type,
+                command=data.command,
+            )
     except ScheduleError as e:
         _handle_schedule_error(e)
 
@@ -848,7 +851,8 @@ def update_schedule(
                 ),
             )
 
-        return AgentSchedulerService.update_schedule(session, schedule, **fields)
+        with run_gate.user_access(agent.id, agent.owner_id, current_user.id):
+            return AgentSchedulerService.update_schedule(session, schedule, **fields)
     except ScheduleError as e:
         _handle_schedule_error(e)
 
@@ -899,11 +903,12 @@ async def run_schedule_now(
     schedule will execute automatically once the environment is ready.
     """
     try:
-        AgentSchedulerService.verify_agent_access(
+        agent = AgentSchedulerService.verify_agent_access(
             session, id, current_user.id, is_superuser=current_user.is_superuser
         )
         AgentSchedulerService.get_schedule_for_agent(session, id, schedule_id)
-        result = await AgentSchedulerService.execute_now(session, id, schedule_id)
+        with run_gate.user_access(agent.id, agent.owner_id, current_user.id):
+            result = await AgentSchedulerService.execute_now(session, id, schedule_id)
         return Message(message=_RUN_NOW_MESSAGES[result.action])
     except ScheduleError as e:
         _handle_schedule_error(e)
@@ -1237,7 +1242,9 @@ async def update_session_state(
         )
 
     chat_session = session.get(ChatSession, session_id)
-    if not chat_session:
+    # Only the session's own user may declare its outcome (no superuser bypass):
+    # the summary is later delivered to the source agent as the owner's words.
+    if not chat_session or chat_session.user_id != current_user.id:
         return UpdateSessionStateResponse(
             success=False,
             error="Session not found"
@@ -1299,7 +1306,7 @@ async def respond_to_task(
 
     # Look up task
     task = session.get(InputTask, task_id)
-    if not task:
+    if not task or task.owner_id != current_user.id:
         return UpdateSessionStateResponse(
             success=False,
             error="Task not found"
@@ -1342,6 +1349,7 @@ async def respond_to_task(
         session_id=task.session_id,
         user_id=current_user.id,
         content=data.message.strip(),
+        acting_user_id=current_user.id,
     )
 
     if result.get("action") == "error":

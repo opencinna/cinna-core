@@ -191,6 +191,13 @@ class Agent(AgentBase, table=True):
     created_at: datetime = Field(default_factory=lambda: datetime.now(UTC))
     updated_at: datetime = Field(default_factory=lambda: datetime.now(UTC))
 
+    # When somebody other than the owner last used this agent (to the hour);
+    # NULL = not since the owner last allowed it. Closes GitHub and plugin MCP
+    # for the agent: see services/agents/run_gate.py.
+    outsider_ran_at: datetime | None = Field(
+        default=None, sa_column=Column(DateTime(timezone=True), nullable=True)
+    )
+
     # Per-prompt logical clocks — the LWW tiebreaker for the DB side of the
     # prompt-sync reconcile. Bumped whenever the corresponding DB prompt content
     # changes (UI edit, env→DB pull, bundle apply-update). Nullable so existing

@@ -7,6 +7,7 @@ from sqlalchemy.orm.attributes import flag_modified
 from sqlmodel import Session, func, select
 from app.models import Agent, AgentCreate, AgentPublic, AgentUpdate, User, SessionCreate, AgentHandoverConfig, AgentEnvironment, Session as ChatSession, AgentSdkConfig, InputTaskCreate
 from app.models.environments.environment import AgentEnvironmentCreate
+from app.services.agents import run_gate
 from app.services.environments.environment_service import EnvironmentService
 from app.services.environments.env_audit import (
     actor_from_user,
@@ -1303,6 +1304,9 @@ class AgentService:
                     task=task,
                     user_id=user.id,
                     message_to_send=message_to_send,
+                    acting_user_id=run_gate.agent_stamp(
+                        session, source_session_id, target_agent
+                    ),
                 )
 
                 if not success:

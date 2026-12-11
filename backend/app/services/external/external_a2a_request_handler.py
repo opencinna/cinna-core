@@ -322,6 +322,7 @@ class ExternalA2ARequestHandler:
             environment=environment,
             integration_type="external",
             session_owner_id=user.id,
+            acting_user_id=user.id,
             client_kind=client_kind,
             external_client_id=external_client_id,
         )

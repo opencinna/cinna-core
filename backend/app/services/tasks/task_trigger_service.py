@@ -14,6 +14,7 @@ from app.core.config import settings
 from app.core.db import engine
 from app.core.security import encrypt_field, decrypt_field
 from app.models import (
+    Agent,
     InputTask,
     TaskTrigger,
     TriggerType,
@@ -405,6 +406,8 @@ class TaskTriggerService:
         db_session: DBSession,
         trigger: TaskTrigger,
         payload: str | None = None,
+        *,
+        acting_user_id: UUID | None = None,
     ) -> None:
         """
         Fire a trigger: assemble prompt and execute the task.
@@ -413,6 +416,8 @@ class TaskTriggerService:
             db_session: Database session
             trigger: The trigger to fire
             payload: Dynamic payload (webhook body)
+            acting_user_id: The trigger's owner for a time trigger; a webhook
+                leaves it out (see ``run_gate``)
         """
         from app.services.tasks.input_task_service import InputTaskService
 
@@ -426,6 +431,17 @@ class TaskTriggerService:
                 f"Trigger {trigger.id}: task {trigger.task_id} has no selected agent"
             )
             return
+
+        # A task an agent wrote (delegated) carries that agent's words: the
+        # owner's stamp holds only while the author is still open.
+        if acting_user_id is not None and task.source_session_id is not None:
+            from app.services.agents import run_gate
+
+            acting_user_id = run_gate.agent_stamp(
+                db_session,
+                task.source_session_id,
+                db_session.get(Agent, task.selected_agent_id),
+            )
 
         # Assemble prompt
         parts = [task.current_description]
@@ -445,6 +461,7 @@ class TaskTriggerService:
             task=task,
             user_id=trigger.owner_id,
             message_to_send=combined_prompt,
+            acting_user_id=acting_user_id,
         )
 
         if not success:
@@ -510,7 +527,9 @@ class TaskTriggerService:
 
             for trigger in all_due:
                 try:
-                    await TaskTriggerService.fire_trigger(db_session, trigger)
+                    await TaskTriggerService.fire_trigger(
+                        db_session, trigger, acting_user_id=trigger.owner_id
+                    )
                 except Exception as e:
                     logger.error(
                         f"Error firing trigger {trigger.id}: {e}", exc_info=True

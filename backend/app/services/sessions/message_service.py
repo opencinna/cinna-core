@@ -1,3 +1,4 @@
+from contextlib import nullcontext
 from contextvars import ContextVar
 from uuid import UUID
 from datetime import datetime, UTC
@@ -823,11 +824,15 @@ class MessageService:
         file_ids: list[UUID] | None = None,
         sent_to_agent_status: str = "pending",
         *,
+        acting_user_id: UUID | None = None,
         commit: bool = True,
     ) -> SessionMessage:
         """Create message in session with auto-incremented sequence.
 
         If file_ids provided, creates message_files junction records.
+
+        ``acting_user_id``: the authenticated user behind a user message, see
+        ``run_gate``. Never request data; leave it out when nobody proved it.
         """
         # Get the next sequence number for this session
         statement = select(func.max(SessionMessage.sequence_number)).where(
@@ -847,6 +852,7 @@ class MessageService:
             status=status,
             status_message=status_message,
             sent_to_agent_status=sent_to_agent_status,
+            acting_user_id=acting_user_id,
         )
         session.add(message)
 
@@ -897,6 +903,7 @@ class MessageService:
         uploader_user_id: UUID | None = None,
         redelivered_file_ids: set[UUID] | None = None,
         agent_context_prefix: str | None = None,
+        acting_user_id: UUID | None = None,
         commit: bool = True,
     ) -> tuple[SessionMessage, str]:
         """
@@ -950,12 +957,14 @@ class MessageService:
             session=session, file_ids=file_ids, environment_id=environment_id,
             user_id=user_id, uploader_user_id=uploader_user_id,
             redelivered_file_ids=redelivered_file_ids,
+            acting_user_id=acting_user_id,
         )
         return MessageService.create_user_message_with_uploaded_files(
             session=session, session_id=session_id, message_content=message_content,
             file_ids=file_ids, agent_file_paths=agent_file_paths,
             answers_to_message_id=answers_to_message_id, message_metadata=message_metadata,
-            agent_context_prefix=agent_context_prefix, commit=commit,
+            agent_context_prefix=agent_context_prefix,
+            acting_user_id=acting_user_id, commit=commit,
         )
 
     @staticmethod
@@ -963,13 +972,19 @@ class MessageService:
         *, session: Session, file_ids: list[UUID], environment_id: UUID,
         user_id: UUID, uploader_user_id: UUID | None = None,
         redelivered_file_ids: set[UUID] | None = None,
+        acting_user_id: UUID | None = None,
     ) -> dict[UUID, str]:
         """Validate the uploader and transfer files without writing message rows.
 
         Channel ingestion calls this before acquiring its binding row lock;
         blocking PostgreSQL locks must never be held over async file transfers.
         Other callers use the composed prepare_user_message_with_files method.
+
+        ``acting_user_id``: the stamp of the message these files belong to. The
+        files reach the container before the message is marked, so an upload
+        the agent's owner did not stamp closes the run gate first.
         """
+        from app.services.agents import run_gate
         from app.models.files.file_upload import FileUpload
         from app.services.files.file_service import FileService
 
@@ -1002,12 +1017,20 @@ class MessageService:
                 )
 
         # Upload files to agent-env
+        environment = session.get(AgentEnvironment, environment_id)
+        agent = session.get(Agent, environment.agent_id) if environment else None
+        gate = (
+            run_gate.someone_else_run(agent.id)
+            if agent is not None and acting_user_id != agent.owner_id
+            else nullcontext()
+        )
         try:
-            agent_file_paths = await FileService.upload_files_to_agent_env(
-                session=session,
-                file_ids=file_ids,
-                environment_id=environment_id,
-            )
+            with gate:
+                agent_file_paths = await FileService.upload_files_to_agent_env(
+                    session=session,
+                    file_ids=file_ids,
+                    environment_id=environment_id,
+                )
         except Exception as e:
             raise MessageServiceError(
                 f"Failed to upload files to agent environment: {str(e)}",
@@ -1022,7 +1045,8 @@ class MessageService:
         file_ids: list[UUID], agent_file_paths: dict[UUID, str],
         answers_to_message_id: UUID | None = None,
         message_metadata: dict | None = None,
-        agent_context_prefix: str | None = None, commit: bool = True,
+        agent_context_prefix: str | None = None,
+        acting_user_id: UUID | None = None, commit: bool = True,
     ) -> tuple[SessionMessage, str]:
         """Persist a previously validated transfer. Synchronous: no external I/O.
 
@@ -1054,6 +1078,7 @@ class MessageService:
             answers_to_message_id=answers_to_message_id,
             file_ids=file_ids,
             message_metadata=message_metadata,
+            acting_user_id=acting_user_id,
             commit=commit,
         )
 

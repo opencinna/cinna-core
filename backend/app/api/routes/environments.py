@@ -24,6 +24,7 @@ from app.models import (
     UsageIntentResponse,
     Message,
 )
+from app.services.agents import run_gate
 from app.services.environments.agent_env_action_log_service import (
     AgentEnvActionLogService,
 )
@@ -590,14 +591,15 @@ async def environment_terminal_ws(
         EnvironmentConsoleService,
     )
 
-    await EnvironmentConsoleService.run_terminal_tunnel(
-        websocket=websocket,
-        environment=ctx.environment,
-        agent_id=ctx.agent.id,
-        user=ctx.user,
-        raw_token=ctx.raw_token,
-        source_ip=_ws_source_ip(websocket),
-    )
+    with run_gate.user_access(ctx.agent.id, ctx.agent.owner_id, ctx.user.id):
+        await EnvironmentConsoleService.run_terminal_tunnel(
+            websocket=websocket,
+            environment=ctx.environment,
+            agent_id=ctx.agent.id,
+            user=ctx.user,
+            raw_token=ctx.raw_token,
+            source_ip=_ws_source_ip(websocket),
+        )
 
 
 @console_ws_router.websocket("/{id}/logs/stream")

@@ -202,6 +202,7 @@ class DelegationService:
         db_session: DBSession, user_id: UUID, task_id: UUID, data: DelegationReply,
         *,
         require_delegation: bool = True,
+        acting_user_id: UUID | None = None,
     ) -> DelegationReplyResult:
         """Deliver the owner's answer to a blocked report into its task session.
 
@@ -245,6 +246,7 @@ class DelegationService:
                 session_id=linked.id, user_id=user_id,
                 content=f"Reply to delegation question: {result.get('question', '')}\n\n{data.message}",
                 get_fresh_db_session=create_session,
+                acting_user_id=acting_user_id,
                 # Deterministic per result: a retry after a cleared 'sending'
                 # state cannot put the same reply into the session twice.
                 client_message_id=str(uuid5(NAMESPACE_URL, f'delegation-reply:{data.result_id}')),

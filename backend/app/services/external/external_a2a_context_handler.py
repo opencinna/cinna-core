@@ -64,6 +64,9 @@ class TargetContext:
     # Client attribution — populated from JWT claims when the request originates
     # from a desktop/mobile native client.  Written into session_metadata by
     # _stamp_new_session for all integration types.
+    # The authenticated caller, for a target that is the caller's own agent;
+    # None for identity targets (see run_gate).
+    acting_user_id: Optional[UUID] = None
     client_kind: Optional[str] = None        # e.g. "desktop", "mobile"
     external_client_id: Optional[str] = None  # DesktopOAuthClient.id (str UUID)
 
@@ -103,6 +106,9 @@ class ExternalA2AContextHandler(A2ARequestHandler):
     # ------------------------------------------------------------------
     # Hook overrides
     # ------------------------------------------------------------------
+
+    def _acting_user_id(self) -> UUID | None:
+        return self.context.acting_user_id
 
     def _parse_session_scope(self, task_id: str | None) -> UUID | None:
         """Parse task_id and enforce caller-scope per context.integration_type.

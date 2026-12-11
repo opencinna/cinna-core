@@ -155,6 +155,7 @@ async def agent_create_task(
             db_session=db_session,
             user_id=ctx.owner.id,
             data=data,
+            sender_agent_id=ctx.agent.id,
         )
         return AgentTaskOperationResponse(
             success=True,
@@ -300,6 +301,7 @@ async def agent_create_subtask_current(
             parent_task_id=current_task.id,
             creating_agent_id=current_task.selected_agent_id,
             data=data,
+            sender_agent_id=ctx.agent.id,
         )
         return AgentTaskOperationResponse(
             success=True,
@@ -412,6 +414,7 @@ async def agent_create_subtask(
             parent_task_id=task_id,
             creating_agent_id=task.selected_agent_id,
             data=data,
+            sender_agent_id=ctx.agent.id,
         )
         return AgentTaskOperationResponse(
             success=True,

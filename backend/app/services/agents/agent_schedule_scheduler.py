@@ -31,6 +31,7 @@ from app.models import (
     SessionSender,
 )
 from app.models.events.event import EventType
+from app.services.agents import run_gate
 from app.services.agents.agent_scheduler_service import AgentSchedulerService
 from app.services.environments.env_audit import EnvAuditWriter, env_action_context
 from app.services.environments.env_audit.catalog import (
@@ -313,6 +314,7 @@ async def _execute_static_prompt(
             extra_session_kwargs={
                 "session_metadata_extra": {"schedule_id": str(schedule.id)},
             },
+            acting_user_id=agent.owner_id,
         )
         action = ingestion.action
         session_id = ingestion.session.id if ingestion.session is not None else None
@@ -446,11 +448,12 @@ async def _execute_script_trigger(
     # Execute the command
     executed_at = datetime.now(UTC)
     try:
-        exec_result = await env_connector.exec_command(
-            base_url=base_url,
-            auth_token=auth_token,
-            command=schedule.command,
-        )
+        with run_gate.owner_run(agent.id):
+            exec_result = await env_connector.exec_command(
+                base_url=base_url,
+                auth_token=auth_token,
+                command=schedule.command,
+            )
     except RuntimeError as e:
         logger.error(f"Schedule {schedule.id}: command execution failed: {e}")
         AgentSchedulerService.create_log(
@@ -555,6 +558,7 @@ async def _execute_script_trigger(
                 extra_session_kwargs={
                     "session_metadata_extra": {"schedule_id": str(schedule.id)},
                 },
+                acting_user_id=agent.owner_id,
             )
             action = ingestion.action
             session_id = ingestion.session.id if ingestion.session is not None else None

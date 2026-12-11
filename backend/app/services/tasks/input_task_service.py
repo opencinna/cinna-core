@@ -39,6 +39,7 @@ from app.models.environments.environment import AgentEnvironment
 from app.models.tasks.task_trigger import TaskTrigger
 from app.core.db import create_session
 from app.utils import create_task_with_error_logging
+from app.services.agents import run_gate
 from app.services.sessions.session_service import SessionService
 from app.services.sessions.channel_ingestion_service import (
     ChannelIngestionService,
@@ -784,6 +785,7 @@ class InputTaskService:
         user_id: UUID,
         data,  # AgentTaskCreate
         *,
+        sender_agent_id: UUID,
         with_created: bool = False,
     ) -> tuple[InputTask, str | None] | tuple[InputTask, str | None, bool]:
         """
@@ -927,6 +929,12 @@ class InputTaskService:
                 task=task,
                 user_id=user_id,
                 message_to_send=message_to_send,
+                acting_user_id=run_gate.agent_stamp(
+                    db_session,
+                    source_session_id,
+                    db_session.get(Agent, task.selected_agent_id),
+                    sender_agent_id=sender_agent_id,
+                ),
             )
 
             if not success:
@@ -981,6 +989,8 @@ class InputTaskService:
         message_to_send: str | None = None,
         mode: str = "conversation",
         file_ids: list[UUID] | None = None,
+        *,
+        acting_user_id: UUID | None = None,
     ) -> tuple[bool, Session | None, str | None]:
         """
         Execute a task by creating a session and sending the message.
@@ -997,6 +1007,10 @@ class InputTaskService:
             message_to_send: The message to send (defaults to task.current_description)
             mode: Session mode (conversation, building)
             file_ids: Optional file IDs to attach to the message
+            acting_user_id: The agent's owner when they (or their own time
+                trigger) started the task, or ``run_gate.agent_stamp`` when an
+                agent did; None for anyone else. ``user_id`` proves nothing:
+                it is the owner's for a webhook too.
 
         Returns:
             Tuple of (success, session, error_message)
@@ -1071,6 +1085,7 @@ class InputTaskService:
                     "source_task_id": task.id,
                     "session_metadata_extra": {"task_id": str(task.id)},
                 },
+                acting_user_id=acting_user_id,
             )
         except ValidationError as exc:
             return False, None, exc.message
@@ -2043,7 +2058,7 @@ class InputTaskService:
                             f"Read results with mcp__agent_task__get_details tool (task=\"{short_code}\")."
                         )
                     await InputTaskService.deliver_feedback_to_source(
-                        db, task, "completed", summary
+                        db, task, "completed", summary, sender_session_id=session.id
                     )
 
         except Exception as e:
@@ -2096,7 +2111,8 @@ class InputTaskService:
                     if task.source_session_id and task.auto_feedback and not task.feedback_delivered:
                         short_code = task.short_code or str(task.id)[:8]
                         await InputTaskService.deliver_feedback_to_source(
-                            db, task, "error", f"{short_code} failed: {error_message}"
+                            db, task, "error", f"{short_code} failed: {error_message}",
+                            sender_session_id=session.id,
                         )
 
         except Exception as e:
@@ -2200,7 +2216,7 @@ class InputTaskService:
                 # Deliver feedback if auto_feedback enabled and not already delivered
                 if task.auto_feedback and not task.feedback_delivered:
                     await InputTaskService.deliver_feedback_to_source(
-                        db, task, state, summary
+                        db, task, state, summary, sender_session_id=session.id
                     )
 
         except Exception as e:
@@ -2288,6 +2304,8 @@ class InputTaskService:
         task: InputTask,
         state: str,
         summary: str,
+        *,
+        sender_session_id: UUID | None,
     ) -> bool:
         """
         Send session state feedback as a message to the source session.
@@ -2297,6 +2315,7 @@ class InputTaskService:
             task: The input task with source_session_id
             state: Session state ("completed", "needs_input", "error")
             summary: The agent's summary text
+            sender_session_id: The task session the feedback comes from
 
         Returns:
             True if feedback was delivered successfully
@@ -2324,6 +2343,24 @@ class InputTaskService:
             }
             content = content_map.get(state, f"[Sub-task update] {summary}")
 
+        # The packet may quote a report a previous assignee wrote: its session
+        # must be open too, or the message carries no stamp.
+        requester = (
+            db_session.get(Agent, source_session.agent_id)
+            if source_session.agent_id else None
+        )
+        feedback_stamp = run_gate.agent_stamp(db_session, sender_session_id, requester)
+        report = task.delegation_result or {}
+        if feedback_stamp and report.get("status") in ("done", "failed", "blocked"):
+            try:
+                report_session_id = UUID(str(report.get("session_id")))
+            except ValueError:
+                report_session_id = None
+            if report_session_id != sender_session_id and not run_gate.agent_stamp(
+                db_session, report_session_id, requester
+            ):
+                feedback_stamp = None
+
         # Create message in source session (role="user" triggers agent processing)
         from app.services.sessions.message_service import MessageService  # circular import
         MessageService.create_message(
@@ -2338,6 +2375,7 @@ class InputTaskService:
                 "task_summary": summary,
             },
             sent_to_agent_status="pending",
+            acting_user_id=feedback_stamp,
         )
 
         task.feedback_delivered = True
@@ -3069,6 +3107,7 @@ class InputTaskService:
         creating_agent_id: UUID,
         data,  # AgentSubtaskCreate
         *,
+        sender_agent_id: UUID,
         with_created: bool = False,
     ) -> InputTask | tuple[InputTask, bool]:
         """
@@ -3087,6 +3126,8 @@ class InputTaskService:
             parent_task_id: Parent task UUID
             creating_agent_id: Agent creating the subtask
             data: AgentSubtaskCreate with title, description, assigned_to, priority
+            sender_agent_id: The agent whose environment asked (the container
+                names ``data.source_session_id``, so it is checked against this)
 
         Returns:
             Created InputTask (subtask)
@@ -3212,7 +3253,15 @@ class InputTaskService:
         # If assigned and auto_execute: create session for target agent
         if assigned_agent_id and subtask.auto_execute:
             create_task_with_error_logging(
-                InputTaskService._auto_execute_task(subtask),
+                InputTaskService._auto_execute_task(
+                    subtask,
+                    acting_user_id=run_gate.agent_stamp(
+                        db_session,
+                        data.source_session_id,
+                        db_session.get(Agent, assigned_agent_id),
+                        sender_agent_id=sender_agent_id,
+                    ),
+                ),
                 task_name=f"auto_execute_subtask_{subtask.id}"
             )
 
@@ -3222,6 +3271,8 @@ class InputTaskService:
     @staticmethod
     async def _auto_execute_task(
         task_ref: InputTask,
+        *,
+        acting_user_id: UUID | None = None,
     ) -> None:
         """Auto-execute a newly created task by creating a session.
 
@@ -3246,6 +3297,7 @@ class InputTaskService:
                     user_id=user_id,
                     message_to_send=task.current_description,
                     file_ids=file_ids,
+                    acting_user_id=acting_user_id,
                 )
                 if not success:
                     logger.warning(f"Auto-execute task {task_ref.id} failed: {error}")
