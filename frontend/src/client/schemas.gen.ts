@@ -10532,6 +10532,66 @@ export const AgentGitConnectRequestSchema = {
     description: 'Body of ``POST /agents/{agent_id}/git/connect``.'
 } as const;
 
+export const AgentGitHubTokenRequestSchema = {
+    properties: {
+        repo: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Repo'
+        },
+        op: {
+            type: 'string',
+            enum: ['read', 'write'],
+            title: 'Op'
+        }
+    },
+    type: 'object',
+    required: ['op'],
+    title: 'AgentGitHubTokenRequest',
+    description: 'What a ``gh`` or ``git`` command in an agent environment asks for.'
+} as const;
+
+export const AgentGitHubTokenResponseSchema = {
+    properties: {
+        token: {
+            type: 'string',
+            title: 'Token'
+        },
+        login: {
+            type: 'string',
+            title: 'Login'
+        },
+        name: {
+            type: 'string',
+            title: 'Name'
+        },
+        email: {
+            type: 'string',
+            title: 'Email'
+        },
+        expires_at: {
+            anyOf: [
+                {
+                    type: 'integer'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Expires At'
+        }
+    },
+    type: 'object',
+    required: ['token', 'login', 'name', 'email'],
+    title: 'AgentGitHubTokenResponse'
+} as const;
+
 export const AgentGitSourcePublicSchema = {
     properties: {
         repo_url: {

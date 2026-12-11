@@ -64,7 +64,7 @@ class GitHubAccess:
 
     @property
     def noreply_email(self) -> str:
-        return f"{self.github_user_id}+{self.login}@users.noreply.github.com"
+        return noreply_email(self.github_user_id, self.login)
 
 
 @dataclass(frozen=True)
@@ -75,6 +75,11 @@ class _Claim:
     refresh_token: SecretStr
     # The stored ciphertext the token was read from: what the answer is fenced on.
     refresh_cipher: str
+
+
+def noreply_email(github_user_id: int, login: str) -> str:
+    """The address GitHub links a user's commits by, without revealing theirs."""
+    return f"{github_user_id}+{login}@users.noreply.github.com"
 
 
 def utcnow() -> datetime:

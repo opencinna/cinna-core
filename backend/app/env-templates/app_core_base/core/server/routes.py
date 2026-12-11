@@ -50,7 +50,7 @@ from .models import (
     CommandStreamRequest,
 )
 from .sdk_manager import sdk_manager
-from . import runtime_manifest, workspace_access
+from . import github_access, repos_file, runtime_manifest, workspace_access
 from .agent_env_service import AgentEnvService
 from .active_session_manager import active_session_manager
 from .prompt_generator import PromptGenerator
@@ -91,12 +91,57 @@ class _SecurityEventResponse(_BaseModel):
 
 # ── Output redaction helper ───────────────────────────────────────────────────
 
+def _redact_strings(value: Any, redact) -> tuple[Any, bool]:
+    """Apply ``redact`` to every string inside ``value``; structure and
+    non-string values are kept, and an unchanged value is returned as is."""
+    if isinstance(value, str):
+        return redact(value) if value else (value, False)
+    if isinstance(value, dict):
+        changed = False
+        result = {}
+        for key, item in value.items():
+            new_item, item_changed = _redact_strings(item, redact)
+            result[key] = new_item
+            changed = changed or item_changed
+        return (result, True) if changed else (value, False)
+    if isinstance(value, list):
+        items = [_redact_strings(item, redact) for item in value]
+        if any(changed for _, changed in items):
+            return [item for item, _ in items], True
+        return value, False
+    return value, False
+
+
+def _redact_event(event: dict, full_scan_types: set[str] | tuple = ()) -> tuple[dict, bool]:
+    """Redact one agent event, whatever its type.
+
+    GitHub tokens go from ``content`` and ``metadata`` of every event. Synced
+    credential values are scanned only in the ``content`` of ``full_scan_types``.
+    """
+    if _credential_guard is None:
+        return event, False
+    token_only = _credential_guard.redact_github_tokens
+    full = _credential_guard.redact if event.get("type") in full_scan_types else token_only
+    result = event
+    was_redacted = False
+    for field, redact in (("content", full), ("metadata", token_only)):
+        if field not in event:
+            continue
+        new_value, changed = _redact_strings(event[field], redact)
+        if changed:
+            if result is event:
+                result = dict(event)
+            result[field] = new_value
+            was_redacted = True
+    return result, was_redacted
+
+
 async def _redacted_event_stream(source_generator, session_id: str | None = None):
     """
     Wrap an SSE event generator and redact known credential values from agent output.
 
     Scans SSE events of type "assistant" and "tool" for sensitive values tracked
-    by the CredentialGuard singleton. Matching values are replaced with
+    by the CredentialGuard singleton, and every event for GitHub tokens. Matching values are replaced with
     ***REDACTED*** before the event reaches the client.
 
     When a redaction occurs, an async fire-and-forget security event is reported
@@ -126,28 +171,28 @@ async def _redacted_event_stream(source_generator, session_id: str | None = None
             yield sse_line
             continue
 
-        event_type = chunk.get("type", "")
-        content = chunk.get("content", "")
+        if not isinstance(chunk, dict):
+            yield sse_line
+            continue
 
-        if event_type in REDACT_EVENT_TYPES and content:
-            redacted_content, was_redacted = _credential_guard.redact(content)
-            if was_redacted:
-                chunk["content"] = redacted_content
-                sse_line = f"data: {json.dumps(chunk)}\n\n"
-                # Fire-and-forget report — does not block the stream
-                try:
-                    from .security.event_reporter import SecurityEventReporter
-                    _reporter = SecurityEventReporter()
-                    asyncio.create_task(
-                        _reporter.report_async(
-                            event_type="OUTPUT_REDACTED",
-                            session_id=session_id,
-                            severity="medium",
-                            details={"event_subtype": event_type},
-                        )
+        event_type = chunk.get("type", "")
+        chunk, was_redacted = _redact_event(chunk, REDACT_EVENT_TYPES)
+        if was_redacted:
+            sse_line = f"data: {json.dumps(chunk)}\n\n"
+            # Fire-and-forget report — does not block the stream
+            try:
+                from .security.event_reporter import SecurityEventReporter
+                _reporter = SecurityEventReporter()
+                asyncio.create_task(
+                    _reporter.report_async(
+                        event_type="OUTPUT_REDACTED",
+                        session_id=session_id,
+                        severity="medium",
+                        details={"event_subtype": event_type},
                     )
-                except Exception:
-                    pass  # Non-critical — redaction still happened
+                )
+            except Exception:
+                pass  # Non-critical — redaction still happened
 
         yield sse_line
 
@@ -187,6 +232,31 @@ async def _store_session_context(request: ChatRequest) -> None:
             context=request.session_state["session_context"],
             signature=request.session_state.get("session_context_signature"),
         )
+
+
+_plugin_repos_lock = asyncio.Lock()
+
+
+async def _store_plugin_repos(request: ChatRequest) -> None:
+    """Write the repositories the agent's plugins need, before the engine starts.
+
+    A failure never costs the turn: the agent's scripts then say the list can't
+    be read, or that Cinna provides none.
+    """
+    payload = (request.session_state or {}).get("plugin_repos")
+    # One at a time: a second session must not start OpenCode between the
+    # first one's environment change and its stop.
+    async with _plugin_repos_lock:
+        try:
+            env_changed = await asyncio.to_thread(
+                repos_file.apply, payload, Path(WORKSPACE_DIR)
+            )
+        except Exception as exc:  # noqa: BLE001
+            logger.error("Could not write the agent's repositories: %s", exc)
+            return
+        if env_changed:
+            # OpenCode copies the environment when it starts.
+            await sdk_manager.stop_opencode_servers()
 
 
 def _build_extra_instructions_block(
@@ -402,6 +472,7 @@ async def chat(request: ChatRequest) -> ChatResponse:
     export_to_environ()
 
     await _store_session_context(request)
+    await _store_plugin_repos(request)
 
     # Assemble one-time extra instructions block (if requested by backend)
     extra_block = _build_extra_instructions_block(
@@ -466,6 +537,7 @@ async def chat_stream(request: ChatRequest):
     export_to_environ()
 
     await _store_session_context(request)
+    await _store_plugin_repos(request)
 
     # Assemble one-time extra instructions block (if requested by backend)
     extra_block = _build_extra_instructions_block(
@@ -993,6 +1065,8 @@ async def install_plugins(manifest: PluginManifest) -> PluginsInstallResponse:
             status_code=500,
             detail=f"Failed to install plugins: {str(e)}",
         )
+
+    await asyncio.to_thread(github_access.apply, manifest.github)
 
     installed = sum(1 for r in results if r.get("status") == "installed")
     failed = sum(1 for r in results if r.get("status") == "failed")
@@ -2410,6 +2484,8 @@ async def stream_command(request: CommandStreamRequest):
     async def to_sse():
         try:
             async for event in streamer.run():
+                if isinstance(event, dict):
+                    event, _ = _redact_event(event)
                 yield f"data: {json.dumps(event)}\n\n"
         finally:
             _active_execs.pop(request.exec_id, None)

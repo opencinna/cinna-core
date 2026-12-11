@@ -4,7 +4,7 @@ Business rules: [github_account.md](github_account.md).
 
 ## Config
 
-`backend/app/core/config.py`: `GITHUB_APP_CLIENT_ID` (empty = off), `GITHUB_APP_SLUG`, `GITHUB_WEB_URL`, `GITHUB_API_URL`. GitHub calls use httpx with a 20 s timeout, no redirects, `Link: next` followed only on the API origin, at most 50 pages per listing, bounded answer sizes.
+`backend/app/core/config.py`: `GITHUB_APP_CLIENT_ID` (default OpenCinna's app; set but empty = off, read by the settings source in `config.py`; `.env.example` shows it commented), `GITHUB_APP_SLUG`, `GITHUB_WEB_URL`, `GITHUB_API_URL`. GitHub calls use httpx with a 20 s timeout, no redirects, `Link: next` followed only on the API origin, at most 50 pages per listing, bounded answer sizes.
 
 ## Models (`backend/app/models/github/github_account.py`)
 
@@ -35,7 +35,24 @@ Errors: `detail = {code, message}` from `errors.py`: `github_off` 404, `flow_not
 - `token_service.py`: `GitHubTokenService.get_access` (refresh when under `MIN_VALIDITY` = 10 min, claim held 30 s, losers wait up to 25 s) and `replace_refused` (forced refresh after a 401, not within 60 s of the last store). `bad_refresh_token` / `incorrect_client_credentials` mark `reconnect`; anything else is transient.
 - `coverage_service.py`: `GitHubCoverageService.refresh/refresh_quietly/list_repositories`, plus the database-only `load_account` and `repository_state`, which a turn may use without waiting on GitHub. Routes wait at most 5 s; the read continues and is stored. A 401 (`GitHubTokenRefused`) triggers one `replace_refused` and one retry.
 - `account_service.py`: `status`, `check_again`, `sign_out`.
-- `GitHubAccess` (token plus whose it is) is the object a later slice will receive; it is not exposed to any route.
+- `GitHubAccess` (token plus whose it is) is what `agent_token_service` receives; no route exposes it directly.
+- `agent_token_service.py`: `AgentGitHubTokenService.get_token(run, repo, op)` (`AgentRun` = agent, owner, environment ids; `AgentTokenRefusal(status, code, message, owner?, retry_after?)`). Calls GitHub under a 20 s answer limit (the wrapper waits 25 s), logs agent, env, repo, op, outcome and never the token.
+
+## Agent token endpoint (`backend/app/api/routes/agent_github.py`)
+
+`POST /api/v1/agent/github/token`, `AgentEnvContextDep` (the environment token, not a user), `no-store`. Body `AgentGitHubTokenRequest {repo: "owner/name" | null, op: "read" | "write"}`; answer `AgentGitHubTokenResponse {token, login, name, email, expires_at}` (`email` is the noreply address). Checks in coded order, refusals as `detail = {code, message}` (+ `owner` with `install`):
+
+| Order | Check | Answer |
+|---|---|---|
+| 1 | GitHub off | 403 `unavailable` |
+| 2 | `run_gate.refusal` (no owner run, someone else ran) | 403 `unavailable` |
+| 3 | `repo` null | 403 `not_declared` ("name it with -R owner/repo") |
+| 4 | not a repository name | 422 `invalid_request` |
+| 5 | no plugin declares it, write on a read-only need, or not confirmed | 403 `not_declared` |
+| 6 | access: not signed in / expired / app can't reach it | 409 `sign_in` / `reconnect` / `install` |
+| 7 | GitHub unreachable or slow | 503 `unavailable` + `Retry-After: 5` |
+
+The gate is checked again after the GitHub calls, right before answering. Declared and confirmed come from `plugin_repositories.repository_grant`.
 
 ## Frontend
 

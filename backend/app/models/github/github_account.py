@@ -135,3 +135,21 @@ class GitHubRepositoriesPublic(SQLModel):
     # More repositories exist than were searched.
     truncated: bool = False
     install_url: str
+
+
+class AgentGitHubTokenRequest(SQLModel):
+    """What a ``gh`` or ``git`` command in an agent environment asks for."""
+
+    # "owner/name"; None when the command names no repository.
+    repo: str | None = None
+    op: Literal["read", "write"]
+
+
+class AgentGitHubTokenResponse(SQLModel):
+    token: str = Field(repr=False)
+    login: str
+    name: str
+    # GitHub's noreply address, for commits.
+    email: str
+    # Unix seconds; None: GitHub named no expiry.
+    expires_at: int | None = None

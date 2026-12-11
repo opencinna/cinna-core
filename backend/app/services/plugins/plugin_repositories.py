@@ -1,5 +1,7 @@
 """Which GitHub repositories an agent's plugins need, and which its owner allowed.
 
+:func:`turn_payload` tells the agent's environment about them before a turn.
+
 Database only: nothing here calls GitHub, so a turn may use all of it. The GitHub
 half of a repository's state comes from the cached sign-in (``load_account``).
 
@@ -17,14 +19,19 @@ from sqlalchemy.orm import selectinload
 from sqlmodel import Session, col, select
 
 from app.core.config import settings
+from app.models.agents.agent import Agent
+from app.models.github.github_account import GitHubAccount
 from app.models.plugins.llm_plugin import AgentPluginLink, PluginSource
+from app.services.agents import run_gate
 from app.services.github.coverage_service import (
     CachedAccount,
     RepositoryAccess,
     RepositoryStanding,
     github_repository,
+    load_account,
     repository_state,
 )
+from app.services.github.token_service import noreply_email
 from app.services.plugins.plugin_needs import clean_needs
 
 #: A catalog skill declares no repositories.
@@ -37,6 +44,7 @@ class PluginRepository:
 
     link_id: uuid.UUID
     plugin_name: str | None
+    marketplace_name: str | None
     role: str
     #: The one the plugin sets, else the one the owner chose. None: not chosen.
     url: str | None
@@ -186,6 +194,7 @@ def link_repositories(link: AgentPluginLink) -> list[PluginRepository]:
             PluginRepository(
                 link_id=link.id,
                 plugin_name=link.snapshot_plugin_name,
+                marketplace_name=link.snapshot_marketplace_name,
                 role=need["role"],
                 url=need["url"] or bound_url,
                 owner=need["owner"],
@@ -255,3 +264,64 @@ def standing_of(
     return repository_state(
         account, repository.url, repository.access, confirmed=repository.confirmed
     )
+
+
+# ── What a turn is told ─────────────────────────────────────────────────────
+
+
+def turn_payload(session: Session, agent: Agent) -> dict[str, Any]:
+    """``session_state["plugin_repos"]``: the repositories as they stand, for the
+    environment to write where the agent's scripts look (``CINNA_REPOS_FILE``).
+
+    While somebody else is running the agent, no repository is named: the file is
+    one per container.
+    """
+    repositories = agent_repositories(session, agent.id)
+    if not repositories:
+        return {"enabled": False}
+    if run_gate.is_someone_else_running(agent.id):
+        return {"enabled": True, "git_identity": None, "repositories": []}
+    account = load_account(session, agent.owner_id)
+    return {
+        "enabled": True,
+        "git_identity": _git_identity(session, agent.owner_id),
+        "repositories": [
+            _turn_entry(account, repository) for repository in repositories
+        ],
+    }
+
+
+def _turn_entry(
+    account: CachedAccount | None, repository: PluginRepository
+) -> dict[str, Any]:
+    # A choice that no longer counts (the plugin asks for more) is made again.
+    url = repository.url if repository.fixed or repository.confirmed else None
+    owner = name = path = None
+    if url is not None:
+        # Normalised when it was stored: https://<host>/<owner>/<name>.
+        owner, name = url.split("/")[3:5]
+        path = f"app-data/repos/{owner}__{name}"
+    return {
+        "plugin": "@".join(
+            filter(None, (repository.plugin_name, repository.marketplace_name))
+        ),
+        "role": repository.role,
+        "url": url,
+        "owner": owner,
+        "name": name,
+        "access": repository.access,
+        "path": path,
+        "status": standing_of(account, repository).state,
+    }
+
+
+def _git_identity(session: Session, owner_id: uuid.UUID) -> dict[str, str] | None:
+    """Whose commits the owner's agents make; None when signed out of GitHub."""
+    row = session.exec(
+        select(GitHubAccount.name, GitHubAccount.login, GitHubAccount.github_user_id)
+        .where(GitHubAccount.user_id == owner_id)
+    ).first()
+    if row is None:
+        return None
+    name, login, github_user_id = row
+    return {"name": name or login, "email": noreply_email(github_user_id, login)}

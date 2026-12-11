@@ -1,0 +1,10 @@
+#!/usr/bin/env -S python3 -I
+# cinna-gh-wrapper: `gh` for this agent. See github_cli.py.
+import os
+import sys
+
+sys.path.append(os.path.dirname(os.path.dirname(os.path.realpath(__file__))))
+
+from github_cli import run_gh  # noqa: E402
+
+sys.exit(run_gh(sys.argv[1:]))

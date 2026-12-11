@@ -860,6 +860,8 @@ from .email.outgoing_email_queue import (
     OutgoingEmailStatus,
 )
 from .github.github_account import (
+    AgentGitHubTokenRequest,
+    AgentGitHubTokenResponse,
     GitHubAccount,
     GitHubDeviceFlow,
     GitHubDeviceFlowPublic,
@@ -1338,6 +1340,8 @@ __all__ = [
     "RecoveryCodeStatus",
     "RecoveryCodesPlaintext",
     "UserTrustedDevice",
+    "AgentGitHubTokenRequest",
+    "AgentGitHubTokenResponse",
     "GitHubAccount",
     "GitHubDeviceFlow",
     "GitHubDeviceFlowPublic",

@@ -27,6 +27,8 @@ from importlib import metadata as importlib_metadata
 from pathlib import Path
 from typing import Optional
 
+from . import github_access
+
 logger = logging.getLogger(__name__)
 
 IMAGE_MANIFEST_PATH = Path(
@@ -133,8 +135,13 @@ def live_versions() -> dict:
 
 
 def get_runtime_manifest() -> dict:
-    """``{"manifest": <file JSON or null>, "live": {...}}`` (blocking, cached)."""
-    return {"manifest": read_image_manifest(), "live": live_versions()}
+    """``{"manifest": <file JSON or null>, "live": {...}, "gh_wrapper": "linked" |
+    "kept_existing" | "off"}`` (blocking; versions cached)."""
+    return {
+        "manifest": read_image_manifest(),
+        "live": live_versions(),
+        "gh_wrapper": github_access.gh_wrapper(),
+    }
 
 
 def image_version() -> Optional[str]:

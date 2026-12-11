@@ -78,6 +78,7 @@ from app.services.plugins.marketplace_skill_snapshots import (
     TooLarge,
 )
 from app.services.plugins.plugin_needs import clean_needs, confirmed_bindings
+from app.services.plugins.plugin_repositories import declares_repositories
 from app.services.plugins.reserved_mcp_names import reserved_mcp_servers_of
 from app.services.users.ssh_key_service import SSHKeyService
 
@@ -3290,7 +3291,9 @@ class LLMPluginService:
                 manifest; merged into ``settings.json`` by the install routine).
 
         Returns:
-            ``{"plugins": [...], "allowed_tools": [...] | None}``.
+            ``{"plugins": [...], "allowed_tools": [...] | None, "github": bool}``.
+            ``github``: a switched-on plugin needs a GitHub repository, so the
+            environment sets up ``gh`` and ``git``.
         """
         links = session.exec(
             select(AgentPluginLink).where(AgentPluginLink.agent_id == agent_id)
@@ -3421,6 +3424,7 @@ class LLMPluginService:
 
         manifest: dict = {"plugins": entries}
         manifest["allowed_tools"] = allowed_tools
+        manifest["github"] = declares_repositories(session, agent_id)
         return manifest
 
     #: The formats a manifest entry may declare. Anything else would be a value

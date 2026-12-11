@@ -32,6 +32,7 @@ Routes marked *Not available via `cinna api`* are refused by the account CLI esc
 | Agent Credentials | [agent_credentials.md](./agent_credentials.md) | 1 |
 | Agent Dashboards | [agent_dashboards.md](./agent_dashboards.md) | 2 |
 | Agent Git | [agent_git.md](./agent_git.md) | 11 |
+| Agent Github | [agent_github.md](./agent_github.md) | 1 |
 | Agent Hooks | [agent_hooks.md](./agent_hooks.md) | 1 |
 | Agent Tasks | [agent_tasks.md](./agent_tasks.md) | 20 |
 | Agent Webhooks | [agent_webhooks.md](./agent_webhooks.md) | 9 |
@@ -55,6 +56,7 @@ Routes marked *Not available via `cinna api`* are refused by the account CLI esc
 | External | [external.md](./external.md) | 13 |
 | External A2A | [external_a2a.md](./external_a2a.md) | 6 |
 | Files | [files.md](./files.md) | 3 |
+| Github | [github.md](./github.md) | 7 |
 | Guest Share | [guest_share.md](./guest_share.md) | 3 |
 | Guest Shares | [guest_shares.md](./guest_shares.md) | 5 |
 | Identity | [identity.md](./identity.md) | 7 |
@@ -73,6 +75,7 @@ Routes marked *Not available via `cinna api`* are refused by the account CLI esc
 | Mfa | [mfa.md](./mfa.md) | 13 |
 | Notification Settings | [notification_settings.md](./notification_settings.md) | 2 |
 | Oauth Apps | [oauth_apps.md](./oauth_apps.md) | 2 |
+| Plugin Needs | [plugin_needs.md](./plugin_needs.md) | 3 |
 | Server Channels | [server_channels.md](./server_channels.md) | 16 |
 | Server Config | [server_config.md](./server_config.md) | 5 |
 | Sessions | [sessions.md](./sessions.md) | 9 |

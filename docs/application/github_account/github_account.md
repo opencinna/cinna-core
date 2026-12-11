@@ -11,11 +11,26 @@ docs:
 
 A user connects their GitHub account to Cinna. Cinna stores the sign-in and reads which repositories the OpenCinna GitHub App has been installed on for that user.
 
-**Today this is only a connection.** No agent, environment or container receives a GitHub token yet; handing one out is a later slice. When a token is used, it reaches every repository of every installation of the app that the user can see, not only the repositories a single agent needs.
+The connection also backs the plugin checklist and the token a cloud agent's `gh` and `git` use (see [What an agent gets](#what-an-agent-gets)).
 
-## Switched off by default
+## What an agent gets
 
-The feature is on only when `GITHUB_APP_CLIENT_ID` is set. It is empty by default, and then:
+A token given to an agent is the owner's own GitHub token for the OpenCinna app. **It lives up to 8 hours and reaches every repository of every installation of the app that the user can see, not only the repository asked for; it cannot be narrowed.** What Cinna limits is *when* it is handed out. We recommend that users install the app with "Only select repositories".
+
+It is handed out only when all of these hold (the checks run in this order, the first failure answers):
+
+1. GitHub is on.
+2. The run gate is open: the agent's owner is running it now and nobody else has used the agent since the owner last allowed it (see [Agent Plugins](../../agents/agent_plugins/agent_plugins.md)).
+3. A repository is named, and it is a valid `owner/name`.
+4. An enabled plugin of the agent **declares** that repository (and for writing, declares it read and write).
+5. The owner has **confirmed** it for this agent (and for writing, confirmed read and write).
+6. The owner is signed in (`sign_in`, `reconnect`) and the app reaches the repository (`install`). A repository no installation covers is still tried when the standing is unknown: GitHub decides.
+
+The refusals are plain sentences that the `gh` wrapper prints; most end with "Ask the user to finish setup by the message box". It is not a security boundary against the agent itself: any process in the container can ask, so the gate and the confirmation are the safeguards, and prompt injection in the owner's own run is not stopped (see [Agent Plugins](../../agents/agent_plugins/agent_plugins.md)).
+
+## On by default
+
+The feature uses OpenCinna's GitHub App unless told otherwise. `GITHUB_APP_CLIENT_ID` defaults to OpenCinna's app; **set but empty (`GITHUB_APP_CLIENT_ID=`) switches it off**, and then:
 
 - `GET /api/v1/github/status` answers `enabled: false`, and the Settings card is not shown.
 - Every other GitHub route answers 404 `github_off`.
@@ -65,7 +80,7 @@ A sign-in in progress ends as `connected`, `denied`, `expired` or `failed`. Repo
 ## Integration Points
 
 - Settings page Security tab (`frontend/src/routes/_layout/settings.tsx`) renders the card; see [User 2FA](../user_2fa/user_2fa.md) for the other Security cards.
-- Plugin needs, token hand-out to agents and the in-container helpers are later slices and read the cached coverage and the token service from here.
+- Plugin needs read the cached coverage from here; the agent token endpoint and the in-container `gh`/`git` helpers use the token service. See [Agent Environment Core](../../agents/agent_environment_core/agent_environment_core.md#github-for-gh-and-git).
 - Tests: `backend/tests/api/users/github_account_test.py` and `github_account_concurrency_test.py`, against the in-process fake GitHub in `backend/tests/utils/fake_github.py`.
 
 Tech details: [github_account_tech.md](github_account_tech.md).

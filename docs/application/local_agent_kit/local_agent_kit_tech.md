@@ -761,6 +761,10 @@ copy of it.
   exact error-path set, `warnings` must all appear, `no_warnings` must not.
   Manifest-level only — no folder around the manifest.
 
+### Contract 1.41.0 — GitHub access for cloud agents
+
+Guide 15 "In the cloud" only; `CONTRACT_VERSION`, `kit.json`, `layout.json` and `CHANGELOG.md` move to 1.41.0. `HELPER_VERSION` of `cinna_repos.py` stays 1.40.0. The code behind it is in [Agent Environment Core tech](../../agents/agent_environment_core/agent_environment_core_tech.md#github-for-gh-and-git).
+
 ### Contract 1.40.0 — repositories and MCP servers a plugin needs
 
 Additive. `schema/cinna-plugin.schema.json` gains `repositories` and `mcp` (at most 10 each; the schema is advisory, core's parser in `backend/app/services/plugins/plugin_needs.py` is the rule and drops bad entries one by one). `schema/cinna-agent.schema.json` gains `marketplace_plugins[].repositories` (`role -> https URL`, `x-scope: portable`, `x-import: ignored`); `kit.py validate` reports anything but an object of strings as an error. New conformance manifests `marketplace-plugins-repositories-valid` and `-malformed`. `templates/agent/scripts/cinna_repos.py` (`HELPER_VERSION` 1.40.0, stdlib only, Python 3.10+) reads `CINNA_REPOS_FILE` (`schema` 1) and raises `RepoError` with a `code` (`not_in_cinna`, `unknown_role`, `ambiguous_role`, `repos_file_unreadable`, or the entry's `needs_*` / `unsupported_host` status); `require_repo(role, plugin=None)` needs `plugin` (`name` or `name@marketplace`) when two plugins declare the same role. `kit.py` lists it in `SHIPPED_SCRIPTS` (`REPOS_HELPER`) so `validate` never asks for it in `scripts/README.md`; `refresh` still does not write into `scripts/`. Guide 08 documents the arrays, guide 15 the helper. Core ships no route for it: the parse and the served `requires` are in [plugin marketplaces](../plugin_marketplaces/plugin_marketplaces_tech.md) and [addons directory](../addons_directory/addons_directory_tech.md).

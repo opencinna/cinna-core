@@ -255,6 +255,7 @@ Auto-generated from OpenAPI spec. Tag: `llm-plugins`
   - `conversation_mode`: boolean
   - `building_mode`: boolean
   - `disabled`: boolean
+  - `confirm_repositories`: PluginRepositoryConfirmation[]
 
 **Response:** `PluginSyncResponse`
 

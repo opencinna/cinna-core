@@ -138,3 +138,64 @@ class TestDockerfilesAgree:
 
         assert locked == [sdk_arg], f"{template}: uv.lock resolves {locked}, ARG says {sdk_arg}"
         assert f"claude-agent-sdk=={sdk_arg}" in pyproject["project"]["dependencies"]
+
+
+class TestGitHubCli:
+    """The real ``gh`` in every image (plugin-requirements-cloud §4.2): pinned,
+    checksummed per architecture, kept off ``PATH``, and part of the manifest
+    check. core's wrapper (``core/bin/gh``) is what the agent runs."""
+
+    GH_VERSION = "2.105.0"
+    CHECKSUMS = {
+        "linux_amd64": "79e7ab5db738c48777b696e374f8b428f0647debfb424f44d2f426370407fe2f",
+        "linux_arm64": "b1278c75107423d818f1937fd92cafc9e5e9b606631568f68d7fb816f5885a02",
+    }
+
+    @pytest.mark.parametrize("template", TEMPLATES)
+    def test_the_release_is_pinned_once_in_the_pin_block(self, template):
+        text = _dockerfile(template)
+
+        assert _arg(_block(text, "cinna-pins"), "GH_VERSION") == self.GH_VERSION
+        assert len(re.findall(r"^\s*ARG\s+GH_VERSION\s*=", text, re.MULTILINE)) == 1
+
+    @pytest.mark.parametrize("template", TEMPLATES)
+    def test_each_architecture_is_checksummed_and_the_download_is_verified(self, template):
+        text = _dockerfile(template)
+
+        for arch, checksum in self.CHECKSUMS.items():
+            assert f"gharch={arch}; ghsum={checksum}" in text, (template, arch)
+        assert "unsupported arch for gh" in text.lower()
+        assert 'echo "$ghsum  $tmpdir/gh.tgz" | sha256sum -c -' in text
+        assert "releases/download/v${GH_VERSION}/gh_${GH_VERSION}_${gharch}.tar.gz" in text
+
+    @pytest.mark.parametrize("template", TEMPLATES)
+    def test_gh_is_installed_out_of_path_and_runs_at_build(self, template):
+        text = _dockerfile(template)
+
+        assert 'install -D -m 0755 "$tmpdir/bin/gh" /usr/local/lib/cinna/gh' in text
+        assert "/usr/local/lib/cinna/gh --version" in text
+        # Not on PATH: nothing links or copies it into a PATH directory.
+        code = "\n".join(line for line in text.splitlines() if not line.lstrip().startswith("#"))
+        for path_dir in ("/usr/local/bin", "/usr/bin", "/bin"):
+            assert not re.search(rf"(?<![\w.]){re.escape(path_dir)}/gh\b", code), (template, path_dir)
+
+    @pytest.mark.parametrize("template", TEMPLATES)
+    def test_the_manifest_check_covers_gh(self, template):
+        manifest = _block(_dockerfile(template), "cinna-manifest")
+
+        assert "/usr/local/lib/cinna/gh --version" in manifest
+        assert '"gh:$gh:$GH_VERSION"' in manifest
+        assert '"gh": e["M_GH"]' in manifest
+
+    @pytest.mark.parametrize("template", TEMPLATES)
+    def test_git_is_in_the_image(self, template):
+        text = _dockerfile(template)
+
+        assert re.search(r"apt-get install[^\n]*\bgit\b|^\s+git\s*\\?$", text, re.MULTILINE), template
+
+    @pytest.mark.parametrize("template", TEMPLATES)
+    def test_the_gh_image_is_a_new_readable_version(self, template):
+        """The new layer changes the image: 2.2.0 or later is in the lock."""
+        versions = [_semver(e["version"]) for e in _lock()[template]]
+
+        assert max(versions) >= (2, 2, 0)

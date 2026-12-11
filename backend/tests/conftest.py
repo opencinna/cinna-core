@@ -19,6 +19,9 @@ settings.TESTING = True
 # C4 login throttle off for the suite: many tests log in from one source in a
 # burst. The C4 tests re-enable it via monkeypatch plus ``LoginThrottle.reset()``.
 settings.LOGIN_RATE_LIMIT_ENABLED = False
+# GitHub off, so no test reaches github.com. Tests of it turn it on against
+# ``tests/utils/fake_github.py``.
+settings.GITHUB_APP_CLIENT_ID = ""
 
 # Under pytest-xdist every worker gets its own test database
 # (``app_test_gw0``, ``app_test_gw1``, ...). Workers cannot share one: the

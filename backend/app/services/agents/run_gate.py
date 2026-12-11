@@ -210,6 +210,11 @@ def refusal(db: DbSession, agent: Agent) -> RunRefusal | None:
     return None
 
 
+def is_someone_else_running(agent_id: uuid.UUID) -> bool:
+    """Whether somebody other than the owner is running this agent just now."""
+    return _is_live(_outsider_runs, agent_id)
+
+
 def allow_again(db: DbSession, agent: Agent) -> bool:
     """Forget that somebody else used the agent. The caller has checked the owner.
 

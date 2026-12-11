@@ -16,6 +16,7 @@ from app.services.sessions.active_streaming_manager import active_streaming_mana
 from app.services.environments.agent_env_connector import agent_env_connector
 from app.services.agents.agent_service import AgentService
 from app.models.mcp.mcp_session_meta import MCPSessionMeta
+from app.services.plugins import plugin_repositories
 from app.services.sessions.session_context_signer import sign_session_context
 from app.services.dashboards import dashboard_context
 from app.services.sessions.stream_heartbeat import (
@@ -511,6 +512,8 @@ class StreamContext(NamedTuple):
     # (``session_metadata["external_session_protocol"]``), read together.
     stored_external_session_id: str | None = None
     external_session_protocol: str | None = None
+    # ``plugin_repositories.turn_payload`` of the agent.
+    plugin_repos: dict | None = None
 
 
 # Strong references to in-flight cancel-path seals (see
@@ -2434,6 +2437,7 @@ class MessageService:
         allowed_tools = set()
         previous_result_state = None
         session_context = None
+        plugin_repos = None
         env_base_url = ""
         env_auth_headers = {}
         env_auth_token = None
@@ -2453,6 +2457,16 @@ class MessageService:
                         allowed_tools = set(agent.agent_sdk_config.get("allowed_tools", []))
 
             session_context = _build_session_context(db, session_db, env, agent)
+            if agent:
+                try:
+                    plugin_repos = plugin_repositories.turn_payload(db, agent)
+                except Exception as exc:  # noqa: BLE001
+                    # Never costs the turn; nothing is sent, and no secret is logged.
+                    logger.error(
+                        "Could not build the plugin repositories payload (%s)",
+                        type(exc).__name__,
+                    )
+                    plugin_repos = None
 
             # Reset result_state when user sends a new message
             if session_db.result_state is not None:
@@ -2482,6 +2496,7 @@ class MessageService:
             env_auth_token=env_auth_token,
             stored_external_session_id=session_metadata.get("external_session_id"),
             external_session_protocol=session_metadata.get("external_session_protocol"),
+            plugin_repos=plugin_repos,
         )
 
     @staticmethod
@@ -3443,8 +3458,10 @@ class MessageService:
 
         # Build session_state for agent-env
         session_state = None
-        if ctx.previous_result_state or ctx.session_context:
+        if ctx.previous_result_state or ctx.session_context or ctx.plugin_repos:
             session_state = {}
+            if ctx.plugin_repos:
+                session_state["plugin_repos"] = ctx.plugin_repos
             if ctx.previous_result_state:
                 session_state["previous_result_state"] = ctx.previous_result_state
             if ctx.session_context:

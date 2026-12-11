@@ -238,6 +238,7 @@ class PluginManifest(BaseModel):
     """
     plugins: list[PluginManifestEntry] = []
     allowed_tools: list[str] | None = None  # Merged into settings.json (pass-through)
+    github: bool = False  # A plugin needs a GitHub repository: set up gh and git
 
 
 class PluginInstallResult(BaseModel):

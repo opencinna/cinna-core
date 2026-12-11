@@ -16,6 +16,18 @@ folder role moved, or a manifest field changed meaning; a tool whose major is
 older than the folder's must refuse to operate it and ask to be updated.
 **Minor** bumps are additive and safe to ignore. See "Compatibility" below.
 
+## 1.41.0 — GitHub access for cloud agents
+
+Additive. Every 1.x folder stays valid, and nothing in it changes: guide 15 only.
+
+In the cloud, Cinna now signs `gh` and `git` in to the repositories an agent's
+plugins need, as Cinna Desktop does, and writes `CINNA_REPOS_FILE`.
+
+### Changed
+
+- **Guide 15**, "In the cloud": the same commands work, while the agent's owner is
+  running it.
+
 ## 1.40.0 — repositories and MCP servers a plugin needs
 
 Additive. Every 1.x folder stays valid; no folder role changes. Older tools

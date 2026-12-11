@@ -218,6 +218,19 @@ Backend ──HTTP POST──→ Environment Container (FastAPI)
 - **Agent Webapp** - Three dedicated endpoints serve static files, execute Python data scripts, and report webapp metadata from `/app/workspace/webapp/`. See [Agent Webapp](../agent_webapp/agent_webapp.md)
 - **Cinna CLI Integration** - `WS /sync/exec` endpoint enables bidirectional Mutagen-based workspace sync tunnelled through the backend; a file watcher triggers prompt resync when prompt files change. See [Cinna CLI Integration](../../application/cinna_cli_integration/cinna_cli_integration.md)
 
+## GitHub for `gh` and `git`
+
+When GitHub is on and an enabled plugin of the agent declares a repository, the environment sets up `gh` and `git` so they use the agent owner's GitHub sign-in for the repositories the plugins need ([GitHub Account](../../application/github_account/github_account.md#what-an-agent-gets) lists what a token can do and when it is given). Otherwise nothing is set up and the agent is as without it.
+
+- **`gh`** is Cinna's wrapper, reached through the link `/usr/local/bin/gh`. If the agent has its own login (`GH_TOKEN`, `GITHUB_TOKEN` or `~/.config/gh/hosts.yml`), or `gh` is on another host, the wrapper runs the real `gh` untouched. `gh auth login|token|refresh|setup-git` is refused ("Cinna signs in to GitHub for this agent.").
+- **`git`** asks a credential helper for github.com; a public clone needs nothing. If the user's own git config already has a credential helper, Cinna does not add its own.
+- **Commit identity** is the owner's GitHub name and noreply email, unless the repository or user sets their own.
+- **`CINNA_REPOS_FILE`** points to `/run/cinna/repos.json`, the list of repositories (role, address, access, path, whether cloned, status) the agent's scripts read with the kit's `scripts/cinna_repos.py`. It is rewritten with every chat message, so a `/run:` command, webapp or agent-API call sees the last turn's list. During someone else's run the list is empty.
+- GitHub tokens in streamed events are redacted like other secrets.
+- **Existing environments** get all of it on their next start, wake or rebuild (the image and core are replaced then). Until then `gh` is unchanged and the helper says it is not in Cinna.
+
+The agent can bypass all of this; the backend's per-request decision is what limits access. Technical details: [tech](agent_environment_core_tech.md#github-for-gh-and-git).
+
 ## Agent Task MCP Tools
 
 Conversation-mode sessions get the Cinna Task Protocol's `cinna` MCP server: `tasks_targets`, `tasks_list`, `tasks_get`, `tasks_create`, `tasks_update`, `tasks_comment`, `tasks_report`, `tasks_reply` (Claude Code names `mcp__cinna__tasks_*`, OpenCode names `cinna_tasks_*`). All are pre-approved. Building mode sessions get no task tools. Names, descriptions and input schemas are read at runtime from `/app/core/protocols/tasks.schema.json`, installed with the `cinna-tasks` platform skill at every create and rebuild.

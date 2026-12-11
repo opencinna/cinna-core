@@ -2009,6 +2009,24 @@ export type AgentGitConnectRequest = {
 };
 
 /**
+ * What a ``gh`` or ``git`` command in an agent environment asks for.
+ */
+export type AgentGitHubTokenRequest = {
+    repo?: (string | null);
+    op: 'read' | 'write';
+};
+
+export type op = 'read' | 'write';
+
+export type AgentGitHubTokenResponse = {
+    token: string;
+    login: string;
+    name: string;
+    email: string;
+    expires_at?: (number | null);
+};
+
+/**
  * API response schema. Never includes SSH key material.
  */
 export type AgentGitSourcePublic = {
@@ -12482,6 +12500,13 @@ export type AgentGitPushGitSourceData = {
 };
 
 export type AgentGitPushGitSourceResponse = (AgentGitSourcePublic);
+
+export type AgentGithubAgentGithubTokenData = {
+    requestBody: AgentGitHubTokenRequest;
+    xAgentEnvId?: (string | null);
+};
+
+export type AgentGithubAgentGithubTokenResponse = (AgentGitHubTokenResponse);
 
 export type AgentHooksExecuteAgentWebhookData = {
     authorization?: (string | null);

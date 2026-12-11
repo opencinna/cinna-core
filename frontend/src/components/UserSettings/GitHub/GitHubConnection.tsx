@@ -103,6 +103,10 @@ export function GitHubConnection({
       ) : (
         <div className="space-y-2">
           <Label>Repository access</Label>
+          <p className="text-xs text-muted-foreground">
+            A command your agent runs can reach every repository allowed here,
+            so allow only the ones your agents need.
+          </p>
           <PreviewList
             items={installations}
             getKey={(item) => item.manage_url}

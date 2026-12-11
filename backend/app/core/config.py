@@ -13,7 +13,13 @@ from pydantic import (
     computed_field,
     model_validator,
 )
-from pydantic_settings import BaseSettings, SettingsConfigDict
+from pydantic_settings import (
+    BaseSettings,
+    DotEnvSettingsSource,
+    EnvSettingsSource,
+    PydanticBaseSettingsSource,
+    SettingsConfigDict,
+)
 from typing_extensions import Self
 
 
@@ -58,6 +64,38 @@ class Settings(BaseSettings):
         env_ignore_empty=True,
         extra="ignore",
     )
+
+    @classmethod
+    def settings_customise_sources(
+        cls,
+        settings_cls: type[BaseSettings],
+        init_settings: PydanticBaseSettingsSource,
+        env_settings: PydanticBaseSettingsSource,
+        dotenv_settings: PydanticBaseSettingsSource,
+        file_secret_settings: PydanticBaseSettingsSource,
+    ) -> tuple[PydanticBaseSettingsSource, ...]:
+        """The usual sources, plus an empty ``GITHUB_APP_CLIENT_ID``.
+
+        ``env_ignore_empty`` drops empty variables, but this one means "off".
+        """
+
+        def github_off() -> dict[str, Any]:
+            for source in (EnvSettingsSource, DotEnvSettingsSource):
+                value = source(settings_cls, env_ignore_empty=False).env_vars.get(
+                    "github_app_client_id"
+                )
+                if value is not None:
+                    return {} if value.strip() else {"GITHUB_APP_CLIENT_ID": ""}
+            return {}
+
+        return (
+            init_settings,
+            github_off,  # type: ignore[return-value]
+            env_settings,
+            dotenv_settings,
+            file_secret_settings,
+        )
+
     API_V1_STR: str = "/api/v1"
     SECRET_KEY: str = secrets.token_urlsafe(32)
     # Encryption key for sensitive credential fields (32 bytes for AES-256)
@@ -144,10 +182,10 @@ class Settings(BaseSettings):
     MCP_PROVIDER_OAUTH_REDIRECT_URI: str = (
         "http://localhost:5173/mcp-providers/oauth/callback"
     )
-    # The GitHub App users sign in to (device flow, so no secret). An empty client
-    # id switches GitHub off everywhere. OpenCinna's public id, which any server
-    # may use, is ``Iv23liFC50gymAL3DTF1``.
-    GITHUB_APP_CLIENT_ID: str = ""
+    # The GitHub App users sign in to (device flow, so no secret): OpenCinna's,
+    # whose public id any server may use. Set to empty, it switches GitHub off
+    # everywhere (see ``settings_customise_sources``).
+    GITHUB_APP_CLIENT_ID: str = "Iv23liFC50gymAL3DTF1"
     GITHUB_APP_SLUG: str = "opencinna"
     # Changed only to point a test server at a fake GitHub.
     GITHUB_WEB_URL: str = "https://github.com"

@@ -20,8 +20,16 @@ Usage:
     redacted_text, was_redacted = credential_guard.redact(event_content)
 """
 import logging
+import re
 
 logger = logging.getLogger(__name__)
+
+# GitHub tokens, by shape: the agent's `gh` gets one the backend never syncs as a
+# credential. Classic (ghp_, gho_, ghu_, ghs_, ghr_; some newer ones are dotted)
+# and fine-grained.
+_TOKEN_RE = re.compile(
+    r"\b(?:gh[opsur]_[A-Za-z0-9_]{20,}(?:[.-][A-Za-z0-9_]+)*|github_pat_[A-Za-z0-9_]{20,})"
+)
 
 
 class CredentialGuard:
@@ -112,9 +120,16 @@ class CredentialGuard:
             len(new_values),
         )
 
+    @staticmethod
+    def redact_github_tokens(text: str) -> tuple[str, bool]:
+        """Replace anything shaped like a GitHub token; synced values are not scanned."""
+        text, count = _TOKEN_RE.subn("***REDACTED***", text)
+        return text, count > 0
+
     def redact(self, text: str) -> tuple[str, bool]:
         """
-        Scan text for sensitive values and replace matches with ***REDACTED***.
+        Scan text for sensitive values, and anything shaped like a GitHub token,
+        and replace matches with ***REDACTED***.
 
         O(n * m) where n = len(text), m = len(_sensitive_values). For typical
         credential counts (<20 values) and message sizes (<10KB) this is fast.
@@ -126,10 +141,8 @@ class CredentialGuard:
             Tuple of (redacted_text, was_redacted).
             was_redacted is True if at least one substitution was made.
         """
-        if not self._sensitive_values:
-            return text, False
-
-        was_redacted = False
+        text, tokens = _TOKEN_RE.subn("***REDACTED***", text)
+        was_redacted = tokens > 0
         for value in self._sensitive_values:
             if value in text:
                 text = text.replace(value, "***REDACTED***")
