@@ -225,6 +225,8 @@ interface RowInfoProps {
   facts: Array<string | false | null | undefined>
 }
 
+const sentence = (line: string) => (/[.!?…]$/.test(line) ? line : `${line}.`)
+
 /**
  * The row's detail flag: the standard way to carry facts a user wants *about*
  * a row without giving them a line of height on every row of the list.
@@ -246,7 +248,9 @@ export function RowInfo({ facts }: RowInfoProps) {
       <TooltipTrigger asChild>
         <span className="flex items-center">
           <Info className="h-3.5 w-3.5 text-muted-foreground" />
-          <span className="sr-only">Details: {lines.join(". ")}</span>
+          <span className="sr-only">
+            Details: {lines.map(sentence).join(" ")}
+          </span>
         </span>
       </TooltipTrigger>
       <TooltipContent side="top" className="max-w-xs space-y-0.5 text-xs">

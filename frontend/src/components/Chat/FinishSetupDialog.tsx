@@ -17,7 +17,11 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog"
 import { Label } from "@/components/ui/label"
-import { NEEDS_ACCESS_HINT, showsGitHubSignIn } from "@/utils/pluginNeeds"
+import {
+  NEEDS_ACCESS_HINT,
+  showsGitHubSignIn,
+  signInFailed,
+} from "@/utils/pluginNeeds"
 import { FinishSetupMcpRow } from "./FinishSetupMcpRow"
 import { FinishSetupRepositoryRow } from "./FinishSetupRepositoryRow"
 import {
@@ -39,7 +43,9 @@ interface FinishSetupDialogProps {
 function dialogSentence(plugins: PluginNeedsItem[]): string {
   if (plugins.length !== 1) return "Do these steps and the plugins can work."
   const [{ title, ready }] = plugins
-  return ready ? `${title} is set up.` : `Do these steps and ${title} can work.`
+  return ready && !signInFailed(plugins[0])
+    ? `${title} is set up.`
+    : `Do these steps and ${title} can work.`
 }
 
 /**

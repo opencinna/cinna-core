@@ -313,6 +313,11 @@ export function unfinishedPlugins(
   return (needs?.plugins ?? []).filter((plugin) => !plugin.ready)
 }
 
+/** A server whose MCP sign-in could not start; it does not hold the strip. */
+export function signInFailed(plugin: PluginNeedsItem): boolean {
+  return !!plugin.mcp?.some(({ status }) => status === "error")
+}
+
 /** One GitHub sign-in serves every repository, so it is one step. */
 function countSteps(plugins: PluginNeedsItem[]): number {
   let steps = 0
@@ -366,7 +371,9 @@ export function setupSentence(plugins: PluginNeedsItem[]): string {
       : `${plugins.length} plugins need access on GitHub`
   }
   const steps = countSteps(plugins)
-  if (!one) return `${steps} steps left to set up ${plugins.length} plugins`
+  if (!one) {
+    return `${steps} ${steps === 1 ? "step" : "steps"} left to set up ${plugins.length} plugins`
+  }
   return steps === 1
     ? `${first.title} needs one more step before it works`
     : `${first.title} needs ${steps} more steps before it works`

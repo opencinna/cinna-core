@@ -39,7 +39,11 @@ import {
 } from "@/components/ui/tooltip"
 import useCustomToast from "@/hooks/useCustomToast"
 import { addonNoun, addonRowStatus } from "@/utils/addons"
-import { type AddonNeeds, SETUP_UNFINISHED } from "@/utils/pluginNeeds"
+import {
+  type AddonNeeds,
+  SETUP_UNFINISHED,
+  signInFailed,
+} from "@/utils/pluginNeeds"
 import {
   AddonCredentialsFlag,
   AddonLocalBadge,
@@ -108,7 +112,8 @@ export function AddonRow({
   const canManage = !!addon.can_manage && !!link
   const skills = addon.skills ?? []
   const canSetUp = !!needs?.isOwner
-  const setupUnfinished = !!needs && !needs.plugin.ready
+  const setupUnfinished =
+    !!needs && (!needs.plugin.ready || signInFailed(needs.plugin))
 
   // Its plugin left the list (credentials fixed, say): the dialog it opened
   // has nothing left to show.

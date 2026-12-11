@@ -18,6 +18,7 @@ import {
   onlyAccessLeft,
   pluginNeedsQueryKey,
   setupSentence,
+  signInFailed,
   unfinishedPlugins,
 } from "@/utils/pluginNeeds"
 import { FinishSetupDialog } from "./FinishSetupDialog"
@@ -105,6 +106,15 @@ export function FinishSetupStrip({
   const unfinished = useMemo(() => unfinishedPlugins(needs), [needs])
 
   const [open, setOpen] = useState(false)
+  // A failed MCP sign-in doesn't hold the strip, but the open dialog keeps
+  // that plugin so `Try again` stays reachable; `Done` closes it.
+  const dialogPlugins = useMemo(
+    () =>
+      (needs?.plugins ?? []).filter(
+        (plugin) => !plugin.ready || (open && signInFailed(plugin)),
+      ),
+    [needs, open],
+  )
   const [sending, setSending] = useState(false)
   const [dismissedId, setDismissedId] = useState<string | null>(null)
   const [hiddenNow, setHiddenNow] = useState<string | null>(null)
@@ -135,6 +145,7 @@ export function FinishSetupStrip({
     query.isFetchedAfterMount &&
     query.dataUpdatedAt >= turnEndedAt &&
     !!needs &&
+    !needs.plugins.some(signInFailed) &&
     (needs.plugins.length > 0 || sawUnfinished) &&
     unfinished.length === 0 &&
     !needs.github.closed_at
@@ -151,7 +162,7 @@ export function FinishSetupStrip({
   useEffect(() => {
     if (!needs) return
     const current = new Map(
-      unfinished.map((plugin) => [plugin.link_id, plugin.title]),
+      dialogPlugins.map((plugin) => [plugin.link_id, plugin.title]),
     )
     if (open) {
       for (const [id, title] of previous.current) {
@@ -162,7 +173,7 @@ export function FinishSetupStrip({
       if (current.size === 0) setOpen(false)
     }
     previous.current = current
-  }, [needs, unfinished, open])
+  }, [needs, dialogPlugins, open])
 
   const accessOnly = onlyAccessLeft(unfinished)
   const hiddenKey = `finish-setup-hidden:${userId}:${agentId}`
@@ -231,7 +242,7 @@ export function FinishSetupStrip({
       <FinishSetupDialog
         agentId={agentId}
         needs={needs}
-        plugins={unfinished}
+        plugins={dialogPlugins}
         open={open}
         onOpenChange={setOpen}
         onCloseAutoFocus={(event) => {
