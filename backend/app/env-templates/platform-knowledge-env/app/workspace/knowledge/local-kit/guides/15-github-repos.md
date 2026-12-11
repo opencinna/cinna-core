@@ -49,9 +49,9 @@ add `--plugin <plugin name>`.
 If `scripts/cinna_repos.py` doesn't exist, read the JSON file named by
 `$CINNA_REPOS_FILE` instead and find the entry by `role`: `ready` and `unknown` are
 usable. A null `url` means the repository hasn't been chosen yet: the user has to
-finish setup under the message box. `unsupported_host` can't be fixed by setup: only
+finish setup by the message box. `unsupported_host` can't be fixed by setup: only
 GitHub repositories work for now, so tell the user that. Any other status means the
-user has to finish setup under the message box. No such variable means the same as
+user has to finish setup by the message box. No such variable means the same as
 exit code 3.
 
 ## Access on Cinna Desktop

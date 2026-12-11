@@ -36,7 +36,7 @@ REPOS_FILE_ENV = "CINNA_REPOS_FILE"
 REPOS_SCHEMA = 1
 
 _USABLE = ("ready", "unknown")
-_THEN = "Finish setup under the message box, then say continue."
+_THEN = "Finish setup by the message box, then say continue."
 _NEEDS_SIGN_IN = "The {role} repository isn't connected yet. " + _THEN
 _MESSAGES = {
     "needs_choice": "The {role} repository hasn't been chosen yet. " + _THEN,

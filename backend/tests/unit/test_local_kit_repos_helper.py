@@ -51,7 +51,7 @@ if SCRIPT is None:
     pytest.skip("cinna_repos.py not found in any kit copy", allow_module_level=True)
 
 ENV = "CINNA_REPOS_FILE"
-THEN = "Finish setup under the message box, then say continue."
+THEN = "Finish setup by the message box, then say continue."
 NOT_CHOSEN = f"The specs repository hasn't been chosen yet. {THEN}"
 NOT_CONNECTED = f"The specs repository isn't connected yet. {THEN}"
 NOT_IN_CINNA = "Cinna doesn't provide repositories here, so the plugin's own instructions apply."
