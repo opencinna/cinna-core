@@ -1563,11 +1563,6 @@ class AgentService:
             return False
 
         try:
-            # Get allowed_tools from agent SDK config
-            allowed_tools = []
-            if agent.agent_sdk_config:
-                allowed_tools = agent.agent_sdk_config.get("allowed_tools", [])
-
             # Build the plugin manifest carrying allowed_tools. The container
             # install routine merges allowed_tools into settings.json and skips
             # re-cloning plugins already present at their pinned ref (idempotent
@@ -1576,7 +1571,6 @@ class AgentService:
             manifest = LLMPluginService.build_plugin_manifest(
                 session=session,
                 agent_id=agent_id,
-                allowed_tools=allowed_tools,
             )
 
             # Get lifecycle manager and adapter

@@ -1900,7 +1900,9 @@ class AgentEnvService:
         rejected as ``failed`` results.
 
         Args:
-            manifest: ``{"plugins": [...], "allowed_tools": [...]}``.
+            manifest: ``{"plugins": [...], "allowed_tools": [...]}``. A list of
+                approved tools, also an empty one, replaces the stored one;
+                absent or null leaves it as it is.
 
         Returns:
             List of PluginInstallResult dicts.
@@ -1913,6 +1915,9 @@ class AgentEnvService:
             for entry in manifest.get("plugins") or []
         ]
         allowed_tools = manifest.get("allowed_tools")
+        if allowed_tools is None:
+            # This core says nothing about approvals: keep what is here.
+            allowed_tools = self._stored_allowed_tools()
 
         # Step 1 — persist the manifest as the SSOT.
         try:
@@ -3098,8 +3103,15 @@ class AgentEnvService:
         Returns:
             List of tool names approved by the user
         """
+        return self._stored_allowed_tools() or []
+
+    def _stored_allowed_tools(self) -> list[str] | None:
+        """``allowed_tools`` in settings.json, or None when it holds no list."""
         settings = self.get_plugins_settings()
-        return settings.get("allowed_tools", [])
+        tools = settings.get("allowed_tools") if isinstance(settings, dict) else None
+        if not isinstance(tools, list):
+            return None
+        return [tool for tool in tools if isinstance(tool, str)]
 
     # =========================================================================
     # OpenCode plugin artifacts

@@ -3238,7 +3238,6 @@ class LLMPluginService:
     def build_plugin_manifest(
         session: Session,
         agent_id: uuid.UUID,
-        allowed_tools: list[str] | None = None,
     ) -> dict:
         """Build the workspace plugin manifest for an agent.
 
@@ -3291,11 +3290,11 @@ class LLMPluginService:
         Args:
             session: Database session.
             agent_id: Agent ID.
-            allowed_tools: Optional allowed-tools list (pass-through into the
-                manifest; merged into ``settings.json`` by the install routine).
 
         Returns:
-            ``{"plugins": [...], "allowed_tools": [...] | None, "github": bool}``.
+            ``{"plugins": [...], "allowed_tools": [...], "github": bool}``.
+            ``allowed_tools``: the tools the user approved, always a list (the
+            environment's install routine puts it in ``settings.json``).
             ``github``: a switched-on plugin needs a GitHub repository, so the
             environment sets up ``gh`` and ``git``.
         """
@@ -3430,9 +3429,21 @@ class LLMPluginService:
                 entries.append(entry)
 
         manifest: dict = {"plugins": entries}
-        manifest["allowed_tools"] = allowed_tools
+        manifest["allowed_tools"] = LLMPluginService._approved_tools(session, agent_id)
         manifest["github"] = declares_repositories(session, agent_id)
         return manifest
+
+    @staticmethod
+    def _approved_tools(session: Session, agent_id: uuid.UUID) -> list[str]:
+        """The tools the user approved for an agent, as stored right now.
+
+        Selects the column: an ``Agent`` the session already holds may predate
+        an approval another request has made since.
+        """
+        config = session.exec(
+            select(Agent.agent_sdk_config).where(Agent.id == agent_id)
+        ).first()
+        return list((config or {}).get("allowed_tools") or [])
 
     #: The formats a manifest entry may declare. Anything else would be a value
     #: env-core has no branch for.
@@ -3939,6 +3950,11 @@ class LLMPluginService:
 
                 logger.info(f"Syncing plugins to environment {env.id}")
                 adapter = lifecycle_manager.get_adapter(env)
+                # A tool may have been approved while earlier environments
+                # synced or this one woke up.
+                manifest["allowed_tools"] = LLMPluginService._approved_tools(
+                    session, agent_id
+                )
                 # Pushes the manifest + runs the container install routine in one
                 # call; per-plugin failures are returned (not raised) so a single
                 # bad plugin never fails the whole env sync.

@@ -251,7 +251,7 @@ Agent Plugin Management:
 - `upgrade_agent_plugin()` — Returns `AgentPluginUpgrade {link, credentials_changed}`; re-pins the archive and re-freezes specs (provision added slots, release dropped ones, one commit). Updates link to latest version and commit hash; refuses with `409 reserved_mcp_server_name` when the latest version declares a reserved MCP server name (the link stays on its installed commit)
 
 Manifest Builder (v2 — replaces old file-payload builder):
-- `build_plugin_manifest(session, agent_id, allowed_tools)` → `{"plugins": [...], "allowed_tools": [...]}`. For `source=marketplace` links: resolves git URL + ref + subdir from live plugin/marketplace rows. For `source=bundle` links: emits `git: null`, identity from snapshot fields.
+- `build_plugin_manifest(session, agent_id)` → `{"plugins": [...], "allowed_tools": [...]}`. For `source=marketplace` links: resolves git URL + ref + subdir from live plugin/marketplace rows. For `source=bundle` links: emits `git: null`, identity from snapshot fields.
 - `_resolve_plugin_git_coords(link, plugin, marketplace)` — Resolves `{url, ref, subdir}` per source type:
   - `local` plugin: `{url: _normalize_public_git_url(marketplace.url), ref: link.installed_commit_hash or plugin.commit_hash or marketplace.git_branch, subdir: source_path}`.
   - `url` plugin: `{url: _normalize_public_git_url(plugin.source_url), ref: plugin.source_commit_hash or plugin.source_branch, subdir: ""}`. The ref chain deliberately uses the **external repo's own** commit/branch fields. `plugin.commit_hash` is NOT used here — for `url` plugins that field holds the marketplace repo's commit, which does not exist in the external `source_url` repo and would cause `git checkout` to fail. Known limitation: until `source_commit_hash` is captured at install time (a documented follow-up), `url` plugins track the external branch tip rather than being commit-pinned.
@@ -384,7 +384,7 @@ The snapshot `plugins/` is copied into the consumer's bind-mounted workspace by 
       "commit_hash": null
     }
   ],
-  "allowed_tools": null
+  "allowed_tools": []
 }
 ```
 

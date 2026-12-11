@@ -38,6 +38,8 @@ Scenarios
  11. A plugin declaring an MCP server under a name reserved for core
      (``agent`` / ``agent_task`` / ``cinna`` / ``knowledge``) is refused at
      install and at upgrade with ``409 reserved_mcp_server_name``.
+ 12. Every manifest carries the user's tool approvals as they are when it is
+     pushed, so a plugin sync doesn't wipe them in the container.
 """
 import json
 import uuid
@@ -52,7 +54,7 @@ from tests.stubs.environment_adapter_stub import EnvironmentTestAdapter
 from tests.utils.agent import create_agent_via_api
 from tests.utils.ai_credential import create_random_ai_credential
 from tests.utils.background_tasks import drain_tasks
-from tests.utils.environment import list_environments
+from tests.utils.environment import list_environments, set_environment_status
 from tests.utils.llm_plugin import (
     capturing_plugin_manifest,
     create_marketplace,
@@ -1574,3 +1576,75 @@ def test_upgrading_to_a_version_with_a_reserved_mcp_server_name_is_refused(
 
     links = _list_agent_plugins(client, superuser_token_headers, agent_id)
     assert links[0]["installed_commit_hash"] == "upgrade0000001"
+
+
+# ── Scenario 12: a plugin sync carries the user's tool approvals ──────────────
+
+
+def test_a_plugin_sync_carries_the_tool_approvals(
+    client: TestClient,
+    superuser_token_headers: dict[str, str],
+    db: Session,
+) -> None:
+    """
+      1. Nothing approved → the manifest says so with an empty list.
+      2. A tool approved, then a plugin removed and installed → every manifest
+         carries the approval.
+      3. The environment is asleep and a second tool is approved while the
+         sync wakes it → the manifest pushed carries both.
+    """
+    from app.models import Agent
+    from app.services.environments.environment_service import EnvironmentService
+
+    headers = superuser_token_headers
+    lm = EnvironmentService.get_lifecycle_manager()
+    agent_id = create_agent_via_api(client, headers, name="ApprovalsKept")["id"]
+    drain_tasks()
+    marketplace = create_marketplace(client, headers)
+    plugin = _seed_marketplace_plugin(client, headers, marketplace["id"], name="jira")
+
+    # ── Phase 1: nothing approved ─────────────────────────────────────────
+    with capturing_plugin_manifest(lm) as captured:
+        link_id = _install_plugin(client, headers, agent_id, plugin["id"])["plugin_link"]["id"]
+    assert [m["allowed_tools"] for m in captured] == [[]]
+
+    # ── Phase 2: approved, then plugin syncs ──────────────────────────────
+    first = "mcp__plugin_jira_atlassian__createJiraIssue"
+    with capturing_plugin_manifest(lm) as captured:
+        r = client.patch(
+            f"{_API}/agents/{agent_id}/allowed-tools", headers=headers, json={"tools": [first]}
+        )
+        assert r.status_code == 200, r.text
+        r = client.delete(
+            f"{_PLUGINS_BASE}/agents/{agent_id}/plugins/{link_id}", headers=headers
+        )
+        assert r.status_code == 200, r.text
+        _install_plugin(client, headers, agent_id, plugin["id"])
+    assert [m["allowed_tools"] for m in captured] == [[first]] * 3
+
+    # ── Phase 3: approved while the sync wakes the environment ────────────
+    env_id = list_environments(client, headers, agent_id)["data"][0]["id"]
+    set_environment_status(db, env_id, "suspended")
+    second = "mcp__plugin_jira_atlassian__editJiraIssue"
+    link_id = _list_agent_plugins(client, headers, agent_id)[0]["id"]
+
+    async def _wake(*, db_session, environment, agent, emit_events=True) -> bool:
+        environment.status = "running"
+        db_session.add(environment)
+        db_session.commit()
+        # Another request's write: around the ORM, so the copy of the agent
+        # this session already holds stays as it was.
+        assert agent.agent_sdk_config["allowed_tools"] == [first]
+        db_session.connection().execute(
+            Agent.__table__.update()
+            .where(Agent.__table__.c.id == agent.id)
+            .values(agent_sdk_config={"sdk_tools": [], "allowed_tools": [first, second]})
+        )
+        return True
+
+    with patch.object(lm, "wake_environment", _wake), capturing_plugin_manifest(lm) as captured:
+        r = client.delete(
+            f"{_PLUGINS_BASE}/agents/{agent_id}/plugins/{link_id}", headers=headers
+        )
+        assert r.status_code == 200, r.text
+    assert [m["allowed_tools"] for m in captured] == [[first, second]]

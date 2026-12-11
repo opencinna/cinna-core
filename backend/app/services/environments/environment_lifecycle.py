@@ -725,15 +725,9 @@ class EnvironmentLifecycleManager:
 
         adapter = self.get_adapter(environment)
 
-        # Get allowed_tools from agent SDK config (pass-through into manifest).
-        allowed_tools = None
-        if agent.agent_sdk_config:
-            allowed_tools = agent.agent_sdk_config.get("allowed_tools", [])
-
         manifest = LLMPluginService.build_plugin_manifest(
             session=db_session,
             agent_id=agent.id,
-            allowed_tools=allowed_tools,
         )
 
         try:
