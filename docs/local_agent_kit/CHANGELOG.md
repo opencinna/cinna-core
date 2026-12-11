@@ -16,6 +16,23 @@ folder role moved, or a manifest field changed meaning; a tool whose major is
 older than the folder's must refuse to operate it and ask to be updated.
 **Minor** bumps are additive and safe to ignore. See "Compatibility" below.
 
+## 1.43.0 — message files from storage
+
+Additive, Cinna Desktop only. Every 1.x folder stays valid, and nothing in it
+changes.
+
+### Changed
+
+- **`protocols/messages.schema.json`**: the `files` description now says that
+  files under `app-data/storage/` can be attached; the rest of `app-data/` is
+  still refused, as are secrets inside storage (`credentials/`, `.git/`,
+  `.claude/`, `.env*`, `.pem`/`.key`, `node_modules/`). The match
+  is case-insensitive. The tool's input shape is the same.
+
+### Hosts
+
+- Cinna Desktop lets those paths through its own file check, as the server does.
+
 ## 1.42.0 — messages to another person
 
 Additive, Cinna Desktop only. Every 1.x folder stays valid, and nothing in it

@@ -761,6 +761,10 @@ copy of it.
   exact error-path set, `warnings` must all appear, `no_warnings` must not.
   Manifest-level only — no folder around the manifest.
 
+### Contract 1.43.0 — message files from storage
+
+Additive, Cinna Desktop only. `protocols/messages.schema.json`: the `files` description says files under `app-data/storage/` may be attached and the rest of `app-data/` may not; the tool's input shape is unchanged. `CONTRACT_VERSION`, `kit.json`, `layout.json` and `CHANGELOG.md` move to 1.43.0. See [User Messages](../user_messages/user_messages.md).
+
 ### Contract 1.42.0 — messages to another person
 
 Additive, Cinna Desktop only. `protocols/messages.schema.json` (`server: cinna`, `cinna_protocol: messages/1`, tool `messages_send`; `reply_to` is a conditional property); `kit.json` `protocols.messages`; `CONTRACT_VERSION`, `layout.json`, `CHANGELOG.md` move to 1.42.0. Not in `PROTOCOL_FILES`: cloud agents do not receive it. See [User Messages](../user_messages/user_messages.md).

@@ -267,6 +267,55 @@ def test_one_refused_file_refuses_the_message(
     assert stored_message_ids(db) == set()
 
 
+def test_files_from_app_data_storage_are_attached(
+    client: TestClient, alice: Person, bob: Person
+) -> None:
+    """D14: ``app-data/storage/`` is allowed, whatever the case."""
+    r = post_message(
+        client,
+        alice,
+        bob,
+        files=[("app-data/storage/report.csv", b"a,b"), ("App-Data/Storage/x", b"y")],
+    )
+    assert r.status_code == 201, r.text
+    assert sorted(f["name"] for f in r.json()["files"]) == [
+        "App-Data/Storage/x",
+        "app-data/storage/report.csv",
+    ]
+
+
+@pytest.mark.parametrize(
+    ("name", "detail"),
+    [
+        ("app-data/desktop.json", "app-data/"),
+        ("app-data/x", "app-data/"),
+        ("app-data/storage/credentials/x", "app-data/storage/credentials/"),
+        ("App-Data/Storage/Credentials/x", "App-Data/Storage/Credentials/"),
+        ("app-data/storage/.env", "app-data/storage/.env"),
+        ("app-data/storage/.claude/x", "app-data/storage/.claude/"),
+        ("app-data/storage/k.pem", "app-data/storage/k.pem"),
+        ("app-data/storage/node_modules/x", "app-data/storage/node_modules/"),
+        ("app-data/storage/.git/config", "app-data/storage/.git/"),
+    ],
+)
+def test_app_data_outside_storage_stays_refused(
+    client: TestClient,
+    db: Session,
+    alice: Person,
+    bob: Person,
+    user_message_storage_dir: Path,
+    name: str,
+    detail: str,
+) -> None:
+    r = post_message(
+        client, alice, bob, files=[("app-data/storage/ok.txt", b"1"), (name, b"x")]
+    )
+    assert r.status_code == 400, r.text
+    assert r.json() == {"detail": f"These files cannot be uploaded: {detail}"}
+    assert on_disk(user_message_storage_dir) == []
+    assert stored_message_ids(db) == set()
+
+
 def test_refused_files_are_all_named_and_a_folder_once(
     client: TestClient, alice: Person, bob: Person
 ) -> None:

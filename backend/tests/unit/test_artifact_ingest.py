@@ -302,6 +302,22 @@ def test_refuse_excluded_names_what_is_refused(storage_root):
         ArtifactStorage.discard_tmp(result.tmp_dir)
 
 
+def test_artifact_publishing_refuses_all_of_app_data(storage_root):
+    """Only a caller passing ``allowed_prefixes`` (user messages) may use storage."""
+    for name in ("app-data/storage/x", "app-data/desktop.json"):
+        result = ArtifactIngestService.ingest(_files(**{"ok.txt": b"x", name: b"y"}))
+        assert [e["path"] for e in result.files] == ["ok.txt"]
+        assert result.excluded == ["app-data/"]
+        ArtifactStorage.discard_tmp(result.tmp_dir)
+        _expect_error(
+            storage_root,
+            400,
+            lambda files: ArtifactIngestService.ingest(files, refuse_excluded=True),
+            _files(**{name: b"y"}),
+            match="These files cannot be uploaded",
+        )
+
+
 # ── Limits ──────────────────────────────────────────────────────────
 
 

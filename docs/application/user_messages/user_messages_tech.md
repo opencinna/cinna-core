@@ -34,7 +34,7 @@ A stranger's or deleted message is 404 `Message not found`. Registration in `bac
 - `user_message_storage.py`: `<USER_MESSAGE_STORAGE_DIR>/<message_id>/<path>` with `.tmp/<uuid>/` scratch on the same filesystem; `file_path` refuses symlinks and escapes.
 - `user_message_errors.py`: `UserMessageError(status, detail)` and `user_message_errors()` mapping it to HTTP.
 - `user_message_post_commit.py` (`UserMessageEffects`, `run_post_commit`, run as a background task) and `user_message_notifier.py`: emit `user_message_received` / `user_message_updated` (`meta {message_id}` only) and the email.
-- File ingest reuses `services/artifacts/artifact_ingest.py` through the keyword-only `limits`, `storage` and `refuse_excluded` parameters (defaults keep artifact behaviour).
+- File ingest reuses `services/artifacts/artifact_ingest.py` through the keyword-only `limits`, `storage`, `refuse_excluded` and `allowed_prefixes` parameters (defaults keep artifact behaviour). `UserMessageSendService` passes `_ALLOWED_PREFIXES = ("app-data/storage/",)`: `excluded_prefix` judges a path under such a prefix by the A10 rules on the remainder, so only the `app-data/` rule is lifted. The refusal message is `These files cannot be uploaded: <record, ...>`, each record the file or its excluded folder with a trailing `/`.
 
 ## Events, email, discovery
 

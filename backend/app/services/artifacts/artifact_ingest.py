@@ -182,8 +182,20 @@ def normalize_path(raw: str) -> tuple[str, bool]:
     return name, is_dir
 
 
-def excluded_prefix(path: str) -> str | None:
-    """The A10 record for ``path`` (``<folder>/`` or the file path), or None to keep it."""
+def excluded_prefix(
+    path: str, allowed_prefixes: tuple[str, ...] = ()
+) -> str | None:
+    """The A10 record for ``path`` (``<folder>/`` or the file path), or None to keep it.
+
+    A path under one of ``allowed_prefixes`` (lower-case, ``/``-terminated, matched
+    case-insensitively) is judged by the rest of the A10 rules on what follows
+    the prefix, so the prefix's own folders no longer count.
+    """
+    folded = path.lower()
+    for prefix in allowed_prefixes:
+        if folded.startswith(prefix) and len(path) > len(prefix):
+            rest = excluded_prefix(path[len(prefix) :])
+            return None if rest is None else path[: len(prefix)] + rest
     segments = path.split("/")
     last = len(segments) - 1
     for i, raw_segment in enumerate(segments):
@@ -226,11 +238,13 @@ class ArtifactIngestService:
         limits: IngestLimits | None = None,
         storage: type[IngestScratch] = ArtifactStorage,
         refuse_excluded: bool = False,
+        allowed_prefixes: tuple[str, ...] = (),
     ) -> IngestResult:
         """Validate and extract ``source`` into a fresh scratch folder.
 
         ``limits`` defaults to the artifact settings. With ``refuse_excluded``
         a file the A10 rules would drop rejects the whole upload instead.
+        ``allowed_prefixes`` lifts the ``app-data/`` rule for those folders only.
 
         Raises :class:`ArtifactIngestError`; on error no scratch folder remains.
         """
@@ -240,14 +254,18 @@ class ArtifactIngestService:
         if isinstance(source, ZipSource):
             try:
                 with zipfile.ZipFile(source.file) as zf:
-                    entries, excluded = _select_zip_entries(zf, limits, refuse_excluded)
+                    entries, excluded = _select_zip_entries(
+                        zf, limits, refuse_excluded, allowed_prefixes
+                    )
                     return _extract(entries, excluded, entry_path, limits, storage)
             except zipfile.BadZipFile as exc:
                 raise _bad(f"Not a valid zip archive: {exc}") from exc
             except zipfile.LargeZipFile as exc:
                 raise _too_large("Zip archive is too large") from exc
         if isinstance(source, FilesSource):
-            entries, excluded = _select_file_entries(source, limits, refuse_excluded)
+            entries, excluded = _select_file_entries(
+                source, limits, refuse_excluded, allowed_prefixes
+            )
             return _extract(entries, excluded, entry_path, limits, storage)
         raise TypeError(f"Unsupported ingest source: {type(source).__name__}")
 
@@ -256,6 +274,7 @@ def _select(
     candidates: list[tuple[str, bool, _Entry | None]],
     limits: IngestLimits,
     refuse_excluded: bool,
+    allowed_prefixes: tuple[str, ...],
 ) -> tuple[list[_Entry], list[str]]:
     """Dedupe, apply A10 and the declared-size limits to normalised candidates.
 
@@ -278,7 +297,7 @@ def _select(
                 f"Duplicate path (case-insensitive) in upload: {seen[key]!r} and {path!r}"
             )
         seen[key] = path
-        record = excluded_prefix(path)
+        record = excluded_prefix(path, allowed_prefixes)
         if record is not None:
             excluded.add(record)
             continue
@@ -337,7 +356,10 @@ def _select(
 
 
 def _select_zip_entries(
-    zf: zipfile.ZipFile, limits: IngestLimits, refuse_excluded: bool
+    zf: zipfile.ZipFile,
+    limits: IngestLimits,
+    refuse_excluded: bool,
+    allowed_prefixes: tuple[str, ...],
 ) -> tuple[list[_Entry], list[str]]:
     infos = zf.infolist()
     if len(infos) > limits.max_revision_files * MAX_ENTRIES_FACTOR:
@@ -370,11 +392,14 @@ def _select_zip_entries(
                 ),
             )
         )
-    return _select(candidates, limits, refuse_excluded)
+    return _select(candidates, limits, refuse_excluded, allowed_prefixes)
 
 
 def _select_file_entries(
-    source: FilesSource, limits: IngestLimits, refuse_excluded: bool
+    source: FilesSource,
+    limits: IngestLimits,
+    refuse_excluded: bool,
+    allowed_prefixes: tuple[str, ...],
 ) -> tuple[list[_Entry], list[str]]:
     if len(source.files) > limits.max_revision_files * MAX_ENTRIES_FACTOR:
         raise _too_large(f"Too many files in the upload: {len(source.files)}")
@@ -386,7 +411,7 @@ def _select_file_entries(
         candidates.append(
             (path, False, _Entry(path=path, open=lambda f=item.file: _rewound(f)))
         )
-    return _select(candidates, limits, refuse_excluded)
+    return _select(candidates, limits, refuse_excluded, allowed_prefixes)
 
 
 class _NoClose:

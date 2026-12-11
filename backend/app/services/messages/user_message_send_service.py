@@ -56,6 +56,8 @@ from app.services.messages.user_message_service import UserMessageService
 from app.services.messages.user_message_storage import UserMessageStorage
 
 SEND_LIMIT_WINDOW = timedelta(hours=1)
+# A message may attach files from the agent's storage folder (D14), nothing else of app-data/.
+_ALLOWED_PREFIXES = ("app-data/storage/",)
 
 
 @dataclass(frozen=True)
@@ -135,6 +137,7 @@ class UserMessageSendService:
                 limits=limits,
                 storage=UserMessageStorage,
                 refuse_excluded=True,
+                allowed_prefixes=_ALLOWED_PREFIXES,
             )
         except ArtifactIngestError as exc:
             raise UserMessageError(exc.status, exc.message) from exc
