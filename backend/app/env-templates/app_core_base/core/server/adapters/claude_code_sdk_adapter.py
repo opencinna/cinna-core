@@ -29,7 +29,11 @@ from ..prompt_generator import PromptGenerator
 from ..sdk_utils import SessionEventLogger, format_message_for_debug
 from ..active_session_manager import active_session_manager
 from ..agent_env_service import AgentEnvService
-from .tool_name_registry import normalize_tool_name
+from .tool_name_registry import (
+    is_user_approved_mcp_tool,
+    names_reserved_mcp_server,
+    normalize_tool_name,
+)
 from ..tools.cinna_api_requests_protocol import serves_agent_api
 from ..tools.cinna_dashboards_protocol import verified_session_context
 
@@ -63,6 +67,27 @@ def clear_current_sdk_session_id() -> None:
     global _current_sdk_session_id
     _current_sdk_session_id = None
     logger.info("Cleared current SDK session ID")
+
+
+def _asks_for_missing_approval(tool_name: str, context) -> bool:
+    """Whether the CLI asks only because no rule allows the tool yet.
+
+    Such an ask suggests the rule that would allow it. An ask by a hook, an
+    ask rule or a tool that requires user interaction suggests nothing (CLI
+    2.1.318) and isn't ours to answer.
+    """
+    if getattr(context, "decision_reason", None):
+        return False
+    return any(
+        getattr(suggestion, "type", None) == "addRules"
+        and getattr(suggestion, "behavior", None) == "allow"
+        and any(
+            getattr(rule, "tool_name", None) == tool_name
+            and not getattr(rule, "rule_content", None)
+            for rule in getattr(suggestion, "rules", None) or []
+        )
+        for suggestion in getattr(context, "suggestions", None) or []
+    )
 
 
 def cinna_toolsets_for_mode(
@@ -254,8 +279,22 @@ class ClaudeCodeAdapter(BaseSDKAdapter):
                     ClaudeAgentOptions,
                     ResultMessage,
                     create_sdk_mcp_server,
+                    PermissionResultAllow,
                     PermissionResultDeny,
                 )
+
+                # Get user-approved allowed tools: one snapshot for this turn.
+                # Never a core server's: the adapter adds those itself, and
+                # another server may be spelled like one (``mcp__Cinna__x``).
+                user_allowed_tools = [
+                    tool for tool in self.agent_env_service.get_allowed_tools()
+                    if not names_reserved_mcp_server(tool)
+                ]
+                logger.info(f"User-approved allowed tools: {user_allowed_tools}")
+                approved_tools = frozenset(user_allowed_tools)
+                # The session's real tool names, as the CLI reports them (its
+                # init message, then each permission request).
+                session_tool_names: set[str] = set()
 
                 # AskUserQuestion's checkPermissions() always returns
                 # behavior="ask" (it's how the interactive CLI intercepts the
@@ -281,6 +320,20 @@ class ClaudeCodeAdapter(BaseSDKAdapter):
                             ),
                             interrupt=False,
                         )
+                    # An MCP tool the user approved, stored in lowercase: the
+                    # CLI matches allowed_tools case-sensitively, so a tool
+                    # with capitals still asks, under its real name. Only
+                    # that ask is answered: an exact approval is settled
+                    # CLI-side, so an ask about one has another reason.
+                    session_tool_names.add(tool_name)
+                    if (
+                        tool_name not in approved_tools
+                        and _asks_for_missing_approval(tool_name, context)
+                        and is_user_approved_mcp_tool(
+                            tool_name, approved_tools, session_tool_names
+                        )
+                    ):
+                        return PermissionResultAllow()
                     # Every other tool we actually want to run is already
                     # pre-approved via allowed_tools/permission_mode and is
                     # resolved CLI-side without ever reaching this callback.
@@ -306,10 +359,6 @@ class ClaudeCodeAdapter(BaseSDKAdapter):
                     "Read", "Edit", "Glob", "Grep", "Bash", "Write",
                     "WebFetch", "WebSearch", "TodoWrite", "Skill"
                 ]
-
-                # Get user-approved allowed tools
-                user_allowed_tools = self.agent_env_service.get_allowed_tools()
-                logger.info(f"User-approved allowed tools: {user_allowed_tools}")
 
                 # Merge tools
                 all_allowed_tools = list(set(pre_allowed_tools + user_allowed_tools))
@@ -548,6 +597,7 @@ class ClaudeCodeAdapter(BaseSDKAdapter):
                 try:
                     async for message_obj in client.receive_messages():
                         message_count += 1
+                        session_tool_names.update(self._init_tool_names(message_obj))
 
                         # Extract session_id if not yet captured
                         if not current_session_id:
@@ -702,6 +752,17 @@ class ClaudeCodeAdapter(BaseSDKAdapter):
                 continue
             plugins.append({"type": "local", "path": path})
         return plugins
+
+    @staticmethod
+    def _init_tool_names(message_obj) -> list[str]:
+        """The tool names the CLI's init message lists; empty for any other."""
+        if getattr(message_obj, "subtype", None) != "init":
+            return []
+        data = getattr(message_obj, "data", None)
+        tools = data.get("tools") if isinstance(data, dict) else None
+        if not isinstance(tools, list):
+            return []
+        return [name for name in tools if isinstance(name, str)]
 
     def _extract_session_id(self, message_obj) -> Optional[str]:
         """Extract session_id from SDK message object."""

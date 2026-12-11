@@ -8,9 +8,10 @@
 |------|---------|
 | `backend/app/models/agents/agent.py` | `agent_sdk_config` JSON field, `AgentSdkConfig` Pydantic schema (`sdk_tools`, `allowed_tools`) |
 | `backend/app/services/agents/agent_service.py` | `get_sdk_config()`, `add_allowed_tools()`, `get_pending_tools()`, `update_sdk_tools()`, `sync_allowed_tools_to_environment()` |
-| `backend/app/services/plugins/llm_plugin_service.py` | `prepare_plugins_for_environment()` — accepts optional `allowed_tools`, includes in returned `settings_json` |
-| `backend/app/services/environments/environment_lifecycle.py` | `_sync_plugins_to_environment()` — reads agent's `allowed_tools`, passes to plugin service |
+| `backend/app/services/plugins/llm_plugin_service.py` | `build_plugin_manifest()` — always carries `allowed_tools`; `_approved_tools()` reads the column |
+| `backend/app/services/environments/environment_lifecycle.py` | `_sync_plugins_to_environment()` — pushes the plugin manifest |
 | `backend/app/api/routes/agents.py` | Tool management endpoints: `sdk-config`, `allowed-tools`, `pending-tools` |
+| `backend/app/services/sessions/tool_approvals.py` | `is_tool_approved()`, the comparison the turn and the message list share; `name_to_approve()`, which accepts the event's `native_tool_name` |
 | `backend/app/api/routes/messages.py` | Filters `tools_needing_approval` against current `allowed_tools` on message fetch (response-only) |
 | `backend/app/services/sessions/message_service.py` | Stores `tools_needing_approval` in message metadata during streaming |
 
@@ -63,14 +64,15 @@
 - `sync_allowed_tools_to_environment(agent_id)` — Triggers plugin sync with updated `allowed_tools`
 
 **Plugin Service**: `backend/app/services/plugins/llm_plugin_service.py`
-- `prepare_plugins_for_environment(agent, allowed_tools=None)` — Builds `settings_json` dict; includes `allowed_tools` key when provided
+- `build_plugin_manifest(session, agent_id)` — `allowed_tools` is always a list, read from the `agent_sdk_config` column (not an `Agent` the session already holds); the sync loop reads it again before each environment's `set_plugins`
 
 **Environment Lifecycle**: `backend/app/services/environments/environment_lifecycle.py`
-- `_sync_plugins_to_environment(agent)` — Reads `agent.agent_sdk_config.allowed_tools`; passes to `prepare_plugins_for_environment()`
+- `_sync_plugins_to_environment()` — Builds the manifest and hands it to `adapter.set_plugins()`
 
 **Agent Env Service** (container): `backend/app/env-templates/app_core_base/core/server/agent_env_service.py`
 - `get_plugins_settings()` — Reads `/app/workspace/plugins/settings.json` and returns full content
-- `get_allowed_tools()` — Returns `settings["allowed_tools"]` list
+- `get_allowed_tools()` — Returns `settings["allowed_tools"]`; anything that is not a list of names counts as empty
+- `install_plugins(manifest)` — An `allowed_tools` list replaces the stored one; absent or null keeps it
 
 **SDK Manager** (container): `backend/app/env-templates/app_core_base/core/server/sdk_manager.py`
 - `send_message_stream()` — Defines hardcoded pre-allowed list; calls `get_allowed_tools()`; merges both into `ClaudeAgentOptions(allowed_tools=...)`
@@ -80,6 +82,7 @@
 - `OPENCODE_MCP_TOOL_NAME_MAP` — reserved for future MCP tool name remapping (currently empty)
 - `PRE_APPROVED_TOOLS` — canonical frozenset of all pre-approved tool names (unified lowercase)
 - `RESERVED_MCP_SERVER_NAMES` / `is_reserved_mcp_server_name(name)` — core's MCP server names (`agent`, `agent_task`, `cinna`, `knowledge`), normalised the way OpenCode server keys are (lowercase, non-`[a-z0-9_]` → `_`, outer `_` stripped). Enforced at config generation from three places: `AgentEnvService._read_plugin_mcp_servers` (drops the server from OpenCode's plugin artifacts), `AgentEnvService.get_user_mcp_servers_for_mode` (drops an MCP-provider manifest entry on both engines, which would otherwise replace the `cinna` / `knowledge` bridge it is merged after), and `ClaudeCodeAdapter._loadable_plugins` (does not load a plugin whose `.mcp.json` / `plugin.json` declares one, via `AgentEnvService.reserved_plugin_mcp_server_names`, because Claude Code reads the plugin's servers itself). The backend copy is `app/services/plugins/reserved_mcp_names.py`; `tests/unit/test_reserved_mcp_server_names.py` asserts the two sets are equal
+- `is_user_approved_mcp_tool(name, approved, known_names)` — the permission callback's check in `ClaudeCodeAdapter`, beside `_asks_for_missing_approval(tool_name, context)`: no `decision_reason`, and an `addRules`/`allow` suggestion naming the tool, which CLI 2.1.318 sends only for a plainly missing approval. `names_reserved_mcp_server(entry)` filters the stored list first. `known_names` are the CLI init message's `tools` plus the names seen at the callback. Tests: `tests/unit/test_user_approved_tools.py`
 - `normalize_tool_name(name, sdk)` — normalizes any tool name to the unified lowercase convention; used by all adapters when emitting `tools_init` and `TOOL_USE` events
 
 ## Tool Naming Convention
@@ -91,7 +94,7 @@ All tool names throughout the system use **unified lowercase**:
 - Both Claude Code and OpenCode register the task tools on the `cinna` MCP server (`mcp__cinna__tasks_*` / `cinna_tasks_*`, listed in `CINNA_TASK_TOOL_NAMES_CLAUDE` / `CINNA_TASK_TOOL_NAMES_OPENCODE`); the deprecated `agent_task` names remain in the pre-approved set for one release.
 - Google ADK tools are defined as lowercase Python functions (`bash`, `read`).
 
-The backend `message_service.py` maintains a `PRE_ALLOWED_TOOLS` set that mirrors `tool_name_registry.PRE_APPROVED_TOOLS`. Tool comparison uses `.lower()` on both sides for backward compatibility with legacy PascalCase data that may exist in the database from before this convention was established.
+The backend `message_service.py` maintains a `PRE_ALLOWED_TOOLS` set that mirrors `tool_name_registry.PRE_APPROVED_TOOLS`. Approvals are compared by `tool_approvals.is_tool_approved()`. `ClaudeCodeEventTransformer` adds `metadata.native_tool_name` to a tool event when an MCP tool's real name has capitals; it is not stored with the event.
 
 ## Workspace Structure
 

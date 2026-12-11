@@ -257,6 +257,7 @@ def _install_fake_claude_sdk(monkeypatch) -> type[_FakeClient]:
     module.ClaudeAgentOptions = _FakeOptions
     module.ResultMessage = type("ResultMessage", (), {})
     module.PermissionResultDeny = _PermissionResultDeny
+    module.PermissionResultAllow = type("PermissionResultAllow", (), {})
     module.create_sdk_mcp_server = lambda **kwargs: object()
     module.tool = lambda *a, **k: (lambda fn: fn)
     monkeypatch.setitem(sys.modules, "claude_agent_sdk", module)

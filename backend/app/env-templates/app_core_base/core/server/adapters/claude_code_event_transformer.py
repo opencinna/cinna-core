@@ -24,7 +24,7 @@ import time
 from typing import Optional
 
 from .base import SDKEvent, SDKEventType
-from .tool_name_registry import normalize_tool_name
+from .tool_name_registry import MCP_TOOL_PREFIX, normalize_tool_name
 from .usage_metadata import (
     ENGINE_CLAUDE_CODE,
     build_turn_metadata,
@@ -240,15 +240,21 @@ class ClaudeCodeEventTransformer:
                 unified_name = normalize_tool_name(block.name, sdk="claude-code")
                 tool_input_str = _format_tool_input(block.input)
 
+                metadata = {
+                    "tool_id": block.id,
+                    "tool_input": block.input,
+                }
+                if block.name.startswith(MCP_TOOL_PREFIX) and block.name != unified_name:
+                    # What an approval must be stored under: the CLI matches
+                    # allowed_tools case-sensitively.
+                    metadata["native_tool_name"] = block.name
+
                 return SDKEvent(
                     type=SDKEventType.TOOL_USE,
                     tool_name=unified_name,
                     content=f"Using tool: {unified_name}{tool_input_str}",
                     session_id=session_id,
-                    metadata={
-                        "tool_id": block.id,
-                        "tool_input": block.input,
-                    },
+                    metadata=metadata,
                 )
 
             elif isinstance(block, ToolResultBlock):

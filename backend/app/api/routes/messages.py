@@ -15,6 +15,7 @@ from app.models import (
 )
 from app.services.dashboards import dashboard_context
 from app.services.sessions.message_service import MessageService
+from app.services.sessions.tool_approvals import is_tool_approved
 from app.services.sessions.active_streaming_manager import active_streaming_manager
 from app.services.sharing.agent_guest_share_service import AgentGuestShareService
 from app.services.agents.command_service import CommandService
@@ -106,7 +107,9 @@ async def get_messages(
             if msg.message_metadata and "tools_needing_approval" in msg.message_metadata:
                 original_tools = msg.message_metadata.get("tools_needing_approval", [])
                 # Filter out tools that are now approved
-                filtered_tools = [t for t in original_tools if t not in allowed_tools]
+                filtered_tools = [
+                    t for t in original_tools if not is_tool_approved(t, allowed_tools)
+                ]
                 # Update the metadata (this doesn't persist to DB, just affects this response)
                 msg.message_metadata["tools_needing_approval"] = filtered_tools
 

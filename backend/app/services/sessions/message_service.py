@@ -17,6 +17,7 @@ from app.services.environments.agent_env_connector import agent_env_connector
 from app.services.agents.agent_service import AgentService
 from app.models.mcp.mcp_session_meta import MCPSessionMeta
 from app.services.plugins import plugin_mcp_proxy, plugin_repositories
+from app.services.sessions.tool_approvals import is_tool_approved, name_to_approve
 from app.services.sessions.session_context_signer import sign_session_context
 from app.services.dashboards import dashboard_context
 from app.services.sessions.stream_heartbeat import (
@@ -2655,28 +2656,25 @@ class MessageService:
         from app.models.events.event import EventType
 
         tool_name = event["tool_name"]
-        # Normalize to lowercase for comparison (adapters should already emit
-        # lowercase, but agent_allowed_tools in DB may contain legacy PascalCase)
-        tool_name_lower = tool_name.lower()
+        approval_name = name_to_approve(tool_name, event.get("metadata"))
 
         # Check if tool needs approval (not in pre-allowed or agent's allowed_tools).
         # A call env-core could not name (``tool_name_unknown``: an OpenCode
         # update whose tool_call was never seen) is never flagged: its
         # placeholder name is not a tool anyone could allow.
-        agent_allowed_lower = {t.lower() for t in agent_allowed_tools}
         name_unknown = bool((event.get("metadata") or {}).get(TOOL_NAME_UNKNOWN_META_KEY))
         needs_approval = (
             not name_unknown and
-            tool_name_lower not in PRE_ALLOWED_TOOLS and
-            tool_name_lower not in agent_allowed_lower
+            tool_name.lower() not in PRE_ALLOWED_TOOLS and
+            not is_tool_approved(approval_name, agent_allowed_tools)
         )
         if needs_approval:
             if "metadata" not in event:
                 event["metadata"] = {}
             event["metadata"]["needs_approval"] = True
             event["metadata"]["tool_name"] = tool_name
-            tools_needing_approval.add(tool_name)
-            logger.info(f"Tool '{tool_name}' flagged as needing approval")
+            tools_needing_approval.add(approval_name)
+            logger.info(f"Tool '{approval_name}' flagged as needing approval")
 
         # Detect TodoWrite tool calls for progress tracking
         if tool_name.lower() == "todowrite":

@@ -22,7 +22,7 @@ Controls which tools agent environments are permitted to use autonomously. Plugi
 - MCP bridge tools pre-allowed: knowledge query (`mcp__knowledge__*`) and the Cinna Task Protocol tools (`mcp__cinna__tasks_*`). Both naming conventions are pre-allowed — Claude Code's `mcp__{server}__{tool}` and OpenCode's `{server}_{tool}` (e.g., `cinna_tasks_report`); the former `agent_task` names stay pre-allowed, deprecated, for environments built before the protocol
 - An OpenCode tool call env-core cannot name (an update whose opening `tool_call` was never seen and whose kind and title do not confirm a built-in) is shown as `tool` and never flagged for approval; an MCP tool is never given a built-in's name from its kind
 - Canonical set defined in `adapters/tool_name_registry.PRE_APPROVED_TOOLS` (inside agent-env); mirrored in `backend/app/services/sessions/message_service.py` (`PRE_ALLOWED_TOOLS`)
-- All tool names use the **unified lowercase convention**
+- All tool names are shown in the **unified lowercase convention** (OpenCode MCP tools keep their own case); an approval is stored under the tool's real name, see [Approval Storage](#approval-storage)
 - **Not the same thing as Claude Code's own `checkPermissions()` behavior:** this list only gates whether the chat UI shows an "Approve Tools" button — it says nothing about whether the Claude Code CLI itself can run a tool unattended. `askuserquestion` and `exitplanmode` are both in this list (no approval button needed) yet the CLI hardcodes both as always requiring interactive permission approval regardless of this list or `allowed_tools`/`permission_mode` — see [Claude Code Interactive Tools](claude_code_interactive_tools.md).
 
 **User-Approved Tools** (require explicit approval)
@@ -81,11 +81,15 @@ This prevents stale approval buttons appearing after tool approval.
 - Approvals stored in `agent.agent_sdk_config.allowed_tools` (JSON field on agent model)
 - No duplicates stored — approving an already-approved tool is idempotent
 - Agent-level storage means one approval covers all environments for that agent
+- **An approval is stored under the tool's real name.** Claude Code matches `allowed_tools` case-sensitively while the chat shows names in lowercase, so the environment adds an MCP tool's real name to the tool event and that is what the user approves. Core takes it only when it equals the name shown apart from case; anything else is ignored
+- **An approval already stored in lowercase keeps working.** When such a tool asks for permission, the environment allows it if the list holds its lowercase form and the missing approval is the only reason Claude Code asks; an ask by a plugin hook, an ask rule or a tool that requires user interaction stays denied. MCP tools only; a reserved core server, a wildcard, a prefix or a bare server name never matches; an approval with capitals is for that one tool (Claude Code settles exact names itself); and when two of the session's tools differ only by case, a lowercase approval counts only for the one literally named that. The approvals are read once, when the turn starts, and entries for core's reserved servers are dropped before the list reaches Claude Code
+- The button uses the same rule (live turn and message list): a name with capitals is approved as written or in lowercase, a lowercase name in any case
 
 ### Sync Mechanism
 
 - Same pattern as plugin configuration sync: backend updates DB, then syncs `settings.json` to environment
 - Only `settings.json` needs updating — no plugin file re-sync required
+- Every plugin manifest core pushes carries the approvals as stored at that moment, an empty list if none, so a plugin sync never wipes them. In the environment a list replaces what `settings.json` holds; a manifest without one (an older core) leaves it as it is
 - Running environments receive approvals immediately upon user action
 
 ### Message-Level Filtering
@@ -103,10 +107,10 @@ User approves tools
 Backend API ──→ agent_service.add_allowed_tools() ──→ Agent.agent_sdk_config.allowed_tools (DB)
         │
         ▼
-environment_lifecycle._sync_plugins_to_environment()
+agent_service.sync_allowed_tools_to_environment()
         │
         ▼
-llm_plugin_service.prepare_plugins_for_environment(allowed_tools=...)
+llm_plugin_service.build_plugin_manifest() ──→ adapter.set_plugins()
         │
         ▼
 Environment Container: /app/workspace/plugins/settings.json
@@ -116,7 +120,8 @@ sdk_manager.send_message_stream()
         │
         ├── pre-allowed tools (hardcoded)
         ├── user-approved tools (from settings.json)
-        └── merged list → ClaudeAgentOptions(allowed_tools=...)
+        └── merged list → ClaudeAgentOptions(allowed_tools=...), and can_use_tool
+            for an approved MCP tool the case-sensitive list doesn't match
 ```
 
 ## Integration Points

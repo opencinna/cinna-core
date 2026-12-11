@@ -17,6 +17,7 @@ lowercase convention before emitting SDKEvents to the backend.
 """
 
 import re
+from collections.abc import Collection, Iterable
 
 # ---------------------------------------------------------------------------
 # Claude Code PascalCase -> unified lowercase mapping
@@ -255,6 +256,58 @@ def is_reserved_mcp_server_name(name: object) -> bool:
         return False
     normalised = re.sub(r"[^a-z0-9_]", "_", name.strip().lower()).strip("_")
     return normalised in RESERVED_MCP_SERVER_NAMES
+
+
+# ---------------------------------------------------------------------------
+# User-approved MCP tools
+# ---------------------------------------------------------------------------
+
+MCP_TOOL_PREFIX = "mcp__"
+
+
+def names_reserved_mcp_server(entry: str) -> bool:
+    """Whether an ``allowed_tools`` entry is about one of core's MCP servers.
+
+    ``mcp__<server>__<tool>`` and ``mcp__<server>``. Outer underscores are
+    dropped, as ``is_reserved_mcp_server_name`` does.
+    """
+    if not entry.startswith(MCP_TOOL_PREFIX):
+        return False
+    server = entry[len(MCP_TOOL_PREFIX):].lstrip("_").partition("__")[0]
+    return is_reserved_mcp_server_name(server)
+
+
+def is_user_approved_mcp_tool(
+    name: object, approved: Collection[str], known_names: Iterable[str] = ()
+) -> bool:
+    """Whether the user approved the MCP tool Claude Code calls ``name``.
+
+    ``approved`` is the stored list. Approvals are stored in lowercase by older
+    cores and under the real name since, while the SDK's own ``allowed_tools``
+    match is case-sensitive, so a tool with capitals approved in lowercase ends
+    up at the permission callback, which asks here.
+
+    - Only ``mcp__<server>__<tool>`` names, and never a core server's: the
+      adapter grants those itself.
+    - Approved by its exact name, or by its lowercase form. Never lowercase to
+      lowercase: an approval with capitals is for that one tool.
+    - A lowercase approval that ``known_names`` (this session's real tool
+      names) shows could mean another tool too counts only for the tool
+      literally named that.
+    """
+    if not isinstance(name, str) or not name.startswith(MCP_TOOL_PREFIX):
+        return False
+    server, _, tool = name[len(MCP_TOOL_PREFIX):].partition("__")
+    if not server or not tool or is_reserved_mcp_server_name(server):
+        return False
+    if name in approved:
+        return True
+    lowered = name.lower()
+    if lowered not in approved:
+        return False
+    return not any(
+        other != name and other.lower() == lowered for other in known_names
+    )
 
 
 # ---------------------------------------------------------------------------
