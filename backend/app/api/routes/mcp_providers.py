@@ -41,6 +41,7 @@ from app.services.mcp_providers.mcp_provider_service import (
     MCPProviderError,
     MCPProviderService,
 )
+from app.services.plugins.plugin_mcp_service import PluginMcpService
 
 logger = logging.getLogger(__name__)
 
@@ -134,9 +135,11 @@ async def oauth_authorize(
 ) -> Any:
     """
     Begin (or re-run) the DCR + authorization flow for an ``oauth_dcr``
-    credential. Performs DCR against the target AS (idempotent — reuses an
-    existing client), builds the PKCE authorization URL, and returns it for the
-    frontend to open. Owner-only.
+    credential. Discovers the target AS, registers a client there unless the
+    credential's own registration is with it, builds the PKCE authorization URL,
+    and returns it for the frontend to open. Nothing is stored until the
+    callback. Owner-only. A plugin's sign-in credential gets 409: it is signed
+    in from the plugin's setup.
     """
     from app.services.mcp_providers.mcp_provider_oauth_service import (
         MCPProviderOAuthService,
@@ -212,10 +215,12 @@ async def oauth_callback(
 
     try:
         credential = await MCPProviderOAuthService.handle_callback(
-            session, body.code, body.state, current_user.id
+            session, body.code, body.state, current_user.id, body.iss
         )
     except MCPProviderOAuthError as e:
         raise HTTPException(status_code=e.status_code, detail=e.message)
+
+    PluginMcpService.on_signed_in(session, credential)
 
     # Sync the fresh access token into affected agents' running containers.
     await CredentialsService.event_credential_updated(

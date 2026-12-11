@@ -15,31 +15,38 @@ Discovery chain (RFC 9728 → RFC 8414), the same contract our own AS publishes
     GET {endpoint}/.well-known/oauth-protected-resource   → authorization_servers[]
     GET {as}/.well-known/oauth-authorization-server       → {authorize, token, register}
 
-All backend-initiated network calls go through ``egress_guard.assert_url_allowed``
-(RD-6) so a private/loopback/link-local target — including via DNS rebinding —
-is rejected before any connection is opened.
+The HTTP calls are in ``mcp_oauth_http``; no database connection is held during
+one (except a refresh under ``OAuthRefreshService.locked``).
 """
+import asyncio
 import base64
 import hashlib
 import json
 import logging
+import math
+import re
 import secrets
 import time
 import uuid
+from dataclasses import dataclass, field
 from typing import Any
-from urllib.parse import urlencode, urljoin, urlsplit
+from urllib.parse import urlencode
 
 import httpx
-from sqlmodel import Session
+from sqlmodel import Session, select
 
 from app.core import security
 from app.core.config import settings
-from app.models import Credential
+from app.models import Credential, PluginMcpConnection
 from app.models.credentials.credential import CredentialType
+from app.services.common import pinned_http
+from app.services.credentials.oauth_provider import request_capped
+from app.services.mcp_providers import mcp_oauth_http
 from app.services.mcp_providers.egress_guard import (
     EgressBlockedError,
-    assert_url_allowed,
+    validate_external_endpoint_url,
 )
+from app.services.mcp_providers.mcp_oauth_http import MCPProviderOAuthError
 
 logger = logging.getLogger(__name__)
 
@@ -53,13 +60,33 @@ _STATE_TTL_SECONDS = 600
 _HTTP_TIMEOUT = 15.0
 
 
-class MCPProviderOAuthError(Exception):
-    """OAuth/DCR error for the MCP-provider flow."""
+# What an HTTP header can carry.
+_TOKEN_RE = re.compile(r"[\x21-\x7e]{1,16384}")
+_PRINTABLE_RE = re.compile(r"[\x20-\x7e]{1,16384}")
+_MAX_LIFETIME_SECONDS = 10 * 365 * 24 * 3600
 
-    def __init__(self, message: str, status_code: int = 400):
-        self.message = message
-        self.status_code = status_code
-        super().__init__(message)
+
+@dataclass(frozen=True)
+class OAuthStart:
+    """An authorization server found, and our client there: ready to sign in."""
+
+    endpoint_url: str
+    client_id: str
+    client_secret: str | None = field(repr=False)
+    metadata: dict[str, Any] = field(repr=False)
+
+
+async def _answer(
+    client: httpx.AsyncClient, url: str, body: dict, headers: dict[str, str]
+) -> httpx.Response:
+    return await request_capped(
+        client,
+        "POST",
+        url,
+        max_bytes=mcp_oauth_http.MAX_ANSWER_BYTES,
+        json=body,
+        headers=headers,
+    )
 
 
 class MCPProviderOAuthService:
@@ -76,13 +103,21 @@ class MCPProviderOAuthService:
             _oauth_states.pop(k, None)
 
     @staticmethod
-    def _put_state(credential_id: uuid.UUID, user_id: uuid.UUID, code_verifier: str) -> str:
+    def _put_state(
+        credential_id: uuid.UUID,
+        user_id: uuid.UUID,
+        code_verifier: str,
+        issuer: str | None = None,
+        registration: dict[str, Any] | None = None,
+    ) -> str:
         MCPProviderOAuthService._prune_states()
         state = secrets.token_urlsafe(32)
         _oauth_states[state] = {
             "credential_id": str(credential_id),
             "user_id": str(user_id),
             "code_verifier": code_verifier,
+            "issuer": issuer,
+            "registration": registration,
             "expires": time.time() + _STATE_TTL_SECONDS,
         }
         return state
@@ -133,59 +168,8 @@ class MCPProviderOAuthService:
 
     @staticmethod
     async def discover_authorization_server(endpoint_url: str) -> dict:
-        """
-        Discover the AS metadata for an MCP endpoint.
-
-        Fetches ``/.well-known/oauth-protected-resource`` on the endpoint origin
-        to find the authorization server, then the AS's
-        ``/.well-known/oauth-authorization-server`` for the endpoint set.
-
-        Returns the AS metadata dict (carrying ``authorization_endpoint``,
-        ``token_endpoint``, optional ``registration_endpoint``, ``issuer``).
-        Raises :class:`MCPProviderOAuthError` if discovery fails.
-        """
-        endpoint_url = assert_url_allowed(endpoint_url)
-        origin = MCPProviderOAuthService._origin(endpoint_url)
-
-        prm_url = urljoin(origin + "/", ".well-known/oauth-protected-resource")
-        as_base: str | None = None
-        async with httpx.AsyncClient(timeout=_HTTP_TIMEOUT) as client:
-            try:
-                prm = await MCPProviderOAuthService._get_json(client, prm_url)
-                servers = prm.get("authorization_servers")
-                if isinstance(servers, list) and servers:
-                    as_base = str(servers[0]).rstrip("/")
-            except MCPProviderOAuthError:
-                # No protected-resource metadata — fall back to the endpoint
-                # origin as the AS base (common for servers that co-locate the AS).
-                as_base = None
-
-            if not as_base:
-                as_base = origin
-
-            as_base = assert_url_allowed(as_base)
-            asm_url = urljoin(
-                as_base + "/", ".well-known/oauth-authorization-server"
-            )
-            try:
-                metadata = await MCPProviderOAuthService._get_json(client, asm_url)
-            except MCPProviderOAuthError as e:
-                raise MCPProviderOAuthError(
-                    f"Could not discover the authorization server for this MCP "
-                    f"endpoint: {e.message}",
-                    status_code=400,
-                )
-
-        if not metadata.get("authorization_endpoint") or not metadata.get(
-            "token_endpoint"
-        ):
-            raise MCPProviderOAuthError(
-                "The authorization server metadata is missing required "
-                "endpoints (authorize / token).",
-                status_code=400,
-            )
-        metadata.setdefault("_as_base", as_base)
-        return metadata
+        """The authorization server of an MCP endpoint: ``mcp_oauth_http.discover``."""
+        return await mcp_oauth_http.discover(endpoint_url)
 
     # ------------------------------------------------------------------ #
     # DCR (RFC 7591)                                                        #
@@ -195,54 +179,8 @@ class MCPProviderOAuthService:
     async def register_client(
         as_metadata: dict, redirect_uri: str, resource: str
     ) -> dict:
-        """
-        Dynamic Client Registration against the AS ``registration_endpoint``.
-
-        Returns ``{client_id, client_secret?}``. Raises
-        :class:`MCPProviderOAuthError` (400) with a user-actionable message when
-        the AS does not support DCR.
-        """
-        registration_endpoint = as_metadata.get("registration_endpoint")
-        if not registration_endpoint:
-            raise MCPProviderOAuthError(
-                "This server does not support Dynamic Client Registration; "
-                "use a fixed token instead.",
-                status_code=400,
-            )
-        registration_endpoint = assert_url_allowed(registration_endpoint)
-
-        body = {
-            "client_name": "Cinna MCP Provider Connection",
-            "redirect_uris": [redirect_uri],
-            "grant_types": ["authorization_code", "refresh_token"],
-            "response_types": ["code"],
-            "token_endpoint_auth_method": "client_secret_post",
-        }
-        async with httpx.AsyncClient(timeout=_HTTP_TIMEOUT) as client:
-            try:
-                resp = await client.post(registration_endpoint, json=body)
-            except httpx.HTTPError as e:
-                raise MCPProviderOAuthError(
-                    f"Dynamic Client Registration request failed: {e}",
-                    status_code=400,
-                )
-        if resp.status_code not in (200, 201):
-            raise MCPProviderOAuthError(
-                "This server does not support Dynamic Client Registration; "
-                "use a fixed token instead.",
-                status_code=400,
-            )
-        data = resp.json()
-        client_id = data.get("client_id")
-        if not client_id:
-            raise MCPProviderOAuthError(
-                "Dynamic Client Registration returned no client_id.",
-                status_code=400,
-            )
-        return {
-            "client_id": client_id,
-            "client_secret": data.get("client_secret"),
-        }
+        """Dynamic Client Registration: ``mcp_oauth_http.register_client``."""
+        return await mcp_oauth_http.register_client(as_metadata, redirect_uri)
 
     # ------------------------------------------------------------------ #
     # Authorization                                                        #
@@ -257,53 +195,117 @@ class MCPProviderOAuthService:
         """
         Begin the DCR + authorization flow for an ``oauth_dcr`` credential.
 
-        Discovers the AS, performs DCR (storing ``oauth_client_id`` /
-        ``oauth_client_secret``), stores the discovered AS endpoints + PKCE
-        verifier, and returns the authorization URL the frontend opens.
+        Discovers the AS and registers a client there when the credential's own
+        registration is not with that server (a re-authorize reuses it, so
+        registrations don't pile up). Nothing is written to the credential: the
+        registration, endpoints and PKCE verifier are kept with the pending
+        state, and the callback records them. Returns the authorization URL the
+        frontend opens.
 
-        Idempotent on re-authorize: reuses an existing ``oauth_client_id`` when
-        present (avoids piling up DCR registrations on every Authorize click).
+        A plugin's sign-in credential is refused (409): the plugin's own route
+        starts that sign-in, with its checks.
         """
+        credential_id = credential.id
+        if session.exec(
+            select(PluginMcpConnection.id).where(
+                PluginMcpConnection.credential_id == credential_id
+            )
+        ).first():
+            raise MCPProviderOAuthError(
+                "Sign in again from the plugin's setup on the agent.",
+                status_code=409,
+            )
         data = MCPProviderOAuthService._decrypt(credential)
         endpoint_url = data.get("endpoint_url")
         if not endpoint_url:
             raise MCPProviderOAuthError(
                 "Credential has no endpoint URL", status_code=400
             )
-        resource = data.get("oauth_resource") or endpoint_url
+        # No connection is held while the servers are asked.
+        session.commit()
+        start = await MCPProviderOAuthService.start(endpoint_url, data)
+        credential, data = MCPProviderOAuthService._reload(
+            session, credential_id, endpoint_url
+        )
+        # Nothing of this start is written to the credential: a sign-in that
+        # is made here must not replace the one that works. The callback does.
+        session.commit()
+        return MCPProviderOAuthService.authorize_url(data, start, credential_id, user_id)
 
-        as_metadata = await MCPProviderOAuthService.discover_authorization_server(
+    @staticmethod
+    async def start(
+        endpoint_url: str, data: dict, *, one_site: bool = False
+    ) -> OAuthStart:
+        """Find the authorization server and register there. No database.
+
+        ``data`` is the credential's, whose registration is used again when it
+        is with the same server (same issuer and token endpoint). ``one_site``:
+        its endpoints must be of one site (:func:`mcp_oauth_http.require_one_site`).
+
+        Raises:
+            MCPProviderOAuthError
+        """
+        metadata = await MCPProviderOAuthService.discover_authorization_server(
             endpoint_url
         )
-        redirect_uri = settings.MCP_PROVIDER_OAUTH_REDIRECT_URI
-
+        if one_site:
+            mcp_oauth_http.require_one_site(metadata)
         client_id = data.get("oauth_client_id")
         client_secret = data.get("oauth_client_secret")
-        if not client_id:
+        # A client secret goes only to the server that gave it.
+        if (
+            not client_id
+            or data.get("oauth_token_endpoint") != metadata["token_endpoint"]
+            or data.get("oauth_authorization_server") != metadata.get("_as_base")
+        ):
             registration = await MCPProviderOAuthService.register_client(
-                as_metadata, redirect_uri, resource
+                metadata,
+                settings.MCP_PROVIDER_OAUTH_REDIRECT_URI,
+                data.get("oauth_resource") or endpoint_url,
             )
             client_id = registration["client_id"]
             client_secret = registration.get("client_secret")
+        # All of it goes into the authorize URL, and a stranger chose it.
+        for value in (
+            client_id,
+            data.get("oauth_scope"),
+            data.get("oauth_resource") or endpoint_url,
+            metadata.get("authorization_endpoint"),
+        ):
+            if value and not (
+                isinstance(value, str) and _PRINTABLE_RE.fullmatch(value)
+            ):
+                raise MCPProviderOAuthError(
+                    "The server's sign-in details are not valid."
+                )
+        return OAuthStart(endpoint_url, client_id, client_secret, metadata)
 
-        # Persist client creds + discovered endpoints; clear any stale error.
-        data["oauth_client_id"] = client_id
-        data["oauth_client_secret"] = client_secret
-        data["oauth_authorization_server"] = as_metadata.get("_as_base")
-        data["oauth_authorization_endpoint"] = as_metadata["authorization_endpoint"]
-        data["oauth_token_endpoint"] = as_metadata["token_endpoint"]
-        data["oauth_resource"] = resource
-        data.pop("last_error", None)
-        MCPProviderOAuthService._store(session, credential, data)
-
+    @staticmethod
+    def authorize_url(
+        data: dict, start: OAuthStart, credential_id: uuid.UUID, user_id: uuid.UUID
+    ) -> str:
+        """The URL for the browser of ``user_id``, who alone can finish there."""
         verifier, challenge = MCPProviderOAuthService._generate_pkce()
+        resource = data.get("oauth_resource") or start.endpoint_url
+        # What the callback records, and spends the code on: this start's own.
+        registration = {
+            "client_id": start.client_id,
+            "client_secret": start.client_secret,
+            "authorization_server": start.metadata.get("_as_base"),
+            "authorization_endpoint": start.metadata["authorization_endpoint"],
+            "token_endpoint": start.metadata["token_endpoint"],
+            "resource": resource,
+        }
         state = MCPProviderOAuthService._put_state(
-            credential.id, user_id, verifier
+            credential_id,
+            user_id,
+            verifier,
+            start.metadata.get("issuer"),
+            registration,
         )
-
         params = {
-            "client_id": client_id,
-            "redirect_uri": redirect_uri,
+            "client_id": start.client_id,
+            "redirect_uri": settings.MCP_PROVIDER_OAUTH_REDIRECT_URI,
             "response_type": "code",
             "state": state,
             "code_challenge": challenge,
@@ -314,32 +316,62 @@ class MCPProviderOAuthService:
         scope = data.get("oauth_scope")
         if scope:
             params["scope"] = scope
+        endpoint = start.metadata["authorization_endpoint"]
+        return f"{endpoint}{'&' if '?' in endpoint else '?'}{urlencode(params)}"
 
-        sep = "&" if "?" in as_metadata["authorization_endpoint"] else "?"
-        return f"{as_metadata['authorization_endpoint']}{sep}{urlencode(params)}"
+    @staticmethod
+    def _reload(
+        session: Session, credential_id: uuid.UUID, endpoint_url: str | None
+    ) -> tuple[Credential, dict]:
+        """The credential as it is now, locked, after a call without a connection."""
+        credential = session.get(
+            Credential, credential_id, with_for_update=True, populate_existing=True
+        )
+        if credential is None:
+            raise MCPProviderOAuthError("Credential not found", status_code=404)
+        data = MCPProviderOAuthService._decrypt(credential)
+        if data.get("endpoint_url") != endpoint_url:
+            session.rollback()
+            raise MCPProviderOAuthError(
+                "The server's address was changed meanwhile. Start the sign-in again.",
+                status_code=409,
+            )
+        return credential, data
 
     @staticmethod
     async def handle_callback(
-        session: Session, code: str, state: str, user_id: uuid.UUID
+        session: Session,
+        code: str,
+        state: str,
+        user_id: uuid.UUID,
+        iss: str | None = None,
     ) -> Credential:
         """
         Authorization-code callback: validate state (``user_id`` must be the
-        user who started the sign-in, else 403 before any exchange), exchange the code (PKCE) for
-        tokens, store ``token`` / ``oauth_refresh_token`` /
+        user who started the sign-in, else 403 before any exchange; ``iss``,
+        when the authorization server added one, must be the server asked),
+        exchange the code (PKCE) for tokens, store ``token`` / ``oauth_refresh_token`` /
         ``oauth_token_expires_at`` encrypted, and return the updated credential.
         The caller fires the credential-updated sync.
         """
         state_data = MCPProviderOAuthService._take_state(state, user_id)
         credential_id = uuid.UUID(state_data["credential_id"])
         code_verifier = state_data["code_verifier"]
+        # A server found without an issuer can't be the one that claims to be one.
+        if iss is not None and iss != state_data.get("issuer"):
+            raise MCPProviderOAuthError(
+                "The sign-in was answered by another server. Start it again.",
+                status_code=400,
+            )
 
         credential = session.get(Credential, credential_id)
         if credential is None or credential.type != CredentialType.MCP_PROVIDER:
             raise MCPProviderOAuthError("Credential not found", status_code=404)
 
         data = MCPProviderOAuthService._decrypt(credential)
-        token_endpoint = data.get("oauth_token_endpoint")
-        client_id = data.get("oauth_client_id")
+        registration = state_data.get("registration") or {}
+        token_endpoint = registration.get("token_endpoint")
+        client_id = registration.get("client_id")
         if not token_endpoint or not client_id:
             raise MCPProviderOAuthError(
                 "Authorization was not started for this credential.",
@@ -352,17 +384,45 @@ class MCPProviderOAuthService:
             "redirect_uri": settings.MCP_PROVIDER_OAUTH_REDIRECT_URI,
             "client_id": client_id,
             "code_verifier": code_verifier,
-            "resource": data.get("oauth_resource") or data.get("endpoint_url"),
+            "resource": registration.get("resource") or data.get("endpoint_url"),
         }
-        client_secret = data.get("oauth_client_secret")
+        client_secret = registration.get("client_secret")
         if client_secret:
             form["client_secret"] = client_secret
 
-        token_data = await MCPProviderOAuthService._token_request(
-            token_endpoint, form
+        endpoint_url = data.get("endpoint_url")
+        # No connection is held while the server is asked.
+        session.commit()
+        try:
+            token_data = await MCPProviderOAuthService._token_request(
+                token_endpoint, form
+            )
+        except MCPProviderOAuthError as exc:
+            if exc.oauth_error == "invalid_client":
+                MCPProviderOAuthService._forget_registration(
+                    session, credential_id, endpoint_url, client_id
+                )
+            raise
+        credential, data = MCPProviderOAuthService._reload(
+            session, credential_id, endpoint_url
         )
+        # The old sign-in is replaced, not added to: nothing of it may stay.
+        for key in (
+            "oauth_refresh_token",
+            "oauth_token_expires_at",
+            "oauth_scope",
+            "last_error",
+        ):
+            data.pop(key, None)
         MCPProviderOAuthService._apply_token_response(data, token_data)
-        data.pop("last_error", None)
+        data.update(
+            oauth_client_id=client_id,
+            oauth_client_secret=registration.get("client_secret"),
+            oauth_authorization_server=registration.get("authorization_server"),
+            oauth_authorization_endpoint=registration.get("authorization_endpoint"),
+            oauth_token_endpoint=token_endpoint,
+            oauth_resource=registration.get("resource") or endpoint_url,
+        )
         MCPProviderOAuthService._store(session, credential, data)
         return credential
 
@@ -401,19 +461,63 @@ class MCPProviderOAuthService:
         if client_secret:
             form["client_secret"] = client_secret
 
+        spent = (refresh_token, data.get("token"))
+        failure: MCPProviderOAuthError | None = None
+        token_data: dict = {}
         try:
             token_data = await MCPProviderOAuthService._token_request(
                 token_endpoint, form
             )
         except MCPProviderOAuthError as e:
-            data["last_error"] = f"Token refresh failed: {e.message}"
+            failure = e
+
+        # Read again under the lock: a sign-in may have ended while we waited
+        # for the server, and what it stored is newer than what we spent.
+        credential_id = credential.id
+        credential = session.get(
+            Credential, credential_id, with_for_update=True, populate_existing=True
+        )
+        if credential is None:
+            raise MCPProviderOAuthError("Credential not found", status_code=404)
+        data = MCPProviderOAuthService._decrypt(credential)
+        if (data.get("oauth_refresh_token"), data.get("token")) != spent:
+            session.commit()  # Keep what is stored.
+            if failure is not None:
+                raise failure
+            return credential
+        if failure is not None:
+            data["last_error"] = f"Token refresh failed: {failure.message}"
+            if failure.oauth_error == "invalid_client":
+                data.pop("oauth_client_id", None)
+                data.pop("oauth_client_secret", None)
             MCPProviderOAuthService._store(session, credential, data)
-            raise
+            raise failure
 
         MCPProviderOAuthService._apply_token_response(data, token_data)
         data.pop("last_error", None)
         MCPProviderOAuthService._store(session, credential, data)
         return credential
+
+    @staticmethod
+    def _forget_registration(
+        session: Session,
+        credential_id: uuid.UUID,
+        endpoint_url: str | None,
+        client_id: str,
+    ) -> None:
+        """The server no longer knows ``client_id``: register again next time."""
+        try:
+            credential, data = MCPProviderOAuthService._reload(
+                session, credential_id, endpoint_url
+            )
+        except MCPProviderOAuthError:
+            return
+        if data.get("oauth_client_id") == client_id:
+            data.pop("oauth_client_id", None)
+            data.pop("oauth_client_secret", None)
+            MCPProviderOAuthService._store(session, credential, data)
+        else:
+            session.commit()
 
     # ------------------------------------------------------------------ #
     # Connectivity probe                                                   #
@@ -433,34 +537,24 @@ class MCPProviderOAuthService:
             return {"ok": False, "tools": [], "error": "No endpoint URL"}
 
         try:
-            endpoint_url = assert_url_allowed(endpoint_url)
+            endpoint_url = validate_external_endpoint_url(endpoint_url)
         except EgressBlockedError as e:
             return {"ok": False, "tools": [], "error": str(e)}
 
-        headers = {
-            "Content-Type": "application/json",
-            "Accept": "application/json, text/event-stream",
-        }
+        headers = dict(mcp_oauth_http.MCP_HEADERS)
         token = data.get("token")
         if token:
             headers["Authorization"] = f"Bearer {token}"
-
-        init_body = {
-            "jsonrpc": "2.0",
-            "id": 1,
-            "method": "initialize",
-            "params": {
-                "protocolVersion": "2025-06-18",
-                "capabilities": {},
-                "clientInfo": {"name": "cinna-mcp-probe", "version": "1.0.0"},
-            },
-        }
         list_body = {"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}}
 
+        # No connection is held while the server is asked.
+        session.commit()
         try:
-            async with httpx.AsyncClient(timeout=_HTTP_TIMEOUT) as client:
-                init_resp = await client.post(
-                    endpoint_url, json=init_body, headers=headers
+            async with asyncio.timeout(2 * _HTTP_TIMEOUT), pinned_http.client(
+                timeout=_HTTP_TIMEOUT, allow_http=endpoint_url.startswith("http://")
+            ) as client:
+                init_resp = await _answer(
+                    client, endpoint_url, mcp_oauth_http.INITIALIZE, headers
                 )
                 if init_resp.status_code in (401, 403):
                     return {
@@ -479,22 +573,17 @@ class MCPProviderOAuthService:
                 if mcp_session:
                     headers["mcp-session-id"] = mcp_session
 
-                list_resp = await client.post(
-                    endpoint_url, json=list_body, headers=headers
-                )
-        except httpx.HTTPError as e:
-            # httpx connection errors (DNS failure, offline host, refused
-            # connection) frequently carry an empty ``str(e)``, which left the
-            # toast reading "Connection failed: " with no detail. Fall back to
-            # the exception type and surface the underlying OS cause when present.
-            detail = str(e).strip()
-            cause = e.__cause__
-            if cause is not None and str(cause).strip():
-                cause_text = str(cause).strip()
-                detail = f"{detail} ({cause_text})" if detail else cause_text
-            if not detail:
-                detail = type(e).__name__
-            return {"ok": False, "tools": [], "error": f"Connection failed: {detail}"}
+                list_resp = await _answer(client, endpoint_url, list_body, headers)
+        except EgressBlockedError as e:
+            return {"ok": False, "tools": [], "error": str(e)}
+        except (httpx.HTTPError, httpx.InvalidURL, TimeoutError, ValueError) as e:
+            # Only a failure to connect says nothing the server sent.
+            detail = str(e).strip() if isinstance(e, httpx.ConnectError) else ""
+            return {
+                "ok": False,
+                "tools": [],
+                "error": f"Connection failed: {detail or type(e).__name__}",
+            }
 
         tools: list[str] = []
         parsed = MCPProviderOAuthService._parse_jsonrpc(list_resp)
@@ -512,47 +601,33 @@ class MCPProviderOAuthService:
 
     @staticmethod
     async def _token_request(token_endpoint: str, form: dict) -> dict:
-        token_endpoint = assert_url_allowed(token_endpoint)
-        async with httpx.AsyncClient(timeout=_HTTP_TIMEOUT) as client:
-            try:
-                resp = await client.post(
-                    token_endpoint,
-                    data=form,
-                    headers={"Accept": "application/json"},
-                )
-            except httpx.HTTPError as e:
-                raise MCPProviderOAuthError(
-                    f"Token request failed: {e}", status_code=400
-                )
-        if resp.status_code != 200:
-            raise MCPProviderOAuthError(
-                f"Token endpoint returned HTTP {resp.status_code}: {resp.text[:200]}",
-                status_code=400,
-            )
-        try:
-            return resp.json()
-        except json.JSONDecodeError:
-            raise MCPProviderOAuthError(
-                "Token endpoint returned a non-JSON response", status_code=400
-            )
+        # New sign-ins get an https endpoint; one stored before that rule stays.
+        return await mcp_oauth_http.token_request(
+            token_endpoint, form, allow_http=token_endpoint.startswith("http://")
+        )
 
     @staticmethod
     def _apply_token_response(data: dict, token_data: dict) -> None:
         access_token = token_data.get("access_token")
-        if not access_token:
+        if not isinstance(access_token, str) or not _TOKEN_RE.fullmatch(access_token):
             raise MCPProviderOAuthError(
                 "No access token in the token response", status_code=400
             )
         data["token"] = access_token
+        # Without a new expiry the old one would say the new token has expired.
+        data.pop("oauth_token_expires_at", None)
         expires_in = token_data.get("expires_in")
         if isinstance(expires_in, (int, float)):
-            data["oauth_token_expires_at"] = int(time.time() + expires_in)
+            # Clamped first: ``isfinite`` overflows on a huge integer.
+            lifetime = min(max(expires_in, 0), _MAX_LIFETIME_SECONDS)
+            if math.isfinite(lifetime):
+                data["oauth_token_expires_at"] = int(time.time() + lifetime)
         # Refresh token rotation: keep the old one if none returned.
         new_refresh = token_data.get("refresh_token")
-        if new_refresh:
+        if isinstance(new_refresh, str) and new_refresh:
             data["oauth_refresh_token"] = new_refresh
         scope = token_data.get("scope")
-        if scope:
+        if isinstance(scope, str) and scope:
             data["oauth_scope"] = scope
 
     @staticmethod
@@ -569,44 +644,20 @@ class MCPProviderOAuthService:
         session.refresh(credential)
 
     @staticmethod
-    def _origin(url: str) -> str:
-        parts = urlsplit(url)
-        return f"{parts.scheme}://{parts.netloc}"
-
-    @staticmethod
-    async def _get_json(client: httpx.AsyncClient, url: str) -> dict:
-        url = assert_url_allowed(url)
-        try:
-            resp = await client.get(url, headers={"Accept": "application/json"})
-        except httpx.HTTPError as e:
-            raise MCPProviderOAuthError(f"GET {url} failed: {e}", status_code=400)
-        if resp.status_code != 200:
-            raise MCPProviderOAuthError(
-                f"GET {url} returned HTTP {resp.status_code}", status_code=400
-            )
-        try:
-            return resp.json()
-        except json.JSONDecodeError:
-            raise MCPProviderOAuthError(
-                f"GET {url} returned non-JSON", status_code=400
-            )
-
-    @staticmethod
     def _parse_jsonrpc(resp: httpx.Response) -> dict | None:
         """Parse a JSON-RPC response that may be plain JSON or SSE-framed."""
         ctype = resp.headers.get("content-type", "")
-        text = resp.text
         if "text/event-stream" in ctype:
-            for line in text.splitlines():
+            for line in resp.text.splitlines():
                 line = line.strip()
                 if line.startswith("data:"):
                     payload = line[len("data:"):].strip()
                     try:
                         return json.loads(payload)
-                    except json.JSONDecodeError:
+                    except (ValueError, RecursionError):
                         continue
             return None
         try:
             return resp.json()
-        except json.JSONDecodeError:
+        except (ValueError, RecursionError):
             return None

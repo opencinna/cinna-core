@@ -27,6 +27,10 @@ from app.core.ssh_key_utils import (
 from app.models import Credential, Agent, AgentApiTokenKind, AgentEnvironment, AgentCredentialLink, CredentialCreate, CredentialUpdate, CredentialType, User
 from app.models.credentials.oauth_app import OAuthApp
 from app.services.credentials import api_token_auth
+from app.services.plugins.plugin_mcp_credentials import (
+    is_plugin_sign_in,
+    plugin_sign_in_ids,
+)
 from app.models.improvement.agent_improvement_request import (
     CAPABILITY_TITLE_MAX_CHARS,
     CAPABILITY_TITLE_MIN_CHARS,
@@ -2704,6 +2708,20 @@ If you need credentials for integrations (email, APIs, databases), ask the user 
         # Capture and delete the shares in the same write as the flag change;
         # links are removed and environments re-synced after the commit below.
         update_dict = credential_in.model_dump(exclude_unset=True)
+        if "credential_data" in update_dict and is_plugin_sign_in(session, credential):
+            # Its token goes to the server it was made for. Nothing in it is
+            # typed, so whatever a form round-trips is left as stored.
+            stored = CredentialsService.decrypt_credential_data(session, credential)
+            posted = update_dict.pop("credential_data") or {}
+            if any(
+                CredentialsService._mcp_provider_posted(posted, field, stored)
+                != stored.get(field)
+                for field in CredentialsService.MCP_PROVIDER_IDENTITY_FIELDS
+            ):
+                raise ValueError(
+                    "The plugin sets this server's address. To sign in somewhere "
+                    "else, add an MCP provider."
+                )
         if update_dict.get("allow_bundle_reuse") is None:
             update_dict.pop("allow_bundle_reuse", None)
         reuse_was_on = bool(credential.allow_bundle_reuse)
@@ -2924,13 +2942,20 @@ If you need credentials for integrations (email, APIs, databases), ask the user 
         ``credential_data`` fields into a published bundle revision, i.e. hands
         the value to every installer).
 
-        Currently one such credential: an ``agent_api`` **external key** (plan
+        One such credential: an ``agent_api`` **external key** (plan
         D4). A key is bound to one platform user's identity, so sharing it means
         "here, act as user X" — a footgun with no legitimate use. Cross-user
         access to a producer's API is what the scope grant is for.
 
+        The other is a user's sign-in to a plugin's MCP server.
+
         Raises ``ValueError`` (the update paths' existing failure currency).
         """
+        if is_plugin_sign_in(session, credential):
+            raise ValueError(
+                "A sign-in to a plugin's MCP server is yours alone and can't be "
+                "shared."
+            )
         if credential.type != CredentialType.AGENT_API:
             return
         from app.services.agent_api.agent_api_token_service import (
@@ -3328,6 +3353,10 @@ If you need credentials for integrations (email, APIs, databases), ask the user 
             session=session,
             credential=credential
         )
+        if is_plugin_sign_in(session, credential):
+            # Only Cinna ever uses these.
+            for key in ("token", "oauth_refresh_token", "oauth_client_secret"):
+                credential_data.pop(key, None)
 
         return {
             "id": credential.id,
@@ -3381,6 +3410,7 @@ If you need credentials for integrations (email, APIs, databases), ask the user 
                 Credential.owner_id == user_id,
                 Credential.type == credential_type,
                 Credential.service_uri == service_uri,
+                col(Credential.id).not_in(plugin_sign_in_ids()),
             )
             .order_by(Credential.id.desc())
         )
@@ -3523,6 +3553,7 @@ If you need credentials for integrations (email, APIs, databases), ask the user 
                 Credential.owner_id == user_id,
                 Credential.type == type_enum,
                 func_sql.lower(Credential.name) == name.lower(),
+                col(Credential.id).not_in(plugin_sign_in_ids()),
             )
             .order_by(Credential.id.desc())
         )
@@ -3571,6 +3602,7 @@ If you need credentials for integrations (email, APIs, databases), ask the user 
             .where(
                 Credential.owner_id == user_id,
                 Credential.type == type_enum,
+                col(Credential.id).not_in(plugin_sign_in_ids()),
             )
             .order_by(Credential.id.desc())
             .limit(2)
@@ -3640,6 +3672,11 @@ If you need credentials for integrations (email, APIs, databases), ask the user 
             raise ValueError("Credential not found")
         if not CredentialShareService.can_user_access_credential(session, credential_id, owner_id):
             raise ValueError("Not enough permissions to access this credential")
+        if is_plugin_sign_in(session, credential):
+            raise ValueError(
+                "This is a sign-in to a plugin's MCP server. It can't be added "
+                "to an agent: the agents that have the plugin use it already."
+            )
 
         # Agent2agent one-per-pair binding (Fix 5). Only mcp_provider rows are
         # candidates; the cheap column check handles the mismatch case without any
@@ -4587,6 +4624,9 @@ If you need credentials for integrations (email, APIs, databases), ask the user 
                 return False
             return CredentialsService._mcp_provider_needs_refresh(data, threshold)
 
+        if is_plugin_sign_in(session, credential):
+            # Refreshed by PluginMcpTokenService, under its own claim.
+            return False
         if not needs_refresh(credential):
             return False
 

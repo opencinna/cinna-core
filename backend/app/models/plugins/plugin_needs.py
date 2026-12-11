@@ -53,6 +53,19 @@ class PluginNeedsMcpServer(SQLModel):
     sign_in_host: str | None = None
 
 
+class PluginMcpSignInPublic(SQLModel):
+    """A sign-in to a plugin's MCP server, ready for the owner's browser."""
+
+    authorize_url: str
+    #: Where that url leads, to be shown before it is opened.
+    sign_in_host: str
+    #: The MCP server's own host, to be shown beside ``sign_in_host``.
+    server_host: str
+    #: The two are of unrelated sites: the server sends its users elsewhere.
+    cross_site: bool
+    credential_id: uuid.UUID
+
+
 class PluginNeedsItem(SQLModel):
     """What one installed plugin needs, and whether the user has to do anything."""
 

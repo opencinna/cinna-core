@@ -50,6 +50,7 @@ from app.services.credentials.credential_reuse_policy import publisher_may_provi
 from app.services.credentials.credential_share_service import CredentialShareService
 from app.services.credentials.credentials_service import CredentialsService
 from app.services.credentials.oauth_app_service import OAuthAppService
+from app.services.plugins.plugin_mcp_credentials import is_plugin_sign_in
 
 logger = logging.getLogger(__name__)
 
@@ -1503,6 +1504,9 @@ class CredentialProvisioner:
     ) -> bool:
         """Link a credential to an agent unless linked already. The single
         link-insert path (I9). Returns whether a row was inserted."""
+        credential = session.get(Credential, credential_id)
+        if credential is not None and is_plugin_sign_in(session, credential):
+            raise ValueError("A sign-in to a plugin's MCP server can't be linked")
         existing_link = session.exec(
             select(AgentCredentialLink).where(
                 AgentCredentialLink.agent_id == agent_id,
@@ -1571,7 +1575,12 @@ class CredentialProvisioner:
     def _installer_can_see(
         session: Session, *, agent: Agent, credential: Credential
     ) -> bool:
-        """The agent owner owns the credential or holds a direct or group share."""
+        """The agent owner owns the credential or holds a direct or group share.
+
+        Never a sign-in to a plugin's MCP server: that can't be linked.
+        """
+        if is_plugin_sign_in(session, credential):
+            return False
         return credential.owner_id == agent.owner_id or CredentialShareService.has_share(
             session, credential.id, agent.owner_id
         )

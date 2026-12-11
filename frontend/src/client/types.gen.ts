@@ -8104,6 +8104,7 @@ export type MCPProviderOAuthAuthorizeResponse = {
 export type MCPProviderOAuthCallbackRequest = {
     code: string;
     state: string;
+    iss?: (string | null);
 };
 
 export type MCPProviderOAuthCallbackResponse = {
@@ -8768,6 +8769,17 @@ export type PluginMcpServer = {
     runtime?: (string | null);
     auth?: string;
     env?: Array<PluginMcpEnv>;
+};
+
+/**
+ * A sign-in to a plugin's MCP server, ready for the owner's browser.
+ */
+export type PluginMcpSignInPublic = {
+    authorize_url: string;
+    sign_in_host: string;
+    server_host: string;
+    cross_site: boolean;
+    credential_id: string;
 };
 
 /**
@@ -16114,6 +16126,22 @@ export type PluginNeedsSetPluginRepositoryData = {
 };
 
 export type PluginNeedsSetPluginRepositoryResponse = (PluginNeedsItem);
+
+export type PluginNeedsStartPluginMcpSignInData = {
+    agentId: string;
+    linkId: string;
+    server: string;
+};
+
+export type PluginNeedsStartPluginMcpSignInResponse = (PluginMcpSignInPublic);
+
+export type PluginNeedsEndPluginMcpSignInData = {
+    agentId: string;
+    linkId: string;
+    server: string;
+};
+
+export type PluginNeedsEndPluginMcpSignInResponse = (void);
 
 export type PluginNeedsAllowPluginSignInsAgainData = {
     agentId: string;

@@ -23,7 +23,8 @@ export function invalidateGitHub(queryClient: QueryClient): Promise<unknown> {
   ])
 }
 
-function invalidatePluginNeeds(queryClient: QueryClient): Promise<void> {
+/** Every agent's, for a sign-in that serves them all. */
+export function invalidatePluginNeeds(queryClient: QueryClient): Promise<void> {
   return queryClient.invalidateQueries({
     predicate: ({ queryKey }) =>
       queryKey[0] === "agent" && queryKey[2] === "plugin-needs",

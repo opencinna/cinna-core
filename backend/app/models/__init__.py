@@ -607,8 +607,10 @@ from .plugins.llm_plugin import (
     PluginInstallPreview,
     EnvironmentSyncStatus,
 )
+from .plugins.plugin_mcp_connection import PluginMcpConnection
 from .plugins.plugin_needs import (
     AgentPluginNeedsPublic,
+    PluginMcpSignInPublic,
     PluginNeedsGitHub,
     PluginNeedsItem,
     PluginNeedsMcpServer,
@@ -1760,7 +1762,9 @@ __all__ = [
     "PluginComponents",
     "PluginComponentWarning",
     "PluginCredentialSlot",
+    "PluginMcpConnection",
     "PluginMcpNeed",
+    "PluginMcpSignInPublic",
     "PluginRepositoryNeed",
     "AgentPluginNeedsPublic",
     "PluginNeedsGitHub",

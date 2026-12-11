@@ -36,13 +36,18 @@ CONFIRM_SPECS = {"role": "specs", "url": SPECS, "access": "write"}
 
 
 def needs_manifest(
-    *, repositories: list[dict] | None = None, credentials: list[dict] | None = None
+    *,
+    repositories: list[dict] | None = None,
+    credentials: list[dict] | None = None,
+    mcp: list[dict] | None = None,
 ) -> dict:
     body: dict = {"schema": 1}
     if repositories is not None:
         body["repositories"] = repositories
     if credentials is not None:
         body["credentials"] = credentials
+    if mcp is not None:
+        body["mcp"] = mcp
     return body
 
 

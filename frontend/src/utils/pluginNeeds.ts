@@ -4,6 +4,7 @@ import type {
   MessagePublic,
   PluginNeedsGitHub,
   PluginNeedsItem,
+  PluginNeedsMcpServer,
   PluginNeedsRepository,
   PluginRepositoryConfirmation,
   PluginRepositoryNeed,
@@ -111,6 +112,9 @@ export function installRepositoriesCaption(
 
 // ── One repository of an installed plugin ──────────────────────────────────
 
+const OWNER_ONLY = "Only the agent's owner can see this."
+const NOT_CHECKED = "Couldn't be checked"
+
 /** "acme/specs" for a GitHub URL, the short URL for any other. */
 function repositoryName(url: string): string {
   return shortUrl(url).replace(/^github\.com\//i, "")
@@ -131,10 +135,9 @@ export function repositoryRowCopy(
   const description = need.description || null
 
   if (!isOwner) {
-    const label = "Only the agent's owner can see this."
     return {
-      status: { tone: "off", label },
-      summary: label,
+      status: { tone: "off", label: OWNER_ONLY },
+      summary: OWNER_ONLY,
       facts: [description, access],
     }
   }
@@ -187,15 +190,108 @@ export function repositoryRowCopy(
       const label = "Not on GitHub, so Cinna can't connect it"
       return off(label, label)
     }
-    default: {
-      const label = "Couldn't be checked"
-      return off(label, withName(label))
-    }
+    default:
+      return off(NOT_CHECKED, withName(NOT_CHECKED))
   }
 }
 
 export const NEEDS_ACCESS_HINT =
   "Cinna's GitHub app can't reach it yet. If it belongs to an organization, an admin may have to approve."
+
+// ── One MCP server of an installed plugin ─────────────────────────────────
+
+export interface McpRowCopy {
+  status: RowStatus
+  summary?: string
+}
+
+export function mcpRowCopy(
+  need: PluginNeedsMcpServer,
+  isOwner: boolean,
+): McpRowCopy {
+  if (!isOwner) {
+    return { status: { tone: "off", label: OWNER_ONLY }, summary: OWNER_ONLY }
+  }
+  const connectsTo = need.sign_in_host
+    ? `Connects to ${need.sign_in_host}`
+    : MCP_NEEDS_SIGN_IN
+  switch (need.status) {
+    case "needs_sign_in":
+      return {
+        status: { tone: "warning", label: MCP_NEEDS_SIGN_IN },
+        summary: connectsTo,
+      }
+    case "error": {
+      const label = need.message || MCP_SIGN_IN_UNAVAILABLE
+      return {
+        status: { tone: "error", label },
+        summary: label,
+      }
+    }
+    case "ready":
+      return {
+        status: { tone: "on", label: "Ready" },
+        summary: need.message || undefined,
+      }
+    default:
+      return {
+        status: { tone: "off", label: NOT_CHECKED },
+        summary: NOT_CHECKED,
+      }
+  }
+}
+
+/** A line of a started sign-in; the host is set apart from the words. */
+export interface McpStartedLine {
+  before: string
+  host: string
+}
+
+export interface McpStartedCopy {
+  lines: McpStartedLine[]
+  /** Set when the sign-in site and the server are different sites. */
+  warning?: string
+}
+
+/** What a started sign-in tells the user before the second click. */
+export function mcpStartedCopy(started: {
+  sign_in_host: string
+  server_host: string
+  cross_site: boolean
+}): McpStartedCopy {
+  const { sign_in_host: signIn, server_host: server } = started
+  const same = signIn === server
+  return {
+    lines: same
+      ? [{ before: "Sign in and give access to ", host: server }]
+      : [
+          { before: "Sign in at ", host: signIn },
+          { before: "Access goes to ", host: server },
+        ],
+    warning:
+      started.cross_site !== false
+        ? `These are different sites. ${server} will be able to use your account at ${signIn}. Continue only if you trust it.`
+        : undefined,
+  }
+}
+
+export const mcpOpenSignInLabel = (server: string) =>
+  `Open sign-in to ${server}`
+
+const MCP_NEEDS_SIGN_IN = "Needs a sign-in"
+/** The server's own sentence for it. */
+export const MCP_SIGN_IN_UNAVAILABLE =
+  "Cinna could not start the sign-in for this server."
+export const MCP_SIGN_IN_UNFINISHED = "The sign-in didn't finish. Try again."
+/** The callback page never repeats what the other site sent. */
+export const MCP_SIGN_IN_DIDNT_FINISH = "The sign-in didn't finish."
+export const MCP_SIGN_OUT_FAILED = "Couldn't sign out"
+export const ALLOW_POPUPS = "Allow popups for this site, then try again."
+
+/** The sign-out's confirm. */
+export const mcpSignOutTitle = (server: string) => `Sign out of ${server}?`
+export const MCP_SIGN_OUT_BODY =
+  "Every agent of yours that uses this server loses access."
 
 // ── Finish setup ───────────────────────────────────────────────────────────
 

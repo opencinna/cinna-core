@@ -13,15 +13,14 @@ from app.api.routes._no_store import NoStoreRoute
 from app.models import (
     Agent,
     AgentPluginNeedsPublic,
+    PluginMcpSignInPublic,
     PluginNeedsItem,
     PluginRepositoryBind,
     User,
 )
 from app.services.plugins.llm_plugin_service import LLMPluginService
-from app.services.plugins.plugin_needs_service import (
-    PluginNeedsError,
-    PluginNeedsService,
-)
+from app.services.plugins.plugin_needs_errors import PluginNeedsError
+from app.services.plugins.plugin_needs_service import PluginNeedsService
 
 router = APIRouter(
     prefix="/agents/{agent_id}/plugin-needs",
@@ -48,7 +47,7 @@ def _verified(session: Session, agent_id: uuid.UUID, user: User) -> Agent:
 def _read_checklist(
     session: Session, agent_id: uuid.UUID, user: User
 ) -> AgentPluginNeedsPublic:
-    # Read again: the session was committed while GitHub was asked.
+    # Read again: the session was committed while others were asked.
     return PluginNeedsService.checklist(session, _verified(session, agent_id, user), user)
 
 
@@ -68,7 +67,8 @@ async def get_plugin_needs(
     """What each installed plugin needs before it works, and where that stands.
 
     Only plugins that need something are listed; `ready` is false while there is
-    a step the user can take. Repositories are listed only while GitHub is on.
+    a step the user can take. Repositories are listed only while GitHub is on,
+    MCP servers only while signing in to them is.
     For a superuser who isn't the owner, names and urls are hidden.
     """
     return await _checklist(session, agent_id, current_user)
@@ -107,6 +107,49 @@ def _read_plugin(
     return PluginNeedsService.plugin(
         session, _verified(session, agent_id, user), user, link_id
     )
+
+
+@router.post(
+    "/{link_id}/mcp/{server:path}/sign-in", response_model=PluginMcpSignInPublic
+)
+async def start_plugin_mcp_sign_in(
+    session: SessionDep,
+    current_user: CurrentUser,
+    agent_id: uuid.UUID,
+    link_id: uuid.UUID,
+    server: str,
+) -> PluginMcpSignInPublic:
+    """Begin signing in to a plugin's MCP server (owner only).
+
+    Show `sign_in_host`, then open `authorize_url`; the browser comes back through
+    `POST /mcp-providers/oauth/callback`. The sign-in counts for every agent of the
+    owner that uses the server. 409 `not_needed` for a server Cinna doesn't sign in
+    to; 502 `sign_in_unavailable` when the server doesn't let Cinna start.
+    """
+    agent = await run_in_threadpool(_verified, session, agent_id, current_user)
+    with _http_errors():
+        return await PluginNeedsService.start_mcp_sign_in(
+            session, agent, current_user, link_id, server
+        )
+
+
+@router.delete("/{link_id}/mcp/{server:path}/sign-in", status_code=204)
+async def end_plugin_mcp_sign_in(
+    session: SessionDep,
+    current_user: CurrentUser,
+    agent_id: uuid.UUID,
+    link_id: uuid.UUID,
+    server: str,
+) -> None:
+    """Sign out of a plugin's MCP server, for every agent of the owner (owner only).
+
+    Deletes the sign-in's credential; nothing happens when there is none.
+    """
+    agent = await run_in_threadpool(_verified, session, agent_id, current_user)
+    with _http_errors():
+        await PluginNeedsService.end_mcp_sign_in(
+            session, agent, current_user, link_id, server
+        )
 
 
 @router.post("/allow-again", response_model=AgentPluginNeedsPublic)

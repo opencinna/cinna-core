@@ -147,7 +147,14 @@ def _connect_external_oauth_credential(
     owner_id = uuid.UUID(me.json()["id"])
 
     # Drive awaiting_auth → connected via the real callback route.
-    state = MCPProviderOAuthService._put_state(credential_id, owner_id, "verifier")
+    state = MCPProviderOAuthService._put_state(credential_id, owner_id, "verifier", None,
+        registration={
+            "client_id": "seed-client",
+            "client_secret": "seed-secret",
+            "token_endpoint": "https://seed.example.com/token",
+            "authorization_endpoint": "https://seed.example.com/authorize",
+            "authorization_server": "https://seed.example.com",
+        },)
     fake_token = {
         "access_token": "initial-access-token",
         "refresh_token": "initial-refresh-token",
@@ -261,6 +268,126 @@ def test_refresh_failure_stores_last_error(
     assert "refresh" in err_data["last_error"].lower() or "401" in err_data["last_error"]
 
 
+def _data_of(cred: "Credential") -> dict:  # noqa: F821
+    from app.services.mcp_providers.mcp_provider_oauth_service import (
+        MCPProviderOAuthService,
+    )
+
+    return MCPProviderOAuthService._decrypt(cred)
+
+
+def test_refresh_keeps_a_sign_in_made_while_it_waited(
+    client: TestClient, superuser_token_headers: dict[str, str], db: Session
+) -> None:
+    """A re-authorize that lands during a refresh is not overwritten, on success or failure."""
+    from app.services.mcp_providers.mcp_oauth_http import MCPProviderOAuthError
+    from app.services.mcp_providers.mcp_provider_oauth_service import (
+        MCPProviderOAuthService,
+    )
+
+    cred = _connect_external_oauth_credential(
+        client, superuser_token_headers, db,
+        endpoint_url="https://racing-refresh.example.com/mcp",
+    )
+
+    def sign_in_meanwhile(outcome: object, tag: str):  # type: ignore[no-untyped-def]
+        async def request(*_: object, **__: object) -> dict:
+            data = _data_of(cred)
+            data.update(
+                token=f"newer-{tag}", oauth_refresh_token=f"rt-{tag}", oauth_client_id=f"client-{tag}"
+            )
+            MCPProviderOAuthService._store(db, cred, data)
+            if isinstance(outcome, Exception):
+                raise outcome
+            return outcome  # type: ignore[return-value]
+
+        return request
+
+    target = (
+        "app.services.mcp_providers.mcp_provider_oauth_service.MCPProviderOAuthService._token_request"
+    )
+    with patch(target, new=sign_in_meanwhile({"access_token": "old-account-token"}, "1")):
+        kept = asyncio.run(MCPProviderOAuthService.refresh_access_token(db, cred))
+    assert _data_of(kept)["token"] == "newer-1"
+
+    # On failure too: the newer registration and tokens stay.
+    dead = MCPProviderOAuthError("no", oauth_error="invalid_client")
+    with patch(target, new=sign_in_meanwhile(dead, "2")):
+        with pytest.raises(MCPProviderOAuthError):
+            asyncio.run(MCPProviderOAuthService.refresh_access_token(db, cred))
+    stored = _data_of(cred)
+    assert (stored["token"], stored["oauth_client_id"]) == ("newer-2", "client-2")
+    assert "last_error" not in stored
+
+
+def test_refresh_forgets_a_registration_the_server_does_not_know(
+    client: TestClient, superuser_token_headers: dict[str, str], db: Session
+) -> None:
+    from app.services.mcp_providers.mcp_oauth_http import MCPProviderOAuthError
+    from app.services.mcp_providers.mcp_provider_oauth_service import (
+        MCPProviderOAuthService,
+    )
+
+    cred = _connect_external_oauth_credential(
+        client, superuser_token_headers, db,
+        endpoint_url="https://forgotten-client.example.com/mcp",
+    )
+    with patch(
+        "app.services.mcp_providers.mcp_provider_oauth_service.MCPProviderOAuthService"
+        "._token_request",
+        new=AsyncMock(side_effect=MCPProviderOAuthError("no", oauth_error="invalid_client")),
+    ):
+        with pytest.raises(MCPProviderOAuthError):
+            asyncio.run(MCPProviderOAuthService.refresh_access_token(db, cred))
+    stored = _data_of(cred)
+    assert not {"oauth_client_id", "oauth_client_secret"} & stored.keys()
+    assert "last_error" in stored
+
+
+@pytest.mark.parametrize(("client_id", "forgotten"), [("seed-client", True), ("other-client", False)])
+def test_code_exchange_forgets_a_registration_the_server_does_not_know(
+    client: TestClient,
+    superuser_token_headers: dict[str, str],
+    db: Session,
+    client_id: str,
+    forgotten: bool,
+) -> None:
+    """Only the registration that was refused; a newer one stays."""
+    from app.services.mcp_providers.mcp_oauth_http import MCPProviderOAuthError
+    from app.services.mcp_providers.mcp_provider_oauth_service import (
+        MCPProviderOAuthService,
+    )
+
+    cred = _connect_external_oauth_credential(
+        client, superuser_token_headers, db,
+        endpoint_url=f"https://exchange-{client_id}.example.com/mcp",
+    )
+    me = client.get(f"{settings.API_V1_STR}/users/me", headers=superuser_token_headers)
+    state = MCPProviderOAuthService._put_state(
+        cred.id, uuid.UUID(me.json()["id"]), "verifier", None,
+        registration={
+            "client_id": client_id,
+            "token_endpoint": "https://seed.example.com/token",
+            "authorization_endpoint": "https://seed.example.com/authorize",
+            "authorization_server": "https://seed.example.com",
+        },
+    )
+    with patch(
+        "app.services.mcp_providers.mcp_provider_oauth_service.MCPProviderOAuthService"
+        "._token_request",
+        new=AsyncMock(side_effect=MCPProviderOAuthError("no", oauth_error="invalid_client")),
+    ):
+        r = client.post(
+            f"{_MCP_PROVIDERS_BASE}/oauth/callback",
+            headers=superuser_token_headers,
+            json={"code": "c", "state": state},
+        )
+    assert r.status_code == 400, r.text
+    db.expire_all()
+    stored = _data_of(db.get(type(cred), cred.id))
+    assert ("oauth_client_id" not in stored) is forgotten
+
+
 # ── Route-level OAuth tests ────────────────────────────────────────────────────
 
 
@@ -341,7 +468,14 @@ def test_oauth_callback_valid_state_exchanges_code(
 
     # Put a valid state entry
     code_verifier = "test-verifier-string"
-    state = MCPProviderOAuthService._put_state(credential_id, owner_id, code_verifier)
+    state = MCPProviderOAuthService._put_state(credential_id, owner_id, code_verifier, None,
+        registration={
+            "client_id": "seed-client",
+            "client_secret": "seed-secret",
+            "token_endpoint": "https://seed.example.com/token",
+            "authorization_endpoint": "https://seed.example.com/authorize",
+            "authorization_server": "https://seed.example.com",
+        },)
 
     fake_token_response = {
         "access_token": "callback-access-token",
@@ -414,7 +548,14 @@ def test_oauth_callback_state_single_use_second_call_fails(
     me = client.get(f"{settings.API_V1_STR}/users/me", headers=superuser_token_headers)
     owner_id = uuid.UUID(me.json()["id"])
 
-    state = MCPProviderOAuthService._put_state(credential_id, owner_id, "verifier-123")
+    state = MCPProviderOAuthService._put_state(credential_id, owner_id, "verifier-123", None,
+        registration={
+            "client_id": "seed-client",
+            "client_secret": "seed-secret",
+            "token_endpoint": "https://seed.example.com/token",
+            "authorization_endpoint": "https://seed.example.com/authorize",
+            "authorization_server": "https://seed.example.com",
+        },)
 
     fake_token = {
         "access_token": "access-tok",

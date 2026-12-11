@@ -3804,17 +3804,20 @@ class LLMPluginService:
         user_id: uuid.UUID,
         plugin_link: AgentPluginLink | None = None,
         message_prefix: str | None = None,
+        running_only: bool = False,
     ) -> PluginSyncResponse:
         """
         Sync plugins to all running and suspended environments of an agent.
 
-        For suspended environments, activates them first before syncing.
+        For suspended environments, activates them first before syncing; with
+        ``running_only`` they are left asleep (they sync when woken).
 
         Args:
             session: Database session
             agent_id: Agent ID
             user_id: User ID (for SSH key access)
             plugin_link: Optional plugin link that triggered the sync
+            running_only: Skip suspended environments instead of waking them
             message_prefix: Optional verb prepended to the response ``message``
                 (e.g. ``"Plugin uninstalled."``) so callers don't post-process it.
 
@@ -3841,7 +3844,7 @@ class LLMPluginService:
             AgentEnvironment.agent_id == agent_id,
             or_(
                 AgentEnvironment.status == "running",
-                AgentEnvironment.status == "suspended"
+                AgentEnvironment.status == ("running" if running_only else "suspended"),
             )
         )
         environments = list(session.exec(statement).all())

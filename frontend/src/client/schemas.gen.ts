@@ -32639,6 +32639,17 @@ export const MCPProviderOAuthCallbackRequestSchema = {
         state: {
             type: 'string',
             title: 'State'
+        },
+        iss: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Iss'
         }
     },
     type: 'object',
@@ -37119,6 +37130,36 @@ export const PluginMcpServerSchema = {
     required: ['name', 'transport'],
     title: 'PluginMcpServer',
     description: 'One MCP server a plugin snapshot declares.'
+} as const;
+
+export const PluginMcpSignInPublicSchema = {
+    properties: {
+        authorize_url: {
+            type: 'string',
+            title: 'Authorize Url'
+        },
+        sign_in_host: {
+            type: 'string',
+            title: 'Sign In Host'
+        },
+        server_host: {
+            type: 'string',
+            title: 'Server Host'
+        },
+        cross_site: {
+            type: 'boolean',
+            title: 'Cross Site'
+        },
+        credential_id: {
+            type: 'string',
+            format: 'uuid',
+            title: 'Credential Id'
+        }
+    },
+    type: 'object',
+    required: ['authorize_url', 'sign_in_host', 'server_host', 'cross_site', 'credential_id'],
+    title: 'PluginMcpSignInPublic',
+    description: "A sign-in to a plugin's MCP server, ready for the owner's browser."
 } as const;
 
 export const PluginNeedsGitHubSchema = {

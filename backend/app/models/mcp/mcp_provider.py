@@ -155,6 +155,8 @@ class MCPProviderOAuthCallbackRequest(SQLModel):
     """Authorization-code callback payload, forwarded by the frontend route."""
     code: str
     state: str
+    # The ``iss`` the authorization server added to the redirect (RFC 9207), if any.
+    iss: str | None = None
 
 
 class MCPProviderOAuthCallbackResponse(SQLModel):

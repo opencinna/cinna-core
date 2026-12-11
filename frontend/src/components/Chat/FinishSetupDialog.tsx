@@ -18,6 +18,7 @@ import {
 } from "@/components/ui/dialog"
 import { Label } from "@/components/ui/label"
 import { NEEDS_ACCESS_HINT, showsGitHubSignIn } from "@/utils/pluginNeeds"
+import { FinishSetupMcpRow } from "./FinishSetupMcpRow"
 import { FinishSetupRepositoryRow } from "./FinishSetupRepositoryRow"
 import {
   AUTHORIZE_MUTATION_KEY,
@@ -143,7 +144,10 @@ function PluginSection({
 }) {
   const credentials = plugin.credentials ?? []
   const repositories = plugin.repositories ?? []
-  const labelled = credentials.length > 0 && repositories.length > 0
+  const servers = plugin.mcp ?? []
+  const labelled =
+    [credentials, repositories, servers].filter((list) => list.length > 0)
+      .length > 1
 
   return (
     <section className="space-y-3">
@@ -177,6 +181,18 @@ function PluginSection({
               linkId={plugin.link_id}
               need={need}
               githubConnected={githubConnected}
+            />
+          ))}
+        </NeedList>
+      )}
+      {servers.length > 0 && (
+        <NeedList label={labelled ? "MCP servers" : null}>
+          {servers.map((need) => (
+            <FinishSetupMcpRow
+              key={need.server}
+              agentId={agentId}
+              linkId={plugin.link_id}
+              need={need}
             />
           ))}
         </NeedList>

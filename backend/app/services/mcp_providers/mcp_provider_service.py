@@ -51,6 +51,7 @@ from app.services.mcp_providers.egress_guard import (
     EgressBlockedError,
     validate_external_endpoint_url,
 )
+from app.services.plugins.plugin_mcp_credentials import is_plugin_sign_in
 
 logger = logging.getLogger(__name__)
 
@@ -492,17 +493,9 @@ class MCPProviderService:
         """Derive the connection status for the credential detail panel. Owner-only."""
         from app.services.credentials.credentials_service import CredentialsService
 
-        credential = session.get(Credential, credential_id)
-        if credential is None or (
-            credential.owner_id != user.id and not is_superuser
-        ):
-            # 404 on non-owner — no existence leak.
-            raise MCPProviderError("Credential not found", status_code=404)
-        if credential.type != CredentialType.MCP_PROVIDER:
-            raise MCPProviderError(
-                "Credential is not an MCP provider connection", status_code=400
-            )
-
+        credential = MCPProviderService.get_owned_credential(
+            session, credential_id, user, is_superuser=is_superuser
+        )
         data = CredentialsService.decrypt_credential_data(
             session=session, credential=credential
         )
@@ -517,13 +510,15 @@ class MCPProviderService:
     ) -> Credential:
         """
         Resolve an ``mcp_provider`` credential the caller owns (owner-only;
-        superuser bypass). 404 on non-owner / missing / wrong type — no existence
+        superuser bypass, except for a sign-in to a plugin's MCP server, which is
+        the owner's alone). 404 on non-owner / missing / wrong type — no existence
         leak. Shared by the OAuth authorize / reauthorize / callback-after-auth
         and the connectivity-probe routes.
         """
         credential = session.get(Credential, credential_id)
         if credential is None or (
-            credential.owner_id != user.id and not is_superuser
+            credential.owner_id != user.id
+            and (not is_superuser or is_plugin_sign_in(session, credential))
         ):
             raise MCPProviderError("Credential not found", status_code=404)
         if credential.type != CredentialType.MCP_PROVIDER:

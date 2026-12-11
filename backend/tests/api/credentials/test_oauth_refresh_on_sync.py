@@ -408,7 +408,14 @@ def test_mcp_provider_oauth_dcr_near_expiry_is_refreshed_on_sync(
     # Authorize through the real callback route; the token expires in 60 s.
     me = client.get(f"{_BASE}/users/me", headers=headers).json()
     state = MCPProviderOAuthService._put_state(
-        uuid.UUID(str(credential_id)), uuid.UUID(me["id"]), "verifier"
+        uuid.UUID(str(credential_id)), uuid.UUID(me["id"]), "verifier", None,
+        {
+            "client_id": "c",
+            "client_secret": "s",
+            "token_endpoint": "https://external.example.com/oauth/token",
+            "authorization_endpoint": "https://external.example.com/oauth/authorize",
+            "authorization_server": "https://external.example.com",
+        },
     )
     seed = {"access_token": "initial-access", "refresh_token": "initial-refresh", "expires_in": 60}
     with patch(f"{base}._token_request", new=AsyncMock(return_value=seed)):

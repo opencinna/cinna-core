@@ -7,8 +7,13 @@ import {
 } from "@/client"
 import useAuth from "@/hooks/useAuth"
 import useCustomToast from "@/hooks/useCustomToast"
+import { invalidatePluginNeeds } from "@/hooks/useGitHubStatus"
 import { apiErrorCode, apiErrorDetail } from "@/utils/apiErrorCode"
-import { pluginNeedsQueryKey } from "@/utils/pluginNeeds"
+import {
+  MCP_SIGN_IN_UNAVAILABLE,
+  pluginNeedsQueryKey,
+} from "@/utils/pluginNeeds"
+import { isSignInUrl } from "@/utils/signInChannel"
 
 /**
  * What an agent's plugins still need. Only the owner is told everything and
@@ -112,6 +117,64 @@ export function useAllowPluginSignIns(agentId: string) {
     },
     onError: () => {
       void queryClient.invalidateQueries({ queryKey })
+    },
+  })
+}
+
+/**
+ * The server's name as the generated client can put it into a path. The name
+ * is the plugin's, and the client escapes neither `?`, `#` nor `..`: one named
+ * `../../..#` would turn "sign out" into a DELETE of the agent.
+ */
+function pathName(server: string): string {
+  if (/[?#]|(^|\/)\.\.?(\/|$)/.test(server)) {
+    throw new Error(MCP_SIGN_IN_UNAVAILABLE)
+  }
+  return server
+}
+
+/** Begin a sign-in to a plugin's MCP server; it opens nothing yet. */
+export function useStartMcpSignIn(
+  agentId: string,
+  linkId: string,
+  server: string,
+) {
+  const queryClient = useQueryClient()
+  return useMutation({
+    mutationFn: async () => {
+      const start = await PluginNeedsService.startPluginMcpSignIn({
+        agentId,
+        linkId,
+        server: pathName(server),
+      })
+      if (!isSignInUrl(start.authorize_url)) {
+        throw new Error(MCP_SIGN_IN_UNAVAILABLE)
+      }
+      return start
+    },
+    onError: () => {
+      void queryClient.invalidateQueries({
+        queryKey: pluginNeedsQueryKey(agentId),
+      })
+    },
+  })
+}
+
+/** Sign out of a plugin's MCP server, for every agent of the user. */
+export function useMcpSignOut(agentId: string, linkId: string, server: string) {
+  const queryClient = useQueryClient()
+  return useMutation({
+    mutationFn: async () => {
+      await PluginNeedsService.endPluginMcpSignIn({
+        agentId,
+        linkId,
+        server: pathName(server),
+      })
+    },
+    // Not awaited: the toast is for errors only, the row catches up on its own.
+    onSettled: () => {
+      void queryClient.invalidateQueries({ queryKey: ["credentials"] })
+      void invalidatePluginNeeds(queryClient)
     },
   })
 }

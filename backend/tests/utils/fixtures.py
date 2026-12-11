@@ -177,6 +177,7 @@ BACKGROUND_TASK_TARGETS_BASE = [
 ]
 
 BACKGROUND_TASK_TARGETS_FULL = BACKGROUND_TASK_TARGETS_BASE + [
+    "app.services.plugins.plugin_mcp_service.create_task_with_error_logging",
     "app.services.sessions.session_service.create_task_with_error_logging",
     "app.services.tasks.input_task_service.create_task_with_error_logging",
     "app.services.tasks.task_comment_service.create_task_with_error_logging",

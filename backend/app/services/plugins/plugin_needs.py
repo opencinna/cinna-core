@@ -21,6 +21,7 @@ MAX_NEED_DESCRIPTION = 300
 MAX_REPO_URL = 300
 MAX_MCP_URL = 2048
 MAX_SERVER_NAME = 100
+_PATH_CHARS = frozenset("/\\#?%")
 
 ROLE_RE = re.compile(r"[a-z][a-z0-9_-]{0,39}")
 OWNER_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,99}")
@@ -68,13 +69,19 @@ def _is_encodable(value: str) -> bool:
 
 
 def is_server_name(value: Any) -> bool:
-    """A usable MCP server name: text, printable, not blank, not endless."""
+    """A usable MCP server name: text, printable, not blank, not endless.
+
+    It goes into url paths, so nothing that changes a path: no ``/ \\ # ? %``,
+    and not ``.`` or ``..``.
+    """
     return (
         isinstance(value, str)
         and bool(value.strip())
         and len(value) <= MAX_SERVER_NAME
         and _is_encodable(value)
         and value.isprintable()
+        and not any(c in _PATH_CHARS for c in value)
+        and value not in (".", "..")
     )
 
 

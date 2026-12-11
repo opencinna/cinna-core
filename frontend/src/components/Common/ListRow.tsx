@@ -164,7 +164,9 @@ export function ListRow({
           <p
             className={cn(
               "mt-0.5 text-xs text-muted-foreground",
-              wrapMeta ? "whitespace-normal break-all" : "truncate",
+              wrapMeta
+                ? "whitespace-normal [overflow-wrap:anywhere]"
+                : "truncate",
             )}
           >
             {meta}

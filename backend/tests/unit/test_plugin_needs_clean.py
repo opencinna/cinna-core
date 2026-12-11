@@ -1,10 +1,14 @@
 """``clean_needs`` and the analyser's re-read rule. Pure, no DB."""
 from types import SimpleNamespace
 
+import pytest
+
 from app.services.plugins.plugin_needs import (
     MAX_NEEDS,
     clean_needs,
     confirmed_bindings,
+    is_server_name,
+    parse_mcp_needs,
 )
 from app.services.plugins.plugin_snapshot_worker import _needs_reanalysis
 
@@ -87,3 +91,18 @@ def test_confirmed_bindings_need_an_exact_match_on_a_fixed_repository() -> None:
     ):
         assert confirmed_bindings(needs, [other]) == {}
     assert confirmed_bindings(None, [exact]) == {}
+
+
+@pytest.mark.parametrize(
+    "name", ["a/b", "a\\b", "a#b", "a?b", "50%", "..", ".", "a\x00b", "a\tb"]
+)
+def test_a_server_name_that_would_change_a_url_path_is_refused(name: str) -> None:
+    assert not is_server_name(name)
+    assert is_server_name("my-server_1.v2")
+    # New entries are dropped with a warning; frozen ones are ignored.
+    entries, messages = parse_mcp_needs(
+        [{"server": name}], {name: {}}, lambda *_: {"transport": "http", "auth": "none"}
+    )
+    assert entries == [] and len(messages) == 1
+    kept = clean_needs({"repositories": [], "mcp": [_server(name), _server("ok")]})
+    assert kept is not None and [m["server"] for m in kept["mcp"]] == ["ok"]

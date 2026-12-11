@@ -1,5 +1,7 @@
 """What an agent's plugins still need before they work: the "Finish setup" checklist."""
+import asyncio
 import uuid
+from collections.abc import Iterable
 
 from sqlalchemy import text
 from sqlalchemy.exc import OperationalError
@@ -11,6 +13,7 @@ from app.models import (
     Agent,
     AgentPluginLink,
     AgentPluginNeedsPublic,
+    PluginMcpSignInPublic,
     PluginNeedsGitHub,
     PluginNeedsItem,
     PluginNeedsRepository,
@@ -24,7 +27,10 @@ from app.services.github.coverage_service import (
     github_repository,
     load_account,
 )
+from app.services.plugins import plugin_mcp_service
+from app.services.plugins.plugin_mcp_service import PluginMcpService, SignIn
 from app.services.plugins.plugin_needs import normalize_repo_url
+from app.services.plugins.plugin_needs_errors import PluginNeedsError
 from app.services.plugins.plugin_repositories import (
     PluginRepository,
     agent_repositories,
@@ -39,16 +45,6 @@ from app.services.plugins.plugin_repositories import (
 
 # What the user can do something about. Anything else never holds the checklist.
 _USER_STEPS = {"needs_choice", "needs_sign_in", "needs_reconnect", "needs_access"}
-
-
-class PluginNeedsError(Exception):
-    """``code`` and ``message`` are the API's ``detail``."""
-
-    def __init__(self, status_code: int, code: str, message: str) -> None:
-        super().__init__(code)
-        self.status_code = status_code
-        self.code = code
-        self.message = message
 
 
 def _invalid_url() -> PluginNeedsError:
@@ -66,22 +62,29 @@ class PluginNeedsService:
     async def refresh(cls, session: Session, agent: Agent, user: User) -> None:
         """Bring the cached answers up to date before a read.
 
-        Commits ``session``, so that no connection is held while GitHub is asked:
-        read everything again afterwards, the agent included. A GitHub that can't
-        be reached leaves the answers as they were. Only the owner's own reads
-        ask GitHub. The database work runs in the threadpool.
+        Commits ``session``, so that no connection is held while GitHub and the
+        plugins' MCP servers are asked: read everything again afterwards, the
+        agent included. One that can't be reached leaves the answers as they were.
+        Only the owner's own reads ask.
         """
-        owner_id, read_urls = await run_in_threadpool(
+        owner_id, read_urls, mcp_urls = await run_in_threadpool(
             cls._freeze_and_collect, session, agent, user
         )
+        asked = [plugin_mcp_service.refresh_probes(owner_id, mcp_urls)]
         if read_urls is not None:
-            await GitHubCoverageService.refresh_quietly(owner_id, read_urls=read_urls)
+            asked.append(
+                GitHubCoverageService.refresh_quietly(owner_id, read_urls=read_urls)
+            )
+        await asyncio.gather(*asked)
 
     @staticmethod
     def _freeze_and_collect(
         session: Session, agent: Agent, user: User
-    ) -> tuple[uuid.UUID, list[str] | None]:
-        """Freeze the needs; ``(owner, urls to read)``, None: GitHub isn't asked."""
+    ) -> tuple[uuid.UUID, list[str] | None, list[str]]:
+        """Freeze the needs; ``(owner, repositories to read, MCP servers to ask)``.
+
+        None for the repositories: GitHub isn't asked.
+        """
         agent_id, owner_id = agent.id, agent.owner_id
         is_owner = owner_id == user.id
         freeze_needs(session, agent_id)
@@ -91,14 +94,14 @@ class PluginNeedsService:
             for repository in (agent_repositories(session, agent_id) if is_owner else [])
             if repository.confirmed and repository.url
         ]
+        mcp_urls = plugin_mcp_service.urls_to_probe(session, agent_id) if is_owner else []
         session.commit()
-        if not confirmed:
-            return owner_id, None
-        return owner_id, [
+        read_urls = [
             repository.url
             for repository in confirmed
             if repository.url and repository.access == "read"
         ]
+        return owner_id, read_urls if confirmed else None, mcp_urls
 
     @classmethod
     def checklist(
@@ -108,15 +111,20 @@ class PluginNeedsService:
         account = _account(session, agent)
         is_owner = agent.owner_id == user.id
         links = {link.id: link for link in enabled_links(session, agent.id)}
+        sign_ins = _sign_ins(session, agent, links.values())
         items = [
-            _item(row, links[row.link.id], account, is_owner=is_owner)
+            _item(row, links[row.link.id], account, sign_ins, is_owner=is_owner)
             for row in AddonsService.build(session, agent, user).addons
             if row.link is not None and row.link.id in links
         ]
         items = [
             item for item in items if item.credentials or item.repositories or item.mcp
         ]
-        wants_sign_in = any(item.repositories for item in items)
+        # What a superuser doesn't see of it counts too.
+        wants_sign_in = any(item.repositories for item in items) or any(
+            plugin_mcp_service.checklist_rows(links[item.link_id], sign_ins, is_owner=True)[1]
+            for item in items
+        )
         return AgentPluginNeedsPublic(
             github=PluginNeedsGitHub(
                 enabled=github_enabled(),
@@ -139,6 +147,7 @@ class PluginNeedsService:
                     row,
                     link,
                     _account(session, agent),
+                    _sign_ins(session, agent, [link]),
                     is_owner=agent.owner_id == user.id,
                 )
         raise _plugin_not_found()
@@ -201,6 +210,52 @@ class PluginNeedsService:
         session.commit()
 
     @classmethod
+    async def start_mcp_sign_in(
+        cls, session: Session, agent: Agent, user: User, link_id: uuid.UUID, server: str
+    ) -> PluginMcpSignInPublic:
+        """Begin the owner's sign-in to a plugin's MCP server. Commits ``session``."""
+        user_id, url = await run_in_threadpool(
+            cls._mcp_server, session, agent, user, link_id, server, managed=True
+        )
+        assert url is not None
+        return await PluginMcpService.start_sign_in(user_id, server, url)
+
+    @classmethod
+    async def end_mcp_sign_in(
+        cls, session: Session, agent: Agent, user: User, link_id: uuid.UUID, server: str
+    ) -> None:
+        """Sign the owner out of a plugin's MCP server. Commits."""
+        user_id, url = await run_in_threadpool(
+            cls._mcp_server, session, agent, user, link_id, server, managed=False
+        )
+        if url is not None:
+            await PluginMcpService.sign_out(session, user_id, url)
+
+    @classmethod
+    def _mcp_server(
+        cls,
+        session: Session,
+        agent: Agent,
+        user: User,
+        link_id: uuid.UUID,
+        server: str,
+        *,
+        managed: bool,
+    ) -> tuple[uuid.UUID, str | None]:
+        """``(the owner, the server's url)``. Commits, so no connection is held."""
+        cls.require_owner(agent, user)
+        user_id = user.id
+        link = _link(session, agent.id, link_id)
+        if managed:
+            url: str | None = PluginMcpService.managed_url(
+                session, user_id, link, server
+            )
+        else:
+            url = PluginMcpService.server(link, server).url
+        session.commit()
+        return user_id, url
+
+    @classmethod
     def allow_again(cls, session: Session, agent: Agent, user: User) -> None:
         """Let the agent's plugins use the owner's sign-ins again. Commits."""
         cls.require_owner(agent, user)
@@ -260,10 +315,20 @@ def _account(session: Session, agent: Agent) -> CachedAccount | None:
     return load_account(session, agent.owner_id) if github_enabled() else None
 
 
+def _sign_ins(
+    session: Session, agent: Agent, links: Iterable[AgentPluginLink]
+) -> dict[str, SignIn]:
+    if not plugin_mcp_service.mcp_enabled():
+        return {}
+    needs = [n for link in links for n in plugin_mcp_service.link_servers(link)]
+    return plugin_mcp_service.load_sign_ins(session, agent.owner_id, needs)
+
+
 def _item(
     row: AddonPublic,
     link: AgentPluginLink,
     account: CachedAccount | None,
+    sign_ins: dict[str, SignIn],
     *,
     is_owner: bool,
 ) -> PluginNeedsItem:
@@ -271,7 +336,8 @@ def _item(
         _repository(need, account, is_owner=is_owner)
         for need in (link_repositories(link) if github_enabled() else [])
     ]
-    waiting = any(repository.status in _USER_STEPS for repository in repositories)
+    mcp, _ = plugin_mcp_service.checklist_rows(link, sign_ins, is_owner=is_owner)
+    waiting = any(need.status in _USER_STEPS for need in [*repositories, *mcp])
     return PluginNeedsItem(
         link_id=link.id,
         plugin=f"{row.name}@{row.marketplace_name}" if row.marketplace_name else row.name,
@@ -279,6 +345,7 @@ def _item(
         ready=not row.credential_issues and not waiting,
         credentials=row.credential_issues,
         repositories=repositories,
+        mcp=mcp,
     )
 
 
