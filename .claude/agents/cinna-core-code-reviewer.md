@@ -39,7 +39,7 @@ For **Backend** changes, check:
 - **API routes**: Proper use of `SessionDep`, `CurrentUser`, dependency injection from `api/deps.py`
 - **Service layer**: Business logic belongs in `backend/app/services/`, not in routes
 - **CRUD operations**: Proper use of `backend/app/crud.py` patterns <!-- nocheck -->
-- **Migrations**: If models changed, verify an Alembic migration was created
+- **Migrations**: If models changed, verify an Alembic migration was created. If the diff touches `alembic/versions/`, `ALTER TYPE … ADD VALUE` must be inside `autocommit_block()`, and the whole chain must reach head on an empty database: run the empty-database command from `.claude/agents/cinna-core-developer.md` §6. A failure is 🔴 Critical because fresh installs break.
 - **Security**: No hardcoded secrets, proper auth guards, parameterized queries
 - **Error handling**: Appropriate HTTP exceptions, proper error messages
 - **Type safety**: Proper type annotations, correct Pydantic/SQLModel usage

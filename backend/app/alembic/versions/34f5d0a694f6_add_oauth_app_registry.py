@@ -24,7 +24,11 @@ depends_on = None
 def upgrade():
     # SQLAlchemy stores the Python enum member name (uppercase), matching
     # d8a2f6c4e1b7 (GTASKS_OAUTH).
-    op.execute("ALTER TYPE credentialtype ADD VALUE IF NOT EXISTS 'OAUTH2_APP'")
+    # Autocommit block: a new enum value cannot be used (b3e8d41c7a92 queries it)
+    # until it is committed, and env.py runs all pending migrations in one
+    # transaction.
+    with op.get_context().autocommit_block():
+        op.execute("ALTER TYPE credentialtype ADD VALUE IF NOT EXISTS 'OAUTH2_APP'")
 
     op.create_table('oauth_app',
     sa.Column('id', sa.Uuid(), nullable=False),

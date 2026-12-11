@@ -71,7 +71,8 @@ You are given a **phase** (or section) from an **implementation plan document** 
 ### 6. Verification
 - Run relevant tests after implementation: `docker compose exec backend python -m pytest tests/path/to/relevant_tests -v`
 - Check TypeScript types for modified files: `cd frontend && npx tsc --noEmit 2>&1 | grep -E "(ModifiedFile1|ModifiedFile2)" | head -20`
-- Verify migrations apply cleanly if schema was changed.
+- If you added or edited a migration, run the whole chain on an empty database. Upgrading the dev database is not enough: it applies one migration at a time, while a fresh install runs all of them in one transaction. `docker compose exec -T db sh -c 'createdb -U $POSTGRES_USER migration_check' && docker compose exec -T -e POSTGRES_DB=migration_check backend alembic upgrade head; docker compose exec -T db sh -c 'dropdb -U $POSTGRES_USER migration_check'`
+- `ALTER TYPE … ADD VALUE` goes inside `with op.get_context().autocommit_block():`. Otherwise any later migration that uses the new value breaks fresh installs.
 - Confirm the frontend client is regenerated if backend APIs changed.
 
 ## Context and coordination discipline (measured, binding)
