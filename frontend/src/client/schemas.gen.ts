@@ -26612,6 +26612,204 @@ property of the operation, not of a file, so the UI states it once as a
 section header rather than repeating a flag per row.`
 } as const;
 
+export const GitHubDeviceFlowPublicSchema = {
+    properties: {
+        flow_id: {
+            type: 'string',
+            format: 'uuid',
+            title: 'Flow Id'
+        },
+        user_code: {
+            type: 'string',
+            title: 'User Code'
+        },
+        verification_uri: {
+            type: 'string',
+            title: 'Verification Uri'
+        },
+        expires_at: {
+            type: 'string',
+            format: 'date-time',
+            title: 'Expires At'
+        },
+        interval: {
+            type: 'integer',
+            title: 'Interval'
+        }
+    },
+    type: 'object',
+    required: ['flow_id', 'user_code', 'verification_uri', 'expires_at', 'interval'],
+    title: 'GitHubDeviceFlowPublic'
+} as const;
+
+export const GitHubDeviceStatePublicSchema = {
+    properties: {
+        state: {
+            type: 'string',
+            enum: ['pending', 'connected', 'denied', 'expired', 'failed'],
+            title: 'State'
+        }
+    },
+    type: 'object',
+    required: ['state'],
+    title: 'GitHubDeviceStatePublic'
+} as const;
+
+export const GitHubInstallationPublicSchema = {
+    properties: {
+        owner: {
+            type: 'string',
+            title: 'Owner'
+        },
+        owner_type: {
+            type: 'string',
+            enum: ['User', 'Organization'],
+            title: 'Owner Type'
+        },
+        repository_selection: {
+            type: 'string',
+            enum: ['all', 'selected'],
+            title: 'Repository Selection'
+        },
+        manage_url: {
+            type: 'string',
+            title: 'Manage Url'
+        }
+    },
+    type: 'object',
+    required: ['owner', 'owner_type', 'repository_selection', 'manage_url'],
+    title: 'GitHubInstallationPublic',
+    description: 'An owner the OpenCinna app is installed on.'
+} as const;
+
+export const GitHubRepositoriesPublicSchema = {
+    properties: {
+        data: {
+            items: {
+                '$ref': '#/components/schemas/GitHubRepositoryPublic'
+            },
+            type: 'array',
+            title: 'Data'
+        },
+        next_cursor: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Next Cursor'
+        },
+        truncated: {
+            type: 'boolean',
+            title: 'Truncated',
+            default: false
+        },
+        install_url: {
+            type: 'string',
+            title: 'Install Url'
+        }
+    },
+    type: 'object',
+    required: ['data', 'install_url'],
+    title: 'GitHubRepositoriesPublic'
+} as const;
+
+export const GitHubRepositoryPublicSchema = {
+    properties: {
+        url: {
+            type: 'string',
+            title: 'Url'
+        },
+        owner: {
+            type: 'string',
+            title: 'Owner'
+        },
+        name: {
+            type: 'string',
+            title: 'Name'
+        },
+        private: {
+            type: 'boolean',
+            title: 'Private'
+        }
+    },
+    type: 'object',
+    required: ['url', 'owner', 'name', 'private'],
+    title: 'GitHubRepositoryPublic'
+} as const;
+
+export const GitHubStatusPublicSchema = {
+    properties: {
+        enabled: {
+            type: 'boolean',
+            title: 'Enabled'
+        },
+        state: {
+            type: 'string',
+            enum: ['signed_out', 'connected', 'reconnect'],
+            title: 'State'
+        },
+        login: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Login'
+        },
+        installations: {
+            items: {
+                '$ref': '#/components/schemas/GitHubInstallationPublic'
+            },
+            type: 'array',
+            title: 'Installations',
+            default: []
+        },
+        install_url: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Install Url'
+        },
+        coverage_checked_at: {
+            anyOf: [
+                {
+                    type: 'string',
+                    format: 'date-time'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Coverage Checked At'
+        },
+        device: {
+            anyOf: [
+                {
+                    '$ref': '#/components/schemas/GitHubDeviceFlowPublic'
+                },
+                {
+                    type: 'null'
+                }
+            ]
+        }
+    },
+    type: 'object',
+    required: ['enabled', 'state'],
+    title: 'GitHubStatusPublic'
+} as const;
+
 export const GitPromptChangeSchema = {
     properties: {
         field: {

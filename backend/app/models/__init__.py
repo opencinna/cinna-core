@@ -850,6 +850,16 @@ from .email.outgoing_email_queue import (
     OutgoingEmailQueuePublic,
     OutgoingEmailStatus,
 )
+from .github.github_account import (
+    GitHubAccount,
+    GitHubDeviceFlow,
+    GitHubDeviceFlowPublic,
+    GitHubDeviceStatePublic,
+    GitHubInstallationPublic,
+    GitHubRepositoriesPublic,
+    GitHubRepositoryPublic,
+    GitHubStatusPublic,
+)
 from .mcp.mcp_connector import (
     MCPConnector,
     MCPConnectorCreate,
@@ -1319,6 +1329,14 @@ __all__ = [
     "RecoveryCodeStatus",
     "RecoveryCodesPlaintext",
     "UserTrustedDevice",
+    "GitHubAccount",
+    "GitHubDeviceFlow",
+    "GitHubDeviceFlowPublic",
+    "GitHubDeviceStatePublic",
+    "GitHubInstallationPublic",
+    "GitHubRepositoriesPublic",
+    "GitHubRepositoryPublic",
+    "GitHubStatusPublic",
     "UserWebSession",
     "UserWebRefreshToken",
     "WebSessionToken",

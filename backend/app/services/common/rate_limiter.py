@@ -28,7 +28,7 @@ from collections import deque
 
 from fastapi import Request
 
-# Window length. Callers express limits per minute.
+# Default window length. Callers express limits per window.
 _WINDOW_SECONDS = 60.0
 
 # Prune expired buckets at most this often — the sweep is O(keys), so it must
@@ -49,15 +49,19 @@ _OVERFLOW_KEY = "\x00overflow"
 class RateLimiter:
     """In-memory sliding-window throttle keyed by an arbitrary string."""
 
-    def __init__(self) -> None:
+    def __init__(self, window_seconds: float = _WINDOW_SECONDS) -> None:
+        self._window_seconds = window_seconds
         self._hits: dict[str, deque[float]] = {}
         self._lock = threading.Lock()
         self._last_sweep = 0.0
 
     def check(self, key: str, limit_per_min: int) -> float | None:
-        """Record a hit. Return ``None`` if allowed, else seconds until retry."""
+        """Record a hit. Return ``None`` if allowed, else seconds until retry.
+
+        ``limit_per_min`` is per window when the window is not a minute.
+        """
         now = time.monotonic()
-        window_start = now - _WINDOW_SECONDS
+        window_start = now - self._window_seconds
         key = (key or "")[:_MAX_KEY_CHARS]
 
         with self._lock:
@@ -75,7 +79,7 @@ class RateLimiter:
             while bucket and bucket[0] < window_start:
                 bucket.popleft()
             if len(bucket) >= limit_per_min:
-                retry_after = max(1.0, _WINDOW_SECONDS - (now - bucket[0]))
+                retry_after = max(1.0, self._window_seconds - (now - bucket[0]))
                 return retry_after
             bucket.append(now)
             return None

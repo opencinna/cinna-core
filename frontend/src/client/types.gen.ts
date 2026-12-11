@@ -6219,6 +6219,60 @@ export type GitFileChange = {
     change_type: string;
 };
 
+export type GitHubDeviceFlowPublic = {
+    flow_id: string;
+    user_code: string;
+    verification_uri: string;
+    expires_at: string;
+    interval: number;
+};
+
+export type GitHubDeviceStatePublic = {
+    state: 'pending' | 'connected' | 'denied' | 'expired' | 'failed';
+};
+
+export type state2 = 'pending' | 'connected' | 'denied' | 'expired' | 'failed';
+
+/**
+ * An owner the OpenCinna app is installed on.
+ */
+export type GitHubInstallationPublic = {
+    owner: string;
+    owner_type: 'User' | 'Organization';
+    repository_selection: 'all' | 'selected';
+    manage_url: string;
+};
+
+export type owner_type = 'User' | 'Organization';
+
+export type repository_selection = 'all' | 'selected';
+
+export type GitHubRepositoriesPublic = {
+    data: Array<GitHubRepositoryPublic>;
+    next_cursor?: (string | null);
+    truncated?: boolean;
+    install_url: string;
+};
+
+export type GitHubRepositoryPublic = {
+    url: string;
+    owner: string;
+    name: string;
+    private: boolean;
+};
+
+export type GitHubStatusPublic = {
+    enabled: boolean;
+    state: 'signed_out' | 'connected' | 'reconnect';
+    login?: (string | null);
+    installations?: Array<GitHubInstallationPublic>;
+    install_url?: (string | null);
+    coverage_checked_at?: (string | null);
+    device?: (GitHubDeviceFlowPublic | null);
+};
+
+export type state3 = 'signed_out' | 'connected' | 'reconnect';
+
 /**
  * One changed prompt field in the commit preview.
  */
@@ -14910,6 +14964,34 @@ export type FilesDownloadFileData = {
 };
 
 export type FilesDownloadFileResponse = (unknown);
+
+export type GithubGetGithubStatusResponse = (GitHubStatusPublic);
+
+export type GithubRefreshGithubStatusResponse = (GitHubStatusPublic);
+
+export type GithubStartGithubSignInResponse = (GitHubDeviceFlowPublic);
+
+export type GithubPollGithubSignInData = {
+    flowId: string;
+};
+
+export type GithubPollGithubSignInResponse = (GitHubDeviceStatePublic);
+
+export type GithubCancelGithubSignInData = {
+    flowId: string;
+};
+
+export type GithubCancelGithubSignInResponse = (void);
+
+export type GithubSignOutOfGithubResponse = (void);
+
+export type GithubListGithubRepositoriesData = {
+    cursor?: (string | null);
+    owner?: (string | null);
+    q?: (string | null);
+};
+
+export type GithubListGithubRepositoriesResponse = (GitHubRepositoriesPublic);
 
 export type GuestShareGuestShareAuthenticateData = {
     requestBody?: (GuestShareAuthRequest | null);

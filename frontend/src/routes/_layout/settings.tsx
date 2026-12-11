@@ -10,6 +10,7 @@ import { UserChannelsCard } from "@/components/UserSettings/Channels/UserChannel
 import { DashboardSettings } from "@/components/UserSettings/DashboardSettings"
 import DeleteAccount from "@/components/UserSettings/DeleteAccount"
 import { DesktopSessionsCard } from "@/components/UserSettings/DesktopSessionsCard"
+import { GitHubCard } from "@/components/UserSettings/GitHub/GitHubCard"
 import { IdentityServerCard } from "@/components/UserSettings/IdentityServerCard"
 import { LocalDevelopmentCard } from "@/components/UserSettings/LocalDevelopmentCard"
 import { TrustedSourcesCard } from "@/components/UserSettings/TrustedSourcesCard"
@@ -78,6 +79,7 @@ function UserSettings() {
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
           <PasswordCard />
           <OAuthAccounts />
+          <GitHubCard />
           <SecurityTab />
           <DesktopSessionsCard />
           <LocalDevelopmentCard />

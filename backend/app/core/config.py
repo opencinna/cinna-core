@@ -144,6 +144,14 @@ class Settings(BaseSettings):
     MCP_PROVIDER_OAUTH_REDIRECT_URI: str = (
         "http://localhost:5173/mcp-providers/oauth/callback"
     )
+    # The GitHub App users sign in to (device flow, so no secret). An empty client
+    # id switches GitHub off everywhere. OpenCinna's public id, which any server
+    # may use, is ``Iv23liFC50gymAL3DTF1``.
+    GITHUB_APP_CLIENT_ID: str = ""
+    GITHUB_APP_SLUG: str = "opencinna"
+    # Changed only to point a test server at a fake GitHub.
+    GITHUB_WEB_URL: str = "https://github.com"
+    GITHUB_API_URL: str = "https://api.github.com"
     ENVIRONMENT: Literal["local", "staging", "production"] = "local"
 
     # Mutagen agent version pinned in env-template Dockerfiles. Exposed via

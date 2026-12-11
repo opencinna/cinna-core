@@ -58,6 +58,7 @@ from app.api.routes import (
     mcp_providers,
     events,
     files,
+    github,
     guest_shares,
     input_tasks,
     invitations,
@@ -142,6 +143,7 @@ api_router.include_router(credentials.router)
 api_router.include_router(ai_credentials.router)
 api_router.include_router(oauth_credentials.router, prefix="/credentials", tags=["credentials"])
 api_router.include_router(ssh_keys.router)
+api_router.include_router(github.router)
 api_router.include_router(environments.router)
 api_router.include_router(environments.console_ws_router)
 # Voice transcription relay: WS /speech/stream + GET /speech/usage, and the
