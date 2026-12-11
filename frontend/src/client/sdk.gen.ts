@@ -16872,9 +16872,9 @@ export class McpProvidersService {
      * tokens, stores them encrypted, and triggers a credential-updated sync so the
      * fresh access token reaches the consumer agent's running containers.
      *
-     * Public (no auth dependency): the CSRF ``state`` token — minted owner-scoped
-     * in ``begin_authorization`` and single-use — is the authorization, exactly
-     * like the Google credential OAuth callback.
+     * The signed-in user must be the one who started the sign-in (403 otherwise,
+     * state kept): else a person lured into opening someone else's authorize URL
+     * would hand their account's tokens to that person.
      * @param data The data for the request.
      * @param data.requestBody
      * @returns MCPProviderOAuthCallbackResponse Successful Response

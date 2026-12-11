@@ -37,12 +37,12 @@ def test_oauth_state_single_use() -> None:
     assert state in _oauth_states
 
     # First consume → success
-    data = MCPProviderOAuthService._take_state(state)
+    data = MCPProviderOAuthService._take_state(state, user_id)
     assert str(data["credential_id"]) == str(cred_id)
 
     # Second consume → error (state was popped)
     with pytest.raises(MCPProviderOAuthError, match="expired"):
-        MCPProviderOAuthService._take_state(state)
+        MCPProviderOAuthService._take_state(state, user_id)
 
 
 def test_oauth_state_ttl_expiry() -> None:
@@ -61,7 +61,7 @@ def test_oauth_state_ttl_expiry() -> None:
     _oauth_states[state]["expires"] = time.time() - 1
 
     with pytest.raises(MCPProviderOAuthError, match="expired"):
-        MCPProviderOAuthService._take_state(state)
+        MCPProviderOAuthService._take_state(state, user_id)
 
 
 # ── PKCE ──────────────────────────────────────────────────────────────────────

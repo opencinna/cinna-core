@@ -17,6 +17,8 @@ server, using mock outbound HTTP:
       * Valid state + mocked token exchange → 200 with credential_id +
         status "connected".
       * Invalid / expired state → 400.
+      * Anonymous → 401; a user who did not start the sign-in → 403, with no
+        exchange and the state kept for the owner.
 
 Connected-credential state is built through the public API (``POST /connect/external``
 + the mocked ``/oauth/callback`` route) rather than constructing encrypted
@@ -440,6 +442,75 @@ def test_oauth_callback_state_single_use_second_call_fails(
     assert r2.status_code == 400, (
         f"Second callback with same state must return 400, got {r2.status_code}"
     )
+
+
+def test_oauth_callback_is_bound_to_the_user_who_started_it(
+    client: TestClient,
+    superuser_token_headers: dict[str, str],
+    db: Session,
+) -> None:
+    """
+    Only the user who started the sign-in can finish it:
+      1. A non-superuser owner starts the sign-in; its authorize URL carries state
+      2. Anonymous callback → 401, code not exchanged
+      3. Another user, then a superuser → 403, code not exchanged, nothing stored
+      4. The owner still finishes with the same state, with their own code only
+    """
+    from urllib.parse import parse_qs, urlparse
+
+    from app.models import Credential
+    from app.services.mcp_providers.mcp_provider_oauth_service import (
+        MCPProviderOAuthService,
+    )
+
+    owner, owner_headers = create_random_user_with_headers(client)
+    _, other_headers = create_random_user_with_headers(client)
+
+    resp = _create_oauth_dcr_credential(
+        client, owner_headers, endpoint_url="https://bound-callback.example.com/mcp"
+    )
+    credential_id = uuid.UUID(str(resp["credential_id"]))
+    state = parse_qs(urlparse(resp["authorize_url"]).query)["state"][0]
+
+    def stored() -> dict:
+        db.expire_all()
+        cred = db.get(Credential, credential_id)
+        assert cred is not None
+        return MCPProviderOAuthService._decrypt(cred)
+
+    before = stored()
+    exchange = AsyncMock(return_value={"access_token": "at", "expires_in": 3600})
+    with patch(
+        "app.services.mcp_providers.mcp_provider_oauth_service.MCPProviderOAuthService"
+        "._token_request",
+        new=exchange,
+    ):
+        def callback(code: str, headers: dict[str, str] | None):
+            return client.post(
+                f"{_MCP_PROVIDERS_BASE}/oauth/callback",
+                headers=headers,
+                json={"code": code, "state": state},
+            )
+
+        assert callback("anonymous-code", None).status_code == 401
+        for headers in (other_headers, superuser_token_headers):
+            r = callback("victim-code", headers)
+            assert r.status_code == 403, r.text
+            assert owner["email"] not in r.text
+        exchange.assert_not_awaited()
+        assert stored() == before
+        status_url = f"{_MCP_PROVIDERS_BASE}/{credential_id}/status"
+        status = client.get(status_url, headers=owner_headers).json()
+        assert status["status"] == "awaiting_auth"
+
+        r = callback("owner-code", owner_headers)
+        assert r.status_code == 200, r.text
+
+    exchange.assert_awaited_once()
+    assert exchange.await_args.args[1]["code"] == "owner-code"
+    assert stored()["token"] == "at"
+    status = client.get(status_url, headers=owner_headers).json()
+    assert status["status"] == "connected"
 
 
 # ── Connectivity probe (test endpoint) ────────────────────────────────────────

@@ -1,10 +1,11 @@
 import { useMutation } from "@tanstack/react-query"
-import { createFileRoute, useNavigate } from "@tanstack/react-router"
+import { createFileRoute, Link, useNavigate } from "@tanstack/react-router"
 import { Loader2 } from "lucide-react"
 import { useEffect, useRef } from "react"
 import { z } from "zod"
 
-import { McpProvidersService } from "@/client"
+import { ApiError, McpProvidersService } from "@/client"
+import { getErrorMessage } from "@/utils"
 
 // Authorization-code callback for MCP provider (OAuth/DCR) credentials.
 // The target authorization server redirects the browser here with
@@ -21,6 +22,15 @@ export const Route = createFileRoute("/mcp-providers/oauth/callback")({
   component: McpProviderOAuthCallback,
   validateSearch: searchSchema,
 })
+
+const isSignedOut = (error: Error | null) =>
+  error instanceof ApiError && error.status === 401
+
+function callbackErrorMessage(error: Error): string {
+  return isSignedOut(error)
+    ? "You're signed out of Cinna. Sign in and start the sign-in again."
+    : getErrorMessage(error, "An error occurred")
+}
 
 function McpProviderOAuthCallback() {
   const navigate = useNavigate()
@@ -63,14 +73,17 @@ function McpProviderOAuthCallback() {
       if (window.opener) {
         try {
           window.opener.postMessage(
-            { type: "mcp_provider_oauth_error", error: error.message },
+            {
+              type: "mcp_provider_oauth_error",
+              error: callbackErrorMessage(error),
+            },
             window.location.origin,
           )
         } catch (e) {
           console.error("Failed to post message to opener:", e)
         }
         setTimeout(() => window.close(), 2000)
-      } else {
+      } else if (!isSignedOut(error)) {
         navigate({ to: "/credentials" })
       }
     },
@@ -182,14 +195,24 @@ function McpProviderOAuthCallback() {
               Authorization failed
             </p>
             <p className="text-sm text-muted-foreground">
-              {callbackMutation.error?.message ||
-                search.error ||
-                "An error occurred"}
+              {callbackMutation.error
+                ? callbackErrorMessage(callbackMutation.error)
+                : search.error}
             </p>
             <p className="text-sm text-muted-foreground">
-              {window.opener
-                ? "You can close this window now."
-                : "Redirecting..."}
+              {window.opener ? (
+                "You can close this window now."
+              ) : isSignedOut(callbackMutation.error) ? (
+                <Link
+                  to="/login"
+                  search={{ redirect: "/credentials" }}
+                  className="underline underline-offset-4"
+                >
+                  Sign in
+                </Link>
+              ) : (
+                "Redirecting..."
+              )}
             </p>
           </>
         )}

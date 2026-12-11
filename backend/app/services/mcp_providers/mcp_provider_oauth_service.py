@@ -88,13 +88,31 @@ class MCPProviderOAuthService:
         return state
 
     @staticmethod
-    def _take_state(state: str) -> dict[str, Any]:
+    def _take_state(state: str, user_id: uuid.UUID) -> dict[str, Any]:
+        """Consume ``state`` for the user who started the sign-in.
+
+        Anyone else is refused and the state is kept: the authorize URL shows
+        it to other people, who must not be able to cancel the owner's sign-in.
+        """
         MCPProviderOAuthService._prune_states()
-        data = _oauth_states.pop(state, None)
+        data = _oauth_states.get(state)
         if data is None:
             raise MCPProviderOAuthError(
                 "Invalid or expired state parameter", status_code=400
             )
+        if data["user_id"] != str(user_id):
+            logger.warning(
+                "MCP provider OAuth callback rejected: "
+                "the signed-in user did not start this sign-in"
+            )
+            # Generic on purpose: never say whose link it is.
+            raise MCPProviderOAuthError(
+                "This sign-in was started from a different Cinna account than "
+                "the one signed in here. Nothing was connected; start the "
+                "sign-in again from your own account.",
+                status_code=403,
+            )
+        _oauth_states.pop(state, None)
         return data
 
     # ------------------------------------------------------------------ #
@@ -302,15 +320,16 @@ class MCPProviderOAuthService:
 
     @staticmethod
     async def handle_callback(
-        session: Session, code: str, state: str
+        session: Session, code: str, state: str, user_id: uuid.UUID
     ) -> Credential:
         """
-        Authorization-code callback: validate state, exchange the code (PKCE) for
+        Authorization-code callback: validate state (``user_id`` must be the
+        user who started the sign-in, else 403 before any exchange), exchange the code (PKCE) for
         tokens, store ``token`` / ``oauth_refresh_token`` /
         ``oauth_token_expires_at`` encrypted, and return the updated credential.
         The caller fires the credential-updated sync.
         """
-        state_data = MCPProviderOAuthService._take_state(state)
+        state_data = MCPProviderOAuthService._take_state(state, user_id)
         credential_id = uuid.UUID(state_data["credential_id"])
         code_verifier = state_data["code_verifier"]
 

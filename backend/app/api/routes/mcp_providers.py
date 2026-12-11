@@ -195,15 +195,16 @@ async def oauth_reauthorize(
 async def oauth_callback(
     body: MCPProviderOAuthCallbackRequest,
     session: SessionDep,
+    current_user: CurrentUser,
 ) -> Any:
     """
     Authorization-code callback. Validates state, exchanges the code (PKCE) for
     tokens, stores them encrypted, and triggers a credential-updated sync so the
     fresh access token reaches the consumer agent's running containers.
 
-    Public (no auth dependency): the CSRF ``state`` token — minted owner-scoped
-    in ``begin_authorization`` and single-use — is the authorization, exactly
-    like the Google credential OAuth callback.
+    The signed-in user must be the one who started the sign-in (403 otherwise,
+    state kept): else a person lured into opening someone else's authorize URL
+    would hand their account's tokens to that person.
     """
     from app.services.mcp_providers.mcp_provider_oauth_service import (
         MCPProviderOAuthService,
@@ -211,7 +212,7 @@ async def oauth_callback(
 
     try:
         credential = await MCPProviderOAuthService.handle_callback(
-            session, body.code, body.state
+            session, body.code, body.state, current_user.id
         )
     except MCPProviderOAuthError as e:
         raise HTTPException(status_code=e.status_code, detail=e.message)

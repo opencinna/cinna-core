@@ -37,12 +37,15 @@ function isSessionEndpoint(url: string | undefined): boolean {
 /**
  * Public pages that render a dead token as signed out instead of sending the
  * visitor to /login: guest shares, public artifact links, public skill links.
+ * The MCP provider OAuth callback says so itself: its URL carries the
+ * authorization code, which must not be copied into /login?redirect=.
  */
 export function isPublicPath(pathname: string = window.location.pathname) {
   return (
     pathname.startsWith("/guest/") ||
     pathname.startsWith("/s/") ||
-    pathname.startsWith("/get/")
+    pathname.startsWith("/get/") ||
+    pathname === "/mcp-providers/oauth/callback"
   )
 }
 
