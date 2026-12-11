@@ -142,6 +142,7 @@ tests/
     notifications/
     security_events/
     ssh_keys/
+    user_messages/         # messages between people; helpers in utils/user_message.py
     users/                 # conftest.py: env stubs + MFA rate-limit bucket reset
     workspaces/
     (items/ is empty — the items feature/test was removed; see "Deferred" in the refactor plan)

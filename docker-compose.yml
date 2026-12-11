@@ -86,6 +86,9 @@ services:
       # holds only the manifest), and ingest scratch lives under .tmp/ on the
       # same volume so a revision is promoted with one atomic rename
       - ${HOST_ARTIFACT_STORAGE_DIR:-./backend/data/artifacts}:/app/data/artifacts
+      # Files of user messages (USER_MESSAGE_STORAGE_DIR) — must persist across
+      # backend container recreation: the only copy of the attachments
+      - ${HOST_USER_MESSAGE_STORAGE_DIR:-./backend/data/messages}:/app/data/messages
     healthcheck:
       test: ["CMD", "curl", "-f", "http://localhost:8000/api/v1/utils/health-check/"]
       interval: 10s

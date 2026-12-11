@@ -92,6 +92,8 @@ EXCLUDED_PREFIXES: tuple[str, ...] = (
     "oauth",
     "auth",
     "token",
+    # User messages: only a person sends or reads them, never an agent.
+    "messages",
 )
 
 # Exact (method, path) pairs carved BACK IN from an excluded prefix. The only

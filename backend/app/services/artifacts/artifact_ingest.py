@@ -4,7 +4,7 @@ One service for every publisher (desktop, CLI, browser upload, core agent).
 The input is either a zip (:class:`ZipSource`) or a list of named files
 (:class:`FilesSource`); the output is a scratch folder holding exactly the
 files that will be served, plus their manifest. The caller promotes the
-scratch folder with :meth:`ArtifactStorage.promote` and writes the DB rows
+scratch folder with its storage's ``promote`` and writes the DB rows
 last; on any error here the scratch folder is already gone.
 
 Rules, in order:
@@ -35,7 +35,7 @@ from collections.abc import Callable
 from contextlib import AbstractContextManager
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import BinaryIO
+from typing import BinaryIO, Protocol
 
 from app.core.config import settings
 from app.models.artifacts.artifact import ArtifactKind
@@ -57,6 +57,8 @@ _EXCLUDED_FILE_NAMES = frozenset({".ds_store"})
 _EXCLUDED_SUFFIXES = (".pem", ".key")
 # ``excluded`` lists at most this many records, then one "…and N more".
 MAX_EXCLUDED_LISTED = 500
+# A refused upload names at most this many of the files refused.
+MAX_REFUSED_LISTED = 10
 _SUPPORTED_COMPRESSION = frozenset(
     {zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED, zipfile.ZIP_BZIP2, zipfile.ZIP_LZMA}
 )
@@ -102,6 +104,20 @@ class IngestResult:
     file_count: int = 0
 
 
+class IngestScratch(Protocol):
+    """Where the scratch folder is made: the caller's own storage, so that
+    promoting the folder stays a rename on one filesystem."""
+
+    @classmethod
+    def tmp_dir(cls) -> Path: ...
+
+    @staticmethod
+    def discard_tmp(tmp: Path | None) -> None: ...
+
+    @classmethod
+    def sweep_stale_tmp(cls) -> int: ...
+
+
 @dataclass
 class _Entry:
     """A file selected for extraction."""
@@ -113,14 +129,14 @@ class _Entry:
 
 
 @dataclass
-class _Limits:
+class IngestLimits:
     max_revision_bytes: int
     max_revision_files: int
     max_file_bytes: int
     max_ratio: int
 
     @classmethod
-    def from_settings(cls) -> "_Limits":
+    def from_settings(cls) -> "IngestLimits":
         return cls(
             max_revision_bytes=settings.ARTIFACT_MAX_REVISION_BYTES,
             max_revision_files=settings.ARTIFACT_MAX_REVISION_FILES,
@@ -204,31 +220,42 @@ def _zip_entry_kind_error(info: zipfile.ZipInfo) -> str | None:
 class ArtifactIngestService:
     @staticmethod
     def ingest(
-        source: ZipSource | FilesSource, entry_path: str | None = None
+        source: ZipSource | FilesSource,
+        entry_path: str | None = None,
+        *,
+        limits: IngestLimits | None = None,
+        storage: type[IngestScratch] = ArtifactStorage,
+        refuse_excluded: bool = False,
     ) -> IngestResult:
         """Validate and extract ``source`` into a fresh scratch folder.
 
+        ``limits`` defaults to the artifact settings. With ``refuse_excluded``
+        a file the A10 rules would drop rejects the whole upload instead.
+
         Raises :class:`ArtifactIngestError`; on error no scratch folder remains.
         """
-        ArtifactStorage.sweep_stale_tmp()
-        limits = _Limits.from_settings()
+        storage.sweep_stale_tmp()
+        if limits is None:
+            limits = IngestLimits.from_settings()
         if isinstance(source, ZipSource):
             try:
                 with zipfile.ZipFile(source.file) as zf:
-                    entries, excluded = _select_zip_entries(zf, limits)
-                    return _extract(entries, excluded, entry_path, limits)
+                    entries, excluded = _select_zip_entries(zf, limits, refuse_excluded)
+                    return _extract(entries, excluded, entry_path, limits, storage)
             except zipfile.BadZipFile as exc:
                 raise _bad(f"Not a valid zip archive: {exc}") from exc
             except zipfile.LargeZipFile as exc:
                 raise _too_large("Zip archive is too large") from exc
         if isinstance(source, FilesSource):
-            entries, excluded = _select_file_entries(source, limits)
-            return _extract(entries, excluded, entry_path, limits)
+            entries, excluded = _select_file_entries(source, limits, refuse_excluded)
+            return _extract(entries, excluded, entry_path, limits, storage)
         raise TypeError(f"Unsupported ingest source: {type(source).__name__}")
 
 
 def _select(
-    candidates: list[tuple[str, bool, _Entry | None]], limits: _Limits
+    candidates: list[tuple[str, bool, _Entry | None]],
+    limits: IngestLimits,
+    refuse_excluded: bool,
 ) -> tuple[list[_Entry], list[str]]:
     """Dedupe, apply A10 and the declared-size limits to normalised candidates.
 
@@ -267,6 +294,12 @@ def _select(
         if d in seen:
             raise _bad(f"Path {seen[d]!r} is both a file and a folder")
 
+    if refuse_excluded and excluded:
+        refused = sorted(excluded)
+        names = ", ".join(refused[:MAX_REFUSED_LISTED])
+        if len(refused) > MAX_REFUSED_LISTED:
+            names += f" and {len(refused) - MAX_REFUSED_LISTED} more"
+        raise _bad(f"These files cannot be uploaded: {names}")
     if not kept:
         raise _bad("Nothing to publish: the upload has no files")
     if len(kept) > limits.max_revision_files:
@@ -304,7 +337,7 @@ def _select(
 
 
 def _select_zip_entries(
-    zf: zipfile.ZipFile, limits: _Limits
+    zf: zipfile.ZipFile, limits: IngestLimits, refuse_excluded: bool
 ) -> tuple[list[_Entry], list[str]]:
     infos = zf.infolist()
     if len(infos) > limits.max_revision_files * MAX_ENTRIES_FACTOR:
@@ -337,11 +370,11 @@ def _select_zip_entries(
                 ),
             )
         )
-    return _select(candidates, limits)
+    return _select(candidates, limits, refuse_excluded)
 
 
 def _select_file_entries(
-    source: FilesSource, limits: _Limits
+    source: FilesSource, limits: IngestLimits, refuse_excluded: bool
 ) -> tuple[list[_Entry], list[str]]:
     if len(source.files) > limits.max_revision_files * MAX_ENTRIES_FACTOR:
         raise _too_large(f"Too many files in the upload: {len(source.files)}")
@@ -353,7 +386,7 @@ def _select_file_entries(
         candidates.append(
             (path, False, _Entry(path=path, open=lambda f=item.file: _rewound(f)))
         )
-    return _select(candidates, limits)
+    return _select(candidates, limits, refuse_excluded)
 
 
 class _NoClose:
@@ -379,13 +412,14 @@ def _extract(
     entries: list[_Entry],
     excluded: list[str],
     entry_path: str | None,
-    limits: _Limits,
+    limits: IngestLimits,
+    storage: type[IngestScratch],
 ) -> IngestResult:
     # Resolve the kind before touching the disk: a bad entry_path is cheap to reject.
     paths = [e.path for e in entries]
     kind, entry = _detect_kind(paths, entry_path)
 
-    tmp = ArtifactStorage.tmp_dir()
+    tmp = storage.tmp_dir()
     try:
         manifest: list[dict] = []
         total = 0
@@ -410,19 +444,19 @@ def _extract(
             file_count=len(manifest),
         )
     except zipfile.BadZipFile as exc:
-        ArtifactStorage.discard_tmp(tmp)
+        storage.discard_tmp(tmp)
         raise _bad(f"Corrupt archive entry: {exc}") from exc
     except (FileExistsError, IsADirectoryError, NotADirectoryError) as exc:
         # Defensive: the case-insensitive dedupe above should make this unreachable.
-        ArtifactStorage.discard_tmp(tmp)
+        storage.discard_tmp(tmp)
         raise _bad(f"Conflicting paths in upload: {exc.filename or exc}") from exc
     except BaseException:
-        ArtifactStorage.discard_tmp(tmp)
+        storage.discard_tmp(tmp)
         raise
 
 
 def _copy_entry(
-    e: _Entry, target: Path, limits: _Limits, total_so_far: int
+    e: _Entry, target: Path, limits: IngestLimits, total_so_far: int
 ) -> tuple[int, str]:
     """Stream one entry to ``target`` counting the actual bytes; returns (size, sha256)."""
     sha = hashlib.sha256()

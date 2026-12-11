@@ -16,6 +16,7 @@ backend/data/bundles/
 backend/data/skills/
 backend/data/git/
 backend/data/artifacts/
+backend/data/messages/
 notes.txt
 
 # The Local Agent Kit ships a scaffold whose `.claude/` contents are CONTENT,

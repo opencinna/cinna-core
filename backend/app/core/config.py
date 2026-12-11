@@ -1203,6 +1203,18 @@ class Settings(BaseSettings):
     # receive-pack subprocess).
     GIT_HTTP_TIMEOUT_SECONDS: int = 600
 
+    # User messages — files one person sends another (services/messages).
+    #   <USER_MESSAGE_STORAGE_DIR>/<message_id>/<relative paths>
+    #   <USER_MESSAGE_STORAGE_DIR>/.tmp/<uuid>/   ingest scratch
+    # MUST be a persisted mount (see the backend volume in docker-compose.yml).
+    USER_MESSAGE_STORAGE_DIR: str = "/app/data/messages"
+    USER_MESSAGE_MAX_FILES: int = 20
+    USER_MESSAGE_MAX_FILE_BYTES: int = 25 * 1024 * 1024
+    # Per message. Keep nginx's client_max_body_size above it.
+    USER_MESSAGE_MAX_TOTAL_BYTES: int = 50 * 1024 * 1024
+    USER_MESSAGE_MAX_BODY_BYTES: int = 200 * 1024
+    USER_MESSAGE_SENDS_PER_HOUR: int = 30
+
     # Artifacts — published sites / file sets, immutable per revision.
     #   <ARTIFACT_STORAGE_DIR>/<artifact_id>/<revision_id>/<relative paths>
     #   <ARTIFACT_STORAGE_DIR>/.tmp/<uuid>/   ingest scratch (same filesystem,

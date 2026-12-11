@@ -69,6 +69,7 @@ from app.api.routes import (
     mail_servers,
     mfa,
     messages,
+    user_messages,
     notification_settings,
     oauth,
     oauth_apps,
@@ -250,6 +251,7 @@ api_router.include_router(artifacts.router)
 api_router.include_router(artifact_links.router)
 api_router.include_router(artifact_agent_api.router)
 api_router.include_router(artifact_agent_api.environment_router)
+api_router.include_router(user_messages.router)
 
 
 if settings.ENVIRONMENT == "local":

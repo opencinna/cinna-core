@@ -150,6 +150,24 @@ class TestExcludedPrefixes:
     def test_auth_blocked(self) -> None:
         _denied("GET", f"{_BASE}/auth", reason="excluded_path")
 
+    def test_user_messages_blocked(self) -> None:
+        for method, path in (
+            ("GET", "messages"),
+            ("GET", "messages/"),
+            ("POST", "messages/"),
+            ("GET", "messages/some-id"),
+            ("PATCH", "messages/some-id"),
+            ("DELETE", "messages/some-id"),
+            ("GET", "messages/some-id/files/some-file"),
+            ("GET", "messages/threads/some-id"),
+            ("PUT", "messages/mutes/some-user"),
+        ):
+            _denied(method, f"{_BASE}/{path}", reason="excluded_path")
+
+    def test_session_messages_not_blocked(self) -> None:
+        _allowed("GET", f"{_BASE}/sessions/some-id/messages")
+        _allowed("POST", f"{_BASE}/sessions/some-id/messages")
+
     def test_token_blocked(self) -> None:
         _denied("POST", f"{_BASE}/token", reason="excluded_path")
 

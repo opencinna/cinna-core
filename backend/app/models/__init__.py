@@ -1307,6 +1307,27 @@ from .artifacts.artifact_link import (
     ArtifactLinkCodeRefused,
 )
 
+# User messages (person to person; not session messages)
+from .messages.user_message import (
+    UserMessage,
+    UserMessageFile,
+    UserMessageSide,
+    UserMessageParticipant,
+    UserMessageFilePublic,
+    UserMessageListItem,
+    UserMessagePublic,
+    UserMessagesPublic,
+    UserMessageThreadPublic,
+    UserMessageUpdate,
+    UserMessageCreate,
+)
+from .messages.user_message_mute import (
+    UserMessageMute,
+    UserMessageMutePublic,
+    UserMessageMutesPublic,
+)
+from .messages.user_message_send import UserMessageSend
+
 __all__ = [
     # Core
     "SQLModel",
@@ -2356,4 +2377,20 @@ __all__ = [
     "DashboardsCapabilities",
     "AgentComponentBlockConfig",
     "AgentComponentRefreshOverrides",
+    # User messages
+    "UserMessage",
+    "UserMessageFile",
+    "UserMessageSide",
+    "UserMessageParticipant",
+    "UserMessageFilePublic",
+    "UserMessageListItem",
+    "UserMessagePublic",
+    "UserMessagesPublic",
+    "UserMessageThreadPublic",
+    "UserMessageUpdate",
+    "UserMessageCreate",
+    "UserMessageMute",
+    "UserMessageMutePublic",
+    "UserMessageMutesPublic",
+    "UserMessageSend",
 ]

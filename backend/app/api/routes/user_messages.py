@@ -1,0 +1,223 @@
+"""User messages API (``/api/v1/messages``), user JWT.
+
+Every handler is a plain ``def`` on purpose: writes wait on a database lock
+(``user_message_locks``), which would stall the event loop.
+"""
+import uuid
+from datetime import datetime
+from typing import Any
+
+from fastapi import (
+    APIRouter,
+    BackgroundTasks,
+    File,
+    Form,
+    HTTPException,
+    Query,
+    Response,
+    UploadFile,
+)
+from pydantic import ValidationError
+from starlette.responses import FileResponse
+
+from app.api.deps import CurrentUser, SessionDep
+from app.models import Message
+from app.models.messages.user_message import (
+    UserMessageBox,
+    UserMessageCreate,
+    UserMessagePublic,
+    UserMessagesPublic,
+    UserMessageThreadPublic,
+    UserMessageUpdate,
+)
+from app.models.messages.user_message_mute import UserMessageMutesPublic
+from app.services.artifacts.artifact_ingest import SourceFile
+from app.services.messages.user_message_errors import user_message_errors
+from app.services.messages.user_message_post_commit import run_post_commit
+from app.services.messages.user_message_send_service import UserMessageSendService
+from app.services.messages.user_message_service import UserMessageService
+
+router = APIRouter(prefix="/messages", tags=["user-messages"])
+
+
+def _parse_payload(payload: str) -> UserMessageCreate:
+    try:
+        return UserMessageCreate.model_validate_json(payload)
+    except ValidationError as exc:
+        # Never echo the input: it is the message.
+        raise HTTPException(
+            status_code=422,
+            detail=exc.errors(
+                include_url=False, include_context=False, include_input=False
+            ),
+        ) from exc
+
+
+@router.post(
+    "", response_model=UserMessagePublic, status_code=201, include_in_schema=False
+)
+@router.post(
+    "/",
+    response_model=UserMessagePublic,
+    status_code=201,
+    responses={200: {"model": UserMessagePublic, "description": "Already sent"}},
+)
+def send_user_message(
+    *,
+    session: SessionDep,
+    current_user: CurrentUser,
+    background_tasks: BackgroundTasks,
+    response: Response,
+    payload: str = Form(...),
+    files: list[UploadFile] | None = File(None),
+) -> Any:
+    """Send a message to another user.
+
+    ``payload`` is JSON: ``{client_ref, recipient_id, title, summary, body,
+    reply_to?}``; each file's name is its relative path. Sending again with the
+    same ``client_ref`` and content returns the first message (200).
+    """
+    data = _parse_payload(payload)
+    uploads = files or []
+    if any(not upload.filename for upload in uploads):
+        raise HTTPException(status_code=422, detail="Every uploaded file needs a filename")
+    with user_message_errors():
+        result = UserMessageSendService.send(
+            session,
+            current_user,
+            data,
+            [SourceFile(upload.filename or "", upload.file) for upload in uploads],
+        )
+    if not result.created:
+        response.status_code = 200
+    background_tasks.add_task(run_post_commit, result.effects)
+    return result.message
+
+
+@router.get("", response_model=UserMessagesPublic, include_in_schema=False)
+@router.get("/", response_model=UserMessagesPublic)
+def list_user_messages(
+    *,
+    session: SessionDep,
+    current_user: CurrentUser,
+    box: UserMessageBox = "inbox",
+    updated_since: datetime | None = None,
+    updated_since_id: uuid.UUID | None = None,
+    skip: int | None = Query(None, ge=0, le=2**31 - 1),
+    limit: int = Query(50, ge=1, le=100),
+) -> Any:
+    """List one box, newest first.
+
+    With ``updated_since`` (and ``updated_since_id`` for ties), only what
+    changed after that point, ascending by ``(updated_at, id)``; ``skip`` is
+    then refused. Deletions are not part of that delta.
+    """
+    with user_message_errors():
+        return UserMessageService.list_messages(
+            session,
+            current_user.id,
+            box=box,
+            updated_since=updated_since,
+            updated_since_id=updated_since_id,
+            skip=skip,
+            limit=limit,
+        )
+
+
+# ``/mutes`` and ``/threads`` stay above ``/{message_id}``.
+
+
+@router.get("/mutes", response_model=UserMessageMutesPublic)
+def list_user_message_mutes(session: SessionDep, current_user: CurrentUser) -> Any:
+    """The people whose messages arrive archived, without a notification."""
+    return UserMessageService.list_mutes(session, current_user.id)
+
+
+@router.put("/mutes/{user_id}", response_model=Message)
+def mute_user(session: SessionDep, current_user: CurrentUser, user_id: uuid.UUID) -> Any:
+    """Mute a person. They are not told."""
+    with user_message_errors():
+        UserMessageService.mute(session, current_user.id, user_id)
+    return Message(message="User muted")
+
+
+@router.delete("/mutes/{user_id}", response_model=Message)
+def unmute_user(session: SessionDep, current_user: CurrentUser, user_id: uuid.UUID) -> Any:
+    """Unmute a person. Messages already archived stay where they are."""
+    UserMessageService.unmute(session, current_user.id, user_id)
+    return Message(message="User unmuted")
+
+
+@router.get("/threads/{thread_id}", response_model=UserMessageThreadPublic)
+def get_user_message_thread(
+    session: SessionDep, current_user: CurrentUser, thread_id: uuid.UUID
+) -> Any:
+    """The thread's messages the caller still has, oldest first."""
+    with user_message_errors():
+        return UserMessageService.get_thread(session, current_user.id, thread_id)
+
+
+@router.get("/{message_id}", response_model=UserMessagePublic)
+def get_user_message(
+    session: SessionDep, current_user: CurrentUser, message_id: uuid.UUID
+) -> Any:
+    """One message. Does not mark it as read."""
+    with user_message_errors():
+        return UserMessageService.get(session, current_user.id, message_id)
+
+
+@router.get("/{message_id}/files/{file_id}", response_class=FileResponse)
+def download_user_message_file(
+    session: SessionDep,
+    current_user: CurrentUser,
+    message_id: uuid.UUID,
+    file_id: uuid.UUID,
+) -> Any:
+    """An attached file, always as a download."""
+    with user_message_errors():
+        path, filename = UserMessageService.get_file(
+            session, current_user.id, message_id, file_id
+        )
+    return FileResponse(
+        path,
+        media_type="application/octet-stream",
+        filename=filename,
+        content_disposition_type="attachment",
+        headers={
+            "X-Content-Type-Options": "nosniff",
+            "Cache-Control": "private, no-store",
+        },
+    )
+
+
+@router.patch("/{message_id}", response_model=UserMessagePublic)
+def update_user_message(
+    *,
+    session: SessionDep,
+    current_user: CurrentUser,
+    background_tasks: BackgroundTasks,
+    message_id: uuid.UUID,
+    body: UserMessageUpdate,
+) -> Any:
+    """Mark the caller's copy read or handled (recipient only), or (un)archive it."""
+    with user_message_errors():
+        message, effects = UserMessageService.update(
+            session, current_user.id, message_id, body
+        )
+    background_tasks.add_task(run_post_commit, effects)
+    return message
+
+
+@router.delete("/{message_id}", response_model=Message)
+def delete_user_message(
+    *,
+    session: SessionDep,
+    current_user: CurrentUser,
+    background_tasks: BackgroundTasks,
+    message_id: uuid.UUID,
+) -> Any:
+    """Delete the caller's copy. The other person keeps theirs."""
+    with user_message_errors():
+        effects = UserMessageService.delete(session, current_user.id, message_id)
+    background_tasks.add_task(run_post_commit, effects)
+    return Message(message="Message deleted")

@@ -4,6 +4,7 @@ from datetime import UTC, datetime
 from typing import Any
 
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException
+from fastapi.concurrency import run_in_threadpool
 from sqlmodel import Session, delete, func, select
 
 from app.services.credentials.credential_reshare_service import CredentialReshareService
@@ -15,6 +16,11 @@ from app.api.deps import (
     get_current_active_superuser,
 )
 from app.core.config import settings
+from app.services.messages.user_message_post_commit import (
+    UserMessageEffects,
+    run_post_commit,
+)
+from app.services.messages.user_message_service import UserMessageService
 from app.services.users.user_service import UserService
 from app.services.users.user_session_service import UserSessionService
 from app.services.users.user_data_cleanup_service import UserDataCleanupService
@@ -822,6 +828,28 @@ async def update_user_role(
     return _user_to_public(session, target)
 
 
+def _delete_account_rows(session: Session, user: User) -> UserMessageEffects:
+    """Everything of an account deletion that writes, in one transaction.
+
+    Sync, and run on a worker thread: the user message locks it takes last
+    until the commit, and nothing may await while they are held
+    (``user_message_locks``). The message step comes first because it may roll
+    the transaction back to take its locks again.
+    """
+    try:
+        message_effects = UserMessageService.before_account_delete(session, user.id)
+        # Desktop agents outlive their creator (superusers manage them).
+        DesktopAgentService.detach_publisher(session, user.id)
+        # Audit rows outlive the account; strip its identity in the same commit.
+        EnvAuditRetentionService.anonymise_user(session, user.id)
+        session.delete(user)
+        session.commit()
+    except BaseException:
+        session.rollback()
+        raise
+    return message_effects
+
+
 @router.delete("/me", response_model=Message)
 async def delete_user_me(
     session: SessionDep, current_user: CurrentUser, background_tasks: BackgroundTasks
@@ -845,12 +873,10 @@ async def delete_user_me(
     # Shares this user made by re-using others' credentials cascade away with
     # the account; read their recipients first to unlink and re-sync them.
     reshares = CredentialReshareService.snapshot_reshares_by(session, current_user.id)
-    # Desktop agents outlive their creator (superusers manage them).
-    DesktopAgentService.detach_publisher(session, current_user.id)
-    # Audit rows outlive the account; strip its identity in the same commit.
-    EnvAuditRetentionService.anonymise_user(session, current_user.id)
-    session.delete(current_user)
-    session.commit()
+    message_effects = await run_in_threadpool(
+        _delete_account_rows, session, current_user
+    )
+    background_tasks.add_task(run_post_commit, message_effects)
     await CredentialReshareService.release_after_sharer_deleted(session, reshares)
     background_tasks.add_task(UserDataCleanupService.run, cleanup)
     # Only after the delete commits: provider revocations are scheduled, not
@@ -997,12 +1023,8 @@ async def delete_user(
     )
     cleanup = UserDataCleanupService.snapshot(session, user.id)
     reshares = CredentialReshareService.snapshot_reshares_by(session, user.id)
-    # Desktop agents outlive their creator (superusers manage them).
-    DesktopAgentService.detach_publisher(session, user.id)
-    # Audit rows outlive the account; strip its identity in the same commit.
-    EnvAuditRetentionService.anonymise_user(session, user.id)
-    session.delete(user)
-    session.commit()
+    message_effects = await run_in_threadpool(_delete_account_rows, session, user)
+    background_tasks.add_task(run_post_commit, message_effects)
     await CredentialReshareService.release_after_sharer_deleted(session, reshares)
     background_tasks.add_task(UserDataCleanupService.run, cleanup)
     key_provisioning_service.schedule_revocations(revocations)

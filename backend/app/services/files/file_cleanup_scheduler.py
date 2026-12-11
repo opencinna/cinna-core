@@ -4,6 +4,7 @@ from sqlmodel import Session
 
 from app.core.db import engine
 from app.services.files.garbage_collection_service import GarbageCollectionService
+from app.services.messages.user_message_service import UserMessageService
 
 logger = logging.getLogger(__name__)
 
@@ -23,6 +24,12 @@ def run_cleanup():
             )
     except Exception as e:
         logger.error(f"Cleanup job failed: {e}")
+
+    try:
+        with Session(engine) as session:
+            UserMessageService.sweep(session)
+    except Exception as e:
+        logger.error(f"User message sweep failed: {e}")
 
 
 def start_scheduler():

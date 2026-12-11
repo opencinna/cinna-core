@@ -269,6 +269,39 @@ def test_only_excluded_files_is_empty_upload(storage_root):
     _expect_error(storage_root, 400, _ingest_zip, build_zip({".env": "x"}))
 
 
+def test_refuse_excluded_names_what_is_refused(storage_root):
+    """User messages (end to end: ``tests/api/user_messages/``) refuse, not drop."""
+
+    def ingest(*names: str, as_zip: bool):
+        files = dict.fromkeys(names, b"x")
+        source = (
+            ZipSource(io.BytesIO(build_zip(files))) if as_zip else _files(**files)
+        )
+        return ArtifactIngestService.ingest(source, refuse_excluded=True)
+
+    refused = "These files cannot be uploaded: "
+    for as_zip in (True, False):
+        for names, listed in (
+            (("ok.txt", "keys/a.pem"), "keys/a.pem"),
+            # Nothing else in it: still this error, not "Nothing to publish".
+            ((".env",), ".env"),
+            (("credentials/b", ".env", "credentials/a"), ".env, credentials/"),
+            (
+                [f"{i:02}.key" for i in range(12)],
+                ", ".join(f"{i:02}.key" for i in range(10)) + " and 2 more",
+            ),
+        ):
+            error = _expect_error(
+                storage_root, 400, lambda n=names, z=as_zip: ingest(*n, as_zip=z)
+            )
+            assert error.message == refused + listed
+
+        result = ingest("ok.txt", "sub/fine.txt", as_zip=as_zip)
+        assert [entry["path"] for entry in result.files] == ["ok.txt", "sub/fine.txt"]
+        assert result.excluded == []
+        ArtifactStorage.discard_tmp(result.tmp_dir)
+
+
 # ── Limits ──────────────────────────────────────────────────────────
 
 

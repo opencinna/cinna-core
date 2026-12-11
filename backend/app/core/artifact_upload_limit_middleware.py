@@ -1,4 +1,4 @@
-"""Backend-side body cap for artifact uploads, independent of the proxy.
+"""Backend-side body cap for artifact and user message uploads, independent of the proxy.
 
 nginx caps ``/api/v1/(cli/account/)?artifacts`` bodies at 55 MiB, but a
 deployment without that block (or a direct hit on the backend) would let a
@@ -7,6 +7,9 @@ This wrapper refuses, for those paths, any body larger than
 ``ARTIFACT_MAX_REVISION_BYTES + ARTIFACT_UPLOAD_OVERHEAD_BYTES``: up front from
 ``Content-Length``, and while streaming for chunked bodies (raised as an
 ``HTTPException`` from ``receive``, which FastAPI re-raises out of form parsing).
+
+Sending a user message (``POST /api/v1/messages``, that path only) is capped the
+same way, at ``USER_MESSAGE_MAX_TOTAL_BYTES`` plus the same overhead.
 """
 import json
 import re
@@ -17,11 +20,27 @@ from starlette.types import ASGIApp, Message, Receive, Scope, Send
 from app.core.config import settings
 
 _UPLOAD_PATH = re.compile(rf"^{re.escape(settings.API_V1_STR)}/(cli/account/)?artifacts(/|$)")
+_MESSAGE_PATH = re.compile(rf"^{re.escape(settings.API_V1_STR)}/messages/?\Z")
 _METHODS = frozenset({"POST", "PUT", "PATCH"})
 
 
 def max_upload_bytes() -> int:
     return settings.ARTIFACT_MAX_REVISION_BYTES + settings.ARTIFACT_UPLOAD_OVERHEAD_BYTES
+
+
+def _body_limit(scope: Scope) -> int | None:
+    """The cap for this request's body, or None when it is not an upload."""
+    if scope["type"] != "http":
+        return None
+    method, path = scope.get("method"), scope.get("path", "")
+    if method in _METHODS and _UPLOAD_PATH.match(path):
+        return max_upload_bytes()
+    if method == "POST" and _MESSAGE_PATH.match(path):
+        return (
+            settings.USER_MESSAGE_MAX_TOTAL_BYTES
+            + settings.ARTIFACT_UPLOAD_OVERHEAD_BYTES
+        )
+    return None
 
 
 def _too_large_detail(limit: int) -> str:
@@ -33,15 +52,11 @@ class ArtifactUploadLimitMiddleware:
         self.app = app
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
-        if (
-            scope["type"] != "http"
-            or scope.get("method") not in _METHODS
-            or not _UPLOAD_PATH.match(scope.get("path", ""))
-        ):
+        limit = _body_limit(scope)
+        if limit is None:
             await self.app(scope, receive, send)
             return
 
-        limit = max_upload_bytes()
         declared = dict(scope.get("headers") or []).get(b"content-length")
         if declared is not None:
             try:

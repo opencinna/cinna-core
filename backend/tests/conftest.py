@@ -87,6 +87,20 @@ def artifact_storage_dir(tmp_path_factory: pytest.TempPathFactory, monkeypatch: 
 
 
 @pytest.fixture(autouse=True)
+def user_message_storage_dir(
+    tmp_path_factory: pytest.TempPathFactory, monkeypatch: pytest.MonkeyPatch
+):
+    """No test writes into the real ``USER_MESSAGE_STORAGE_DIR`` bind mount.
+
+    Suite-wide because deleting a user, in any domain, touches message files.
+    Yields the per-test root.
+    """
+    root = tmp_path_factory.mktemp("user_messages")
+    monkeypatch.setattr(settings, "USER_MESSAGE_STORAGE_DIR", str(root))
+    yield root
+
+
+@pytest.fixture(autouse=True)
 def block_llm_provider() -> Generator[None, None, None]:
     """No test may reach a real LLM provider through the routing classifier.
 
