@@ -31,6 +31,7 @@ router = APIRouter(tags=["agent-plugin-mcp"], include_in_schema=False)
 _REFUSED = {"X-Cinna-Plugin-Mcp": "refused", "Cache-Control": "no-store"}
 _LAST_WORDS_SECONDS = 5.0
 _SEND_DEADLINE_SECONDS = 60.0
+_SEND_CHUNK_BYTES = 64 * 1024
 
 
 @router.api_route(
@@ -131,7 +132,17 @@ class _BufferedAnswer(Response):
         outcome: Any = "gone"
         try:
             with anyio.move_on_after(_SEND_DEADLINE_SECONDS) as scope_:
-                await super().__call__(scope, receive, send)
+                await send(
+                    {
+                        "type": "http.response.start",
+                        "status": self.status_code,
+                        "headers": self.raw_headers,
+                    }
+                )
+                for start in range(0, len(self.body), _SEND_CHUNK_BYTES):
+                    part = self.body[start : start + _SEND_CHUNK_BYTES]
+                    await send(_body(part, more=True))
+                await send(_body(b"", more=False))
             if not scope_.cancelled_caught:
                 outcome = self.status_code
         finally:
@@ -156,23 +167,28 @@ class _StreamedAnswer(Response):
         exchange = self._exchange
         outcome: Any = "gone"
         try:
-            await send(
-                {
-                    "type": "http.response.start",
-                    "status": self.status_code,
-                    "headers": self.raw_headers,
-                }
-            )
             last = b""
+            started = False
             outcome = self.status_code
             try:
+                await exchange.deliver(
+                    send(
+                        {
+                            "type": "http.response.start",
+                            "status": self.status_code,
+                            "headers": self.raw_headers,
+                        }
+                    )
+                )
+                started = True
                 while (chunk := await exchange.next_chunk()) is not None:
                     await exchange.deliver(send(_body(chunk, more=True)))
             except ExchangeCut:
                 outcome = f"{self.status_code} cut"
                 last = CUT_COMMENT
-            with anyio.move_on_after(_LAST_WORDS_SECONDS):
-                await send(_body(last, more=False))
+            if started:
+                with anyio.move_on_after(_LAST_WORDS_SECONDS):
+                    await send(_body(last, more=False))
         finally:
             exchange.log(outcome)
             await exchange.close()

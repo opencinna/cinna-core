@@ -58,6 +58,8 @@ TOTAL_SECONDS = 30 * 60.0
 MAX_OPEN_PER_ENVIRONMENT = 20
 #: Of all answers that aren't streams, held in memory at once, in this process.
 MAX_BUFFERED_BYTES = 100 * 1024 * 1024
+#: The share of it that one environment may hold.
+MAX_BUFFERED_BYTES_PER_ENVIRONMENT = 40 * 1024 * 1024
 #: An answer that isn't a stream must be whole by then.
 ANSWER_SECONDS = 120.0
 #: How often what is open is checked again as a whole.
@@ -95,6 +97,7 @@ _GATE_MESSAGES = {
 # loop touches these.
 _open: Counter[tuple[uuid.UUID, bool]] = Counter()
 _buffered_bytes = 0
+_buffered_by_environment: Counter[uuid.UUID] = Counter()
 
 
 class ProxyRefusal(Exception):
@@ -342,6 +345,9 @@ class PluginMcpExchange:
     def _return_buffered(self) -> None:
         global _buffered_bytes
         _buffered_bytes -= self._buffered
+        _buffered_by_environment[self._target.environment_id] -= self._buffered
+        if _buffered_by_environment[self._target.environment_id] <= 0:
+            del _buffered_by_environment[self._target.environment_id]
         self._buffered = 0
 
     def _hung_up(self, waiting: asyncio.Future[None]) -> None:
@@ -399,9 +405,15 @@ class PluginMcpExchange:
             if size > MAX_ANSWER_BYTES:
                 logger.info("plugin mcp: the answer is too large")
                 raise ProxyRefusal(502, "unreachable", _UNREACHABLE)
-            if _buffered_bytes + len(chunk) > MAX_BUFFERED_BYTES:
+            environment_id = self._target.environment_id
+            if (
+                _buffered_bytes + len(chunk) > MAX_BUFFERED_BYTES
+                or _buffered_by_environment[environment_id] + len(chunk)
+                > MAX_BUFFERED_BYTES_PER_ENVIRONMENT
+            ):
                 raise ProxyRefusal(429, "busy", _BUSY)
             _buffered_bytes += len(chunk)
+            _buffered_by_environment[environment_id] += len(chunk)
             self._buffered += len(chunk)
             chunks.append(chunk)
         return b"".join(chunks)

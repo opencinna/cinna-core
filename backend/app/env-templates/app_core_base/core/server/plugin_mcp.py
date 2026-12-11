@@ -16,6 +16,7 @@ import json
 import logging
 import os
 import re
+import threading
 import time
 import uuid
 from collections.abc import AsyncIterator, Awaitable, Iterator
@@ -65,6 +66,8 @@ _TOO_LARGE = "That request is too large for this server."
 
 # "<marketplace>/<plugin>" → server → {"mode", "link_id"}; None: not read yet.
 _servers: dict[str, dict[str, dict[str, str]]] | None = None
+# Staging runs in a thread, reading in the loop.
+_servers_lock = threading.Lock()
 # The engine was told that a server has no tools, and may remember it.
 # ``_answered_empty``: Cinna says the server is closed to this run. The other
 # refusals (Cinna not reached, a sign-in gone, too busy) may pass in a moment,
@@ -90,7 +93,8 @@ def store(entries: list[dict]) -> None:
         servers = _valid_servers(entry.get("mcp"))
         if servers and not entry.get("disabled"):
             built[_key(entry.get("marketplace_name"), entry.get("plugin_name"))] = servers
-    _servers = built
+    with _servers_lock:
+        _servers = built
     try:
         if built:
             STATE_FILE.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -117,18 +121,21 @@ def _mode_of(link_id: str, server: str) -> Mode | None:
 
 def _load() -> dict[str, dict[str, dict[str, str]]]:
     global _servers
-    if _servers is None:
-        loaded: dict[str, dict[str, dict[str, str]]] = {}
-        try:
-            stored = json.loads(STATE_FILE.read_text(encoding="utf-8"))
-            loaded = {key: _valid_servers(value) for key, value in stored.items()}
-        except FileNotFoundError:
-            pass
-        except (OSError, ValueError, AttributeError) as exc:
-            logger.warning("Could not read the plugins' MCP servers: %s", exc)
-            loaded = {}
-        _servers = loaded
-    return _servers
+    with _servers_lock:
+        if _servers is None:
+            _servers = _read_servers()
+        return _servers
+
+
+def _read_servers() -> dict[str, dict[str, dict[str, str]]]:
+    try:
+        stored = json.loads(STATE_FILE.read_text(encoding="utf-8"))
+        return {key: _valid_servers(value) for key, value in stored.items()}
+    except FileNotFoundError:
+        pass
+    except (OSError, ValueError, AttributeError) as exc:
+        logger.warning("Could not read the plugins' MCP servers: %s", exc)
+    return {}
 
 
 def _key(marketplace_name: Any, plugin_name: Any) -> str:

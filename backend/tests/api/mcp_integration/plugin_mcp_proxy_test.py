@@ -936,6 +936,85 @@ def test_buffered_answers_have_a_budget_for_all(
     asyncio.run(scenario())
 
 
+def test_one_environment_cannot_fill_the_budget_of_all(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    w = world
+    monkeypatch.setattr(plugin_mcp_proxy, "MAX_BUFFERED_BYTES_PER_ENVIRONMENT", 1000)
+
+    async def scenario() -> None:
+        with w.owner_runs():
+            slow = Server()
+            w.serve(lambda _: httpx.Response(200, stream=slow))
+            first = Call(w)
+            slow.say(b"x" * 600)
+            await first.until(lambda: plugin_mcp_proxy._buffered_bytes == 600)
+            fast = Server()
+            w.serve(lambda _: httpx.Response(200, stream=fast))
+            second = Call(w)
+            fast.say(b"y" * 600)
+            await second.end()
+            assert second.status == 429 and json.loads(second.body)["code"] == "busy"
+            slow.say(None)
+            await first.end()
+            assert first.status == 200
+            assert plugin_mcp_proxy._buffered_bytes == 0
+            assert not plugin_mcp_proxy._buffered_by_environment
+
+    asyncio.run(scenario())
+
+
+def test_a_whole_answer_is_sent_in_parts_and_the_first_is_under_the_deadline(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from app.api.routes import plugin_mcp_proxy as route
+
+    w = world
+
+    def exchange_of() -> Any:
+        target = plugin_mcp_proxy.ProxyTarget(
+            agent_id=uuid.UUID(w.agent_id),
+            owner_id=uuid.UUID(w.owner["id"]),
+            environment_id=uuid.uuid4(),
+            link_id=uuid.UUID(w.link_id),
+            server="acme",
+            url=URL,
+        )
+        exchange = plugin_mcp_proxy.PluginMcpExchange(target, "GET")
+        exchange.status_code = 200
+        return exchange
+
+    async def receive() -> dict:
+        return {"type": "http.disconnect"}
+
+    async def scenario() -> None:
+        sent: list[dict] = []
+
+        async def send(message: dict) -> None:
+            sent.append(message)
+
+        content = b"x" * (route._SEND_CHUNK_BYTES * 2 + 5)
+        await route._BufferedAnswer(exchange_of(), content)({"type": "http"}, receive, send)
+        bodies = [m for m in sent if m["type"] == "http.response.body"]
+        assert b"".join(m["body"] for m in bodies) == content
+        assert all(len(m["body"]) <= route._SEND_CHUNK_BYTES for m in bodies)
+        assert [m["more_body"] for m in bodies][-1] is False
+        assert len(bodies) > 2
+
+        # A stream whose first send never returns is still ended.
+        monkeypatch.setattr(plugin_mcp_proxy, "TOTAL_SECONDS", 0.05)
+        monkeypatch.setattr(route, "_LAST_WORDS_SECONDS", 0.05)
+
+        async def stuck(message: dict) -> None:
+            await asyncio.sleep(60)
+
+        answer = route._StreamedAnswer(exchange_of())
+        await asyncio.wait_for(answer({"type": "http"}, receive, stuck), 5)
+        assert not plugin_mcp_proxy._open
+
+    asyncio.run(scenario())
+
+
 def test_an_answer_that_trickles_is_cut_off(
     world: World, monkeypatch: pytest.MonkeyPatch
 ) -> None:

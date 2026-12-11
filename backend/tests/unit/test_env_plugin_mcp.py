@@ -1280,3 +1280,40 @@ def test_the_servers_are_not_published_before_they_are_complete(
     monkeypatch.setattr(plugin_mcp, "_servers", None)
     plugin_mcp._load()
     assert seen == [None]
+
+
+def test_staging_is_not_overwritten_by_a_read_that_started_before_it(
+    run_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import threading
+
+    import json
+    from types import SimpleNamespace
+
+    run_dir.mkdir(parents=True)
+    plugin_mcp.STATE_FILE.write_text("{}")
+    reading = threading.Event()
+    go = threading.Event()
+
+    def slow_loads(text: str) -> object:
+        loaded = json.loads(text)
+        reading.set()
+        go.wait(2)
+        return loaded
+
+    monkeypatch.setattr(
+        plugin_mcp, "json", SimpleNamespace(loads=slow_loads, dumps=json.dumps)
+    )
+    loader = threading.Thread(target=plugin_mcp._load)
+    loader.start()
+    assert reading.wait(2)
+    storer = threading.Thread(
+        target=lambda: plugin_mcp.store(
+            [{"marketplace_name": "market", "plugin_name": "demo", "mcp": {"acme": PROXY}}]
+        )
+    )
+    storer.start()
+    go.set()
+    loader.join(5)
+    storer.join(5)
+    assert plugin_mcp._servers == {"market/demo": {"acme": PROXY}}
