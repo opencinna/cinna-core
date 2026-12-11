@@ -18,12 +18,6 @@ from sqlmodel import Session as DBSession
 
 from app.core.config import settings
 from app.models.users.user import User
-from app.utils import (
-    EmailData,
-    create_task_with_error_logging,
-    render_email_template,
-    send_email,
-)
 from app.services.notifications.notification_catalog import (
     NOTIFICATION_CATALOG,
     DeliveryMode,
@@ -32,22 +26,29 @@ from app.services.notifications.notification_catalog import (
 from app.services.notifications.notification_setting_service import (
     NotificationSettingService,
 )
+from app.utils import (
+    EmailData,
+    create_task_with_error_logging,
+    render_email_template,
+    send_email,
+)
 
 logger = logging.getLogger(__name__)
 
 # ── Throttle configuration (best-effort, in-memory, process-local) ──────────
 # Dedup suppresses repeated notifications for the same (type, dedup-value)
-# within DEDUP_TTL_SECONDS. The per-user rate cap limits total notifications
-# per user within RATE_WINDOW_SECONDS. State resets on restart (documented as
+# within DEDUP_TTL_SECONDS. The rate cap limits the notifications of one throttle
+# bucket per user within RATE_WINDOW_SECONDS. State resets on restart (documented as
 # acceptable — at worst one extra email shortly after a deploy).
 DEDUP_TTL_SECONDS = 30 * 60  # 30 minutes
 RATE_WINDOW_SECONDS = 15 * 60  # 15 minutes
-MAX_PER_WINDOW = 5  # max notifications per user per window
+MAX_PER_WINDOW = 5  # max notifications per user and bucket per window
 
 # Maps a dedup key -> last-sent monotonic timestamp.
 _dedup_seen: dict[tuple[str, str], float] = {}
-# Maps a user id -> deque of recent send monotonic timestamps within the window.
-_user_window: dict[UUID, deque[float]] = {}
+# Maps (user id, throttle bucket) -> deque of recent send monotonic timestamps
+# within the window.
+_user_window: dict[tuple[UUID, str], deque[float]] = {}
 _throttle_lock = Lock()
 
 # Tracks whether the "emails disabled" warning has already been logged, to
@@ -76,56 +77,15 @@ class SystemNotificationService:
         """
         send_coro = None
         try:
-            meta = NOTIFICATION_CATALOG.get(notification_type)
-            if meta is None:
-                logger.warning(
-                    f"Unknown notification type {notification_type!r}; skipping"
-                )
-                return
-            if meta.delivery is DeliveryMode.DIGEST:
-                logger.warning(
-                    f"notify() refused {notification_type!r}: digest-mode types "
-                    "go through enqueue()"
-                )
-                return
-
-            if not settings.emails_enabled:
-                SystemNotificationService.log_emails_disabled_once()
-                return
-
-            user = db_session.get(User, user_id)
-            if not user or not user.is_active or not user.email:
-                return
-
-            # Outbound-email gate (anti-abuse): unconfirmed users do not
-            # receive system notifications. This single choke point covers
-            # every current and future notification type.
-            from app.services.users.email_confirmation_service import (
-                EmailConfirmationService,
+            prepared = SystemNotificationService.prepare(
+                db_session,
+                user_id=user_id,
+                notification_type=notification_type,
+                context=context,
             )
-            if not EmailConfirmationService.is_outbound_email_allowed(user):
+            if prepared is None:
                 return
-
-            if not NotificationSettingService.is_email_enabled(
-                db_session, user_id, notification_type
-            ):
-                return
-
-            if not SystemNotificationService._should_send(
-                notification_type, context, user_id
-            ):
-                return
-
-            # Defensively truncate any error text before rendering.
-            render_context = SystemNotificationService._sanitize_context(context)
-
-            subject = meta.subject(render_context)
-            html = render_email_template(
-                template_name=meta.email_template, context=render_context
-            )
-            email_data = EmailData(html_content=html, subject=subject)
-            recipient = user.email
-
+            recipient, email_data = prepared
             send_coro = SystemNotificationService._async_send(
                 recipient, email_data
             )
@@ -142,6 +102,100 @@ class SystemNotificationService:
         except Exception as e:
             # The scheduler raised before taking the coroutine: close it, or
             # it warns "never awaited" at GC.
+            if send_coro is not None:
+                send_coro.close()
+            logger.error(
+                f"Failed to dispatch {notification_type} notification "
+                f"for user {user_id}: {e}",
+                exc_info=True,
+            )
+
+    @staticmethod
+    def prepare(
+        db_session: DBSession,
+        *,
+        user_id: UUID,
+        notification_type: NotificationType,
+        context: dict,
+    ) -> tuple[str, EmailData] | None:
+        """Run every guard and render the email; ``None`` when nothing is sent.
+
+        Synchronous (database reads, template render): call it from a worker
+        thread when on the event loop. May raise; ``notify`` isolates that.
+        """
+        meta = NOTIFICATION_CATALOG.get(notification_type)
+        if meta is None:
+            logger.warning(
+                f"Unknown notification type {notification_type!r}; skipping"
+            )
+            return None
+        if meta.delivery is DeliveryMode.DIGEST:
+            logger.warning(
+                f"notify() refused {notification_type!r}: digest-mode types "
+                "go through enqueue()"
+            )
+            return None
+
+        if not settings.emails_enabled:
+            SystemNotificationService.log_emails_disabled_once()
+            return None
+
+        user = db_session.get(User, user_id)
+        if not user or not user.is_active or not user.email:
+            return None
+
+        # Outbound-email gate (anti-abuse): unconfirmed users do not
+        # receive system notifications. This single choke point covers
+        # every current and future notification type.
+        from app.services.users.email_confirmation_service import (
+            EmailConfirmationService,
+        )
+        if not EmailConfirmationService.is_outbound_email_allowed(user):
+            return None
+
+        if not NotificationSettingService.is_email_enabled(
+            db_session, user_id, notification_type
+        ):
+            return None
+
+        if not SystemNotificationService._should_send(
+            notification_type, context, user_id
+        ):
+            return None
+
+        # Defensively truncate any error text before rendering.
+        render_context = SystemNotificationService._sanitize_context(context)
+
+        subject = meta.subject(render_context)
+        html = render_email_template(
+            template_name=meta.email_template, context=render_context
+        )
+        return user.email, EmailData(html_content=html, subject=subject)
+
+    @staticmethod
+    def schedule_send(
+        *,
+        user_id: UUID,
+        notification_type: NotificationType,
+        context: dict,
+        recipient: str,
+        email_data: EmailData,
+    ) -> None:
+        """Hand a prepared email to the scheduler (event loop thread). Never raises."""
+        send_coro = None
+        try:
+            send_coro = SystemNotificationService._async_send(
+                recipient, email_data
+            )
+            create_task_with_error_logging(
+                send_coro,
+                task_name=f"notification_{notification_type.value}",
+            )
+            send_coro = None
+            SystemNotificationService._mark_sent(
+                notification_type, context, user_id
+            )
+        except Exception as e:
             if send_coro is not None:
                 send_coro.close()
             logger.error(
@@ -209,7 +263,7 @@ class SystemNotificationService:
     def _should_send(
         notification_type: NotificationType, context: dict, user_id: UUID
     ) -> bool:
-        """Throttle gate: per-(type, dedup) dedup + per-user rate cap.
+        """Throttle gate: per-(type, dedup) dedup + per-(user, bucket) rate cap.
 
         This only checks; it does not mutate throttle state (that happens in
         ``_mark_sent`` after dispatch is scheduled).
@@ -229,8 +283,8 @@ class SystemNotificationService:
                     if last is not None and (now - last) < DEDUP_TTL_SECONDS:
                         return False
 
-            # Per-user rate cap. The window is already pruned by _prune_locked.
-            window = _user_window.get(user_id)
+            # Rate cap. The window is already pruned by _prune_locked.
+            window = _user_window.get((user_id, meta.throttle_bucket))
             if window and len(window) >= MAX_PER_WINDOW:
                 return False
 
@@ -252,7 +306,9 @@ class SystemNotificationService:
                 if dedup_value is not None:
                     _dedup_seen[(notification_type.value, str(dedup_value))] = now
 
-            window = _user_window.setdefault(user_id, deque())
+            window = _user_window.setdefault(
+                (user_id, meta.throttle_bucket), deque()
+            )
             while window and (now - window[0]) >= RATE_WINDOW_SECONDS:
                 window.popleft()
             window.append(now)
@@ -261,7 +317,7 @@ class SystemNotificationService:
     def _prune_locked(now: float) -> None:
         """Drop expired throttle state. Caller must hold ``_throttle_lock``.
 
-        Removes dedup entries past their TTL and per-user windows whose recent
+        Removes dedup entries past their TTL and rate windows whose recent
         timestamps have all aged out, bounding memory for the process lifetime.
         """
         expired_dedup = [
@@ -272,13 +328,13 @@ class SystemNotificationService:
             del _dedup_seen[key]
 
         empty_windows = []
-        for uid, window in _user_window.items():
+        for key, window in _user_window.items():
             while window and (now - window[0]) >= RATE_WINDOW_SECONDS:
                 window.popleft()
             if not window:
-                empty_windows.append(uid)
-        for uid in empty_windows:
-            _user_window.pop(uid, None)
+                empty_windows.append(key)
+        for key in empty_windows:
+            _user_window.pop(key, None)
 
     @staticmethod
     def log_emails_disabled_once() -> None:

@@ -158,6 +158,12 @@ class EventType:
     # handles. Scheduler-settled rows are seen through the keys list's poll.
     AI_KEY_PROVISIONING_UPDATED = "ai_key_provisioning_updated"
 
+    # User messages — one person's message to another. Sent to one user's room
+    # about that user's own copy. Meta is ``{message_id}`` only: an event must
+    # not carry content, nor tell one side what the other did.
+    USER_MESSAGE_RECEIVED = "user_message_received"
+    USER_MESSAGE_UPDATED = "user_message_updated"
+
     # Catalog — ``catalog.updated`` meta ``{kind, uuid, id, revision_number,
     # head_sha?}`` (``head_sha`` for desktop agents only), sent after a new
     # revision (a desktop agent's accepted share, a cloud bundle publish, a

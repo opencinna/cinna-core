@@ -25,6 +25,7 @@ Topic modules are imported here at module level, so they may import only
 service code is imported inside their function bodies.
 """
 
+import unicodedata
 from collections.abc import Callable
 from dataclasses import dataclass
 from enum import Enum
@@ -59,6 +60,7 @@ class NotificationType(str, Enum):
     PLUGIN_SYNC_FAILED = "plugin_sync_failed"
     ENVIRONMENT_CRITICAL = "environment_critical"
     IMPROVEMENT_REQUESTS = "improvement_requests"
+    USER_MESSAGE = "user_message"
 
 
 @dataclass(frozen=True)
@@ -79,6 +81,10 @@ class NotificationTypeMeta:
     # IMMEDIATE only. Which context key dedups repeats (e.g. "session_id");
     # None disables dedup.
     dedup_scope: str | None = None
+    # IMMEDIATE only. Types sharing a bucket share one per-user rate cap. A
+    # type other people can trigger needs its own, or they could use up the
+    # cap and silence the rest.
+    throttle_bucket: str = "system"
     # DIGEST only. The topic's hooks for the digest sweep.
     digest: DigestTopic | None = None
 
@@ -94,6 +100,23 @@ class NotificationTypeMeta:
                 raise ValueError(
                     f"Digest notification type {self.label!r} needs a DigestTopic"
                 )
+
+
+# Bidi embeddings, overrides and isolates: they reorder the subject on screen.
+_BIDI_CONTROLS = frozenset(
+    chr(c) for c in (*range(0x202A, 0x202F), *range(0x2066, 0x206A))
+)
+
+
+def _subject_text(value: object) -> str:
+    """Another user's text on one line, with no control characters."""
+    return " ".join(
+        "".join(
+            " " if unicodedata.category(char) in ("Cc", "Zl", "Zp") else char
+            for char in str(value)
+            if char not in _BIDI_CONTROLS
+        ).split()
+    )
 
 
 NOTIFICATION_CATALOG: dict[NotificationType, NotificationTypeMeta] = {
@@ -174,5 +197,20 @@ NOTIFICATION_CATALOG: dict[NotificationType, NotificationTypeMeta] = {
             render_section=improvement_digest.render_section,
             subject=improvement_digest.subject,
         ),
+    ),
+    NotificationType.USER_MESSAGE: NotificationTypeMeta(
+        label="Messages",
+        description=(
+            "Email me when another person sends me a message. The email names "
+            "the sender and the title only."
+        ),
+        default_email_enabled=True,
+        email_template="user_message.html",
+        subject=lambda ctx: (
+            f"{settings.PROJECT_NAME} — Message from "
+            f"{_subject_text(ctx['sender_name'])}: {_subject_text(ctx['title'])}"
+        ),
+        dedup_scope="message_id",
+        throttle_bucket="user_message",
     ),
 }

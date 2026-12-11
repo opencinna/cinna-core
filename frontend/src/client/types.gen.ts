@@ -3817,6 +3817,11 @@ export type Body_tasks_upload_task_attachment = {
     file: (Blob | File);
 };
 
+export type Body_user_messages_send_user_message = {
+    payload: string;
+    files?: (Array<((Blob | File))> | null);
+};
+
 export type BrandThemeAssetRef = {
     url: string;
     type: string;
@@ -11168,6 +11173,85 @@ export type UserLocaleDefaults = {
     locale?: (string | null);
 };
 
+export type UserMessageFilePublic = {
+    id: string;
+    name: string;
+    size: number;
+    mime_type: string;
+};
+
+/**
+ * A message as its caller sees it, without the body.
+ */
+export type UserMessageListItem = {
+    id: string;
+    thread_id: string;
+    reply_to?: (string | null);
+    sender?: (UserMessageParticipant | null);
+    recipient?: (UserMessageParticipant | null);
+    title: string;
+    summary: string;
+    files?: Array<UserMessageFilePublic>;
+    created_at: string;
+    updated_at: string;
+    read_at?: (string | null);
+    handled_at?: (string | null);
+    archived?: boolean;
+};
+
+export type UserMessageMutePublic = {
+    user: UserMessageParticipant;
+    created_at: string;
+};
+
+export type UserMessageMutesPublic = {
+    data: Array<UserMessageMutePublic>;
+    count: number;
+};
+
+export type UserMessageParticipant = {
+    id: string;
+    name: string;
+    email: string;
+};
+
+export type UserMessagePublic = {
+    id: string;
+    thread_id: string;
+    reply_to?: (string | null);
+    sender?: (UserMessageParticipant | null);
+    recipient?: (UserMessageParticipant | null);
+    title: string;
+    summary: string;
+    files?: Array<UserMessageFilePublic>;
+    created_at: string;
+    updated_at: string;
+    read_at?: (string | null);
+    handled_at?: (string | null);
+    archived?: boolean;
+    body: string;
+};
+
+export type UserMessagesPublic = {
+    data: Array<UserMessageListItem>;
+    count: number;
+    waiting_count: number;
+};
+
+export type UserMessageThreadPublic = {
+    data: Array<UserMessagePublic>;
+    count: number;
+};
+
+/**
+ * The caller's side only. ``read`` and ``handled`` cannot be taken back.
+ */
+export type UserMessageUpdate = {
+    read?: (true | null);
+    handled?: (true | null);
+    archived?: (boolean | null);
+};
+
 export type UserNotificationSettingUpdate = {
     email_enabled: boolean;
 };
@@ -16788,6 +16872,68 @@ export type UserGroupsSearchUserGroupsData = {
 };
 
 export type UserGroupsSearchUserGroupsResponse = (UserGroupsSearchPublic);
+
+export type UserMessagesSendUserMessageData = {
+    formData: Body_user_messages_send_user_message;
+};
+
+export type UserMessagesSendUserMessageResponse = (UserMessagePublic);
+
+export type UserMessagesListUserMessagesData = {
+    box?: 'inbox' | 'sent' | 'archived';
+    limit?: number;
+    skip?: (number | null);
+    updatedSince?: (string | null);
+    updatedSinceId?: (string | null);
+};
+
+export type UserMessagesListUserMessagesResponse = (UserMessagesPublic);
+
+export type UserMessagesListUserMessageMutesResponse = (UserMessageMutesPublic);
+
+export type UserMessagesMuteUserData = {
+    userId: string;
+};
+
+export type UserMessagesMuteUserResponse = (Message);
+
+export type UserMessagesUnmuteUserData = {
+    userId: string;
+};
+
+export type UserMessagesUnmuteUserResponse = (Message);
+
+export type UserMessagesGetUserMessageThreadData = {
+    threadId: string;
+};
+
+export type UserMessagesGetUserMessageThreadResponse = (UserMessageThreadPublic);
+
+export type UserMessagesGetUserMessageData = {
+    messageId: string;
+};
+
+export type UserMessagesGetUserMessageResponse = (UserMessagePublic);
+
+export type UserMessagesUpdateUserMessageData = {
+    messageId: string;
+    requestBody: UserMessageUpdate;
+};
+
+export type UserMessagesUpdateUserMessageResponse = (UserMessagePublic);
+
+export type UserMessagesDeleteUserMessageData = {
+    messageId: string;
+};
+
+export type UserMessagesDeleteUserMessageResponse = (Message);
+
+export type UserMessagesDownloadUserMessageFileData = {
+    fileId: string;
+    messageId: string;
+};
+
+export type UserMessagesDownloadUserMessageFileResponse = (unknown);
 
 export type UsersReadUsersData = {
     limit?: number;

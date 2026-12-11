@@ -85,6 +85,7 @@ Routes marked *Not available via `cinna api`* are refused by the account CLI esc
 | Tasks | [tasks.md](./tasks.md) | 29 |
 | User Channels | [user_channels.md](./user_channels.md) | 3 |
 | User Groups | [user_groups.md](./user_groups.md) | 1 |
+| User Messages | [user_messages.md](./user_messages.md) | 10 |
 | User Workspaces | [user_workspaces.md](./user_workspaces.md) | 5 |
 | Users | [users.md](./users.md) | 27 |
 | Voice Transcription | [voice_transcription.md](./voice_transcription.md) | 4 |

@@ -117,6 +117,9 @@ def cinna_desktop_discovery(session: SessionDep) -> dict:
         # Agent Details API version (GET .../details); a client shows the
         # Details button only when this flag is present.
         "agent_details": 1,
+        # User messages API version; a client hides its messages tools and UI
+        # when this flag is absent.
+        "messages": 1,
         # Canonical web origin, taken from FRONTEND_HOST (may differ from the
         # backend origin above). A share link copied from another origin that
         # serves the same SPA (alias domain, misconfigured/default

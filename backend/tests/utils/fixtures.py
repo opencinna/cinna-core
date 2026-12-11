@@ -85,6 +85,9 @@ CREATE_SESSION_TARGETS_BASE = [
     # recover_interrupted_switches() opens its own session; test_workspace_switch.py
     # runs it directly and it must land on the test transaction.
     "app.services.environments.workspace_switch.create_session",
+    # Sending a user message reads it back for the recipient's email, in a
+    # background task with a session of its own.
+    "app.services.messages.user_message_notifier.create_session",
 ]
 
 CREATE_SESSION_TARGETS_AGENT = CREATE_SESSION_TARGETS_BASE + [

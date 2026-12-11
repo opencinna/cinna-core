@@ -16977,6 +16977,33 @@ export const Body_tasks_upload_task_attachmentSchema = {
     title: 'Body_tasks-upload_task_attachment'
 } as const;
 
+export const Body_user_messages_send_user_messageSchema = {
+    properties: {
+        payload: {
+            type: 'string',
+            title: 'Payload'
+        },
+        files: {
+            anyOf: [
+                {
+                    items: {
+                        type: 'string',
+                        format: 'binary'
+                    },
+                    type: 'array'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Files'
+        }
+    },
+    type: 'object',
+    required: ['payload'],
+    title: 'Body_user-messages-send_user_message'
+} as const;
+
 export const BrandThemeAssetRefSchema = {
     properties: {
         url: {
@@ -47591,6 +47618,387 @@ export const UserLocaleDefaultsSchema = {
 
 Used by \`\`PATCH /users/me/locale-defaults\`\`. \`\`conversation_style\`\` is
 deliberately absent — it is never browser-detected.`
+} as const;
+
+export const UserMessageFilePublicSchema = {
+    properties: {
+        id: {
+            type: 'string',
+            format: 'uuid',
+            title: 'Id'
+        },
+        name: {
+            type: 'string',
+            title: 'Name'
+        },
+        size: {
+            type: 'integer',
+            title: 'Size'
+        },
+        mime_type: {
+            type: 'string',
+            title: 'Mime Type'
+        }
+    },
+    type: 'object',
+    required: ['id', 'name', 'size', 'mime_type'],
+    title: 'UserMessageFilePublic'
+} as const;
+
+export const UserMessageListItemSchema = {
+    properties: {
+        id: {
+            type: 'string',
+            format: 'uuid',
+            title: 'Id'
+        },
+        thread_id: {
+            type: 'string',
+            format: 'uuid',
+            title: 'Thread Id'
+        },
+        reply_to: {
+            anyOf: [
+                {
+                    type: 'string',
+                    format: 'uuid'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Reply To'
+        },
+        sender: {
+            anyOf: [
+                {
+                    '$ref': '#/components/schemas/UserMessageParticipant'
+                },
+                {
+                    type: 'null'
+                }
+            ]
+        },
+        recipient: {
+            anyOf: [
+                {
+                    '$ref': '#/components/schemas/UserMessageParticipant'
+                },
+                {
+                    type: 'null'
+                }
+            ]
+        },
+        title: {
+            type: 'string',
+            title: 'Title'
+        },
+        summary: {
+            type: 'string',
+            title: 'Summary'
+        },
+        files: {
+            items: {
+                '$ref': '#/components/schemas/UserMessageFilePublic'
+            },
+            type: 'array',
+            title: 'Files',
+            default: []
+        },
+        created_at: {
+            type: 'string',
+            format: 'date-time',
+            title: 'Created At'
+        },
+        updated_at: {
+            type: 'string',
+            format: 'date-time',
+            title: 'Updated At'
+        },
+        read_at: {
+            anyOf: [
+                {
+                    type: 'string',
+                    format: 'date-time'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Read At'
+        },
+        handled_at: {
+            anyOf: [
+                {
+                    type: 'string',
+                    format: 'date-time'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Handled At'
+        },
+        archived: {
+            type: 'boolean',
+            title: 'Archived',
+            default: false
+        }
+    },
+    type: 'object',
+    required: ['id', 'thread_id', 'title', 'summary', 'created_at', 'updated_at'],
+    title: 'UserMessageListItem',
+    description: 'A message as its caller sees it, without the body.'
+} as const;
+
+export const UserMessageMutePublicSchema = {
+    properties: {
+        user: {
+            '$ref': '#/components/schemas/UserMessageParticipant'
+        },
+        created_at: {
+            type: 'string',
+            format: 'date-time',
+            title: 'Created At'
+        }
+    },
+    type: 'object',
+    required: ['user', 'created_at'],
+    title: 'UserMessageMutePublic'
+} as const;
+
+export const UserMessageMutesPublicSchema = {
+    properties: {
+        data: {
+            items: {
+                '$ref': '#/components/schemas/UserMessageMutePublic'
+            },
+            type: 'array',
+            title: 'Data'
+        },
+        count: {
+            type: 'integer',
+            title: 'Count'
+        }
+    },
+    type: 'object',
+    required: ['data', 'count'],
+    title: 'UserMessageMutesPublic'
+} as const;
+
+export const UserMessageParticipantSchema = {
+    properties: {
+        id: {
+            type: 'string',
+            format: 'uuid',
+            title: 'Id'
+        },
+        name: {
+            type: 'string',
+            title: 'Name'
+        },
+        email: {
+            type: 'string',
+            title: 'Email'
+        }
+    },
+    type: 'object',
+    required: ['id', 'name', 'email'],
+    title: 'UserMessageParticipant'
+} as const;
+
+export const UserMessagePublicSchema = {
+    properties: {
+        id: {
+            type: 'string',
+            format: 'uuid',
+            title: 'Id'
+        },
+        thread_id: {
+            type: 'string',
+            format: 'uuid',
+            title: 'Thread Id'
+        },
+        reply_to: {
+            anyOf: [
+                {
+                    type: 'string',
+                    format: 'uuid'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Reply To'
+        },
+        sender: {
+            anyOf: [
+                {
+                    '$ref': '#/components/schemas/UserMessageParticipant'
+                },
+                {
+                    type: 'null'
+                }
+            ]
+        },
+        recipient: {
+            anyOf: [
+                {
+                    '$ref': '#/components/schemas/UserMessageParticipant'
+                },
+                {
+                    type: 'null'
+                }
+            ]
+        },
+        title: {
+            type: 'string',
+            title: 'Title'
+        },
+        summary: {
+            type: 'string',
+            title: 'Summary'
+        },
+        files: {
+            items: {
+                '$ref': '#/components/schemas/UserMessageFilePublic'
+            },
+            type: 'array',
+            title: 'Files',
+            default: []
+        },
+        created_at: {
+            type: 'string',
+            format: 'date-time',
+            title: 'Created At'
+        },
+        updated_at: {
+            type: 'string',
+            format: 'date-time',
+            title: 'Updated At'
+        },
+        read_at: {
+            anyOf: [
+                {
+                    type: 'string',
+                    format: 'date-time'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Read At'
+        },
+        handled_at: {
+            anyOf: [
+                {
+                    type: 'string',
+                    format: 'date-time'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Handled At'
+        },
+        archived: {
+            type: 'boolean',
+            title: 'Archived',
+            default: false
+        },
+        body: {
+            type: 'string',
+            title: 'Body'
+        }
+    },
+    type: 'object',
+    required: ['id', 'thread_id', 'title', 'summary', 'created_at', 'updated_at', 'body'],
+    title: 'UserMessagePublic'
+} as const;
+
+export const UserMessageThreadPublicSchema = {
+    properties: {
+        data: {
+            items: {
+                '$ref': '#/components/schemas/UserMessagePublic'
+            },
+            type: 'array',
+            title: 'Data'
+        },
+        count: {
+            type: 'integer',
+            title: 'Count'
+        }
+    },
+    type: 'object',
+    required: ['data', 'count'],
+    title: 'UserMessageThreadPublic'
+} as const;
+
+export const UserMessageUpdateSchema = {
+    properties: {
+        read: {
+            anyOf: [
+                {
+                    type: 'boolean',
+                    const: true
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Read'
+        },
+        handled: {
+            anyOf: [
+                {
+                    type: 'boolean',
+                    const: true
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Handled'
+        },
+        archived: {
+            anyOf: [
+                {
+                    type: 'boolean'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Archived'
+        }
+    },
+    type: 'object',
+    title: 'UserMessageUpdate',
+    description: "The caller's side only. ``read`` and ``handled`` cannot be taken back."
+} as const;
+
+export const UserMessagesPublicSchema = {
+    properties: {
+        data: {
+            items: {
+                '$ref': '#/components/schemas/UserMessageListItem'
+            },
+            type: 'array',
+            title: 'Data'
+        },
+        count: {
+            type: 'integer',
+            title: 'Count'
+        },
+        waiting_count: {
+            type: 'integer',
+            title: 'Waiting Count'
+        }
+    },
+    type: 'object',
+    required: ['data', 'count', 'waiting_count'],
+    title: 'UserMessagesPublic'
 } as const;
 
 export const UserNotificationSettingUpdateSchema = {
