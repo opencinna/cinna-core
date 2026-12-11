@@ -64,3 +64,6 @@ docs/plans/
 
 # Maintainer's local agent-running rules (imported by AGENTS.md when present)
 .claude/RUNNING_RULES.md
+
+# Local log file
+/cinna.log
