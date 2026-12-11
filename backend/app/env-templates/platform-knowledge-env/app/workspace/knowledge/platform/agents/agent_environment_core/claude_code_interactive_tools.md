@@ -70,7 +70,8 @@ less visible in practice since plan-mode workflows are a smaller slice of usage.
   normal follow-up chat message — this **already** matches the design intent described for
   OpenCode's `/reply` relay (next message = the answer), just without an engine-specific
   relay step, since a fresh Claude Code CLI process is spawned per chat message regardless.
-- **Every other tool → deny by default, not allow.** The fallback branch explicitly denies
+- **Every other tool → deny by default, not allow.** The one exception is an MCP tool the user
+  approved, when the missing approval is all the CLI asks about (see [Tools Approval](tools_approval_management.md#approval-storage)), never a built-in. The fallback branch explicitly denies
   with a stated reason, rather than blanket-allowing. This matters because *any* tool that
   reaches this callback at all is, by construction, one the CLI decided needs interactive
   approval outside of `allowed_tools`/`permission_mode` — most concretely `ExitPlanMode`,
@@ -85,7 +86,8 @@ without ever entering the control-protocol round trip this callback handles.
 ## Business Rules
 
 - `can_use_tool` is scoped to exactly one tool name (`"AskUserQuestion"`) for the allow-ish
-  (deny-with-instruction) path; every other tool_name is denied by default.
+  (deny-with-instruction) path; a user-approved MCP tool may be allowed, and every other tool_name
+  is denied by default.
 - The fallback deny must **never** become a blanket allow — doing so silently disables
   `ExitPlanMode`'s plan-approval gate and any other current-or-future ask-only tool.
 - The user's answer to `AskUserQuestion` is relayed exclusively via the existing "next chat
