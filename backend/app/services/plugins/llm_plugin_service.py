@@ -78,6 +78,7 @@ from app.services.plugins.marketplace_skill_snapshots import (
     TooLarge,
 )
 from app.services.plugins.plugin_needs import clean_needs, confirmed_bindings
+from app.services.plugins import plugin_mcp_service
 from app.services.plugins.plugin_repositories import declares_repositories
 from app.services.plugins.reserved_mcp_names import reserved_mcp_servers_of
 from app.services.users.ssh_key_service import SSHKeyService
@@ -3284,6 +3285,9 @@ class LLMPluginService:
             container reports ``catalog_revision_missing`` as a per-plugin
             failure rather than the skill silently vanishing (§9).
 
+        An entry whose plugin has MCP servers that Cinna signs in to carries
+        ``mcp``: ``{server: {"mode": "proxy" | "hidden", "link_id"}}``.
+
         Args:
             session: Database session.
             agent_id: Agent ID.
@@ -3298,6 +3302,7 @@ class LLMPluginService:
         links = session.exec(
             select(AgentPluginLink).where(AgentPluginLink.agent_id == agent_id)
         ).all()
+        mcp_servers = plugin_mcp_service.manifest_entries(session, agent_id)
 
         entries: list[dict] = []
         for link in links:
@@ -3420,6 +3425,8 @@ class LLMPluginService:
                 }
 
             if entry:
+                if link.id in mcp_servers:
+                    entry["mcp"] = mcp_servers[link.id]
                 entries.append(entry)
 
         manifest: dict = {"plugins": entries}

@@ -106,3 +106,17 @@ def test_a_server_name_that_would_change_a_url_path_is_refused(name: str) -> Non
     assert entries == [] and len(messages) == 1
     kept = clean_needs({"repositories": [], "mcp": [_server(name), _server("ok")]})
     assert kept is not None and [m["server"] for m in kept["mcp"]] == ["ok"]
+
+
+def test_a_headers_helper_counts_as_headers() -> None:
+    describe = lambda *_: {"transport": "http", "auth": "none"}  # noqa: E731
+    servers = {
+        "a": {"type": "http", "url": "https://a.test/mcp", "headersHelper": "./auth.sh"},
+        "b": {"type": "http", "url": "https://b.test/mcp"},
+    }
+    entries, _ = parse_mcp_needs(
+        [{"server": "a", "description": "a"}, {"server": "b", "description": "b"}],
+        servers,
+        describe,
+    )
+    assert [e["headers"] for e in entries] == [True, False]

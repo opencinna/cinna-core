@@ -231,6 +231,10 @@ When GitHub is on and an enabled plugin of the agent declares a repository, the 
 
 The agent can bypass all of this; the backend's per-request decision is what limits access. Technical details: [tech](agent_environment_core_tech.md#github-for-gh-and-git).
 
+## Plugin MCP servers the owner signed in to
+
+The engine does not talk to such a server directly. A relay in the container passes its requests to Cinna, which adds the owner's token, so the container never holds it. For this the engines load a copy of the plugin from `/run/cinna/plugins` (outside the workspace, not published with a bundle) in which the server is the relay; plugins without such a server load in place. When Cinna refuses, the server looks empty and the turn goes on. Needs a rebuilt environment. Rules: [Agent Plugins](../agent_plugins/agent_plugins.md#mcp-servers-sign-in-once-per-user); technical: [tech](agent_environment_core_tech.md#plugin-mcp-relay).
+
 ## Agent Task MCP Tools
 
 Conversation-mode sessions get the Cinna Task Protocol's `cinna` MCP server: `tasks_targets`, `tasks_list`, `tasks_get`, `tasks_create`, `tasks_update`, `tasks_comment`, `tasks_report`, `tasks_reply` (Claude Code names `mcp__cinna__tasks_*`, OpenCode names `cinna_tasks_*`). All are pre-approved. Building mode sessions get no task tools. Names, descriptions and input schemas are read at runtime from `/app/core/protocols/tasks.schema.json`, installed with the `cinna-tasks` platform skill at every create and rebuild.

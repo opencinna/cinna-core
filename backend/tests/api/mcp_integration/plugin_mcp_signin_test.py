@@ -257,7 +257,7 @@ def test_every_row_of_the_table(
 def test_off(
     client: TestClient, superuser_token_headers: dict[str, str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    assert type(settings).model_fields["PLUGIN_MCP_ENABLED"].default is False
+    assert type(settings).model_fields["PLUGIN_MCP_ENABLED"].default is True
     with fake_mcp(monkeypatch, enabled=False) as mcp:
         mcp.oauth_server(URL, issuer=ISSUER)
         _, h, agent_id, link_id = _setup(client, superuser_token_headers)

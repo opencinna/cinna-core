@@ -202,6 +202,10 @@ Files in `backend/app/env-templates/app_core_base/core/` (core `VERSION` 1.2.0):
 - `server/security/credential_guard.py`: patterns for `gh[opsur]_...` and `github_pat_...` redact GitHub tokens in streamed events.
 - Rollout: the image tag hashes the Dockerfile, so the next start, wake or rebuild builds the image and replaces core. Image pins: [Agent Skills tech](../agent_skills/agent_skills_tech.md).
 
+## Plugin MCP relay
+
+`server/plugin_mcp.py` is a relay on the agent port (`/plugin-mcp/{link_id}/{server}`): it passes an engine's MCP request to the backend (`/agent/plugin-mcp/...`) with the environment token added, so no file in the workspace holds a token. When the backend refuses, it answers as a server with no tools. `server/plugin_staging.py` builds, for each plugin with such a server, a copy in `/run/cinna/plugins/<fingerprint>/<marketplace>/<plugin>/` (outside the workspace, so a published bundle is unchanged) in which the server is the relay, and the engines load that copy; other plugins load in place. A copy is built aside, renamed into place, never changed, and removed 2 hours after last use. Details: [Agent Plugins tech](../agent_plugins/agent_plugins_tech.md). Needs a rebuilt environment image.
+
 ## Frontend Components
 
 No dedicated frontend components - the environment core is a backend/container-side system. Frontend interacts indirectly through:

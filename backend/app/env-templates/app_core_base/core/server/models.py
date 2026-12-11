@@ -227,6 +227,9 @@ class PluginManifestEntry(BaseModel):
     disabled: bool = False
     version: str | None = None
     commit_hash: str | None = None
+    # The plugin's MCP servers that Cinna signs in to (plugin_mcp.py):
+    # server name → {"mode": "proxy" | "hidden", "link_id": …}.
+    mcp: dict[str, Any] | None = None
 
 
 class PluginManifest(BaseModel):

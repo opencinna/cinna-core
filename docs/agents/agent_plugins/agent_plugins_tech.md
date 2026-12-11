@@ -22,6 +22,9 @@
 - `backend/app/services/plugins/plugin_repositories.py` — database-only reading of needs and bindings: `link_needs`, `freeze_needs`, `link_repositories`, `agent_repositories`, `declares_repositories`, `repository_grant`, `standing_of`
 - `backend/app/models/plugins/plugin_mcp_connection.py` — `PluginMcpConnection` (table `plugin_mcp_connection`, migration `a6d1c83e5b27`)
 - `backend/app/services/plugins/plugin_mcp_service.py` — `PluginMcpService` (`managed_url`, `start_sign_in`, `sign_out`, `on_signed_in`), `state_of`, `checklist_rows`, probe refresh; `mcp_enabled()` reads `PLUGIN_MCP_ENABLED`
+- `backend/app/services/plugins/plugin_mcp_proxy.py` — the proxy's rules: `find_target`, `PluginMcpExchange`, `ProxyRefusal`; the owner-run gate (`run_gate`), limits, and the cut of open streams
+- `backend/app/api/routes/plugin_mcp_proxy.py` — `ANY /agent/plugin-mcp/{link_id}/{server}` for environments
+- `backend/app/env-templates/app_core_base/core/server/plugin_mcp.py` — the relay inside the container; `plugin_staging.py` — staged plugin copies
 - `backend/app/services/plugins/plugin_mcp_tokens.py` — `PluginMcpTokenService.get_access` / `replace_refused`: token refresh under a database claim, no connection held while the server is asked
 - `backend/app/services/plugins/plugin_mcp_credentials.py` — `plugin_sign_in_ids()`, `is_plugin_sign_in()`: what every credential list, link, share, sync and sweep asks so the sign-in stays with its owner
 - `backend/app/services/plugins/plugin_needs_errors.py` — `PluginNeedsError(status, code, message)`
@@ -209,7 +212,15 @@ All routes in `backend/app/api/routes/llm_plugins.py`:
 
 ### Plugin MCP sign-in
 
-`plugin_mcp_connection`: `id`, `user_id` (FK CASCADE), `server_url` (exactly as declared), `url_hash` (sha256, unique with `user_id`), `credential_id` (FK `credential`, SET NULL; NULL = signed out), `refresh_claim` / `refresh_claimed_until` (who refreshes the token, until when), `probe` (`unknown|open|oauth|unsupported`; `oauth` is kept), `probed_at`, `error`, timestamps. `state_of(need, sign_in)` is the table of which server is managed: `transport` http with a url, `auth` none or oauth, and `headers` known false; `auth` none is managed only when the probe said `oauth`. Config: `PLUGIN_MCP_ENABLED` (default false). A mismatch with the plan: the sign-in answer also carries `server_host` and `cross_site`.
+`plugin_mcp_connection`: `id`, `user_id` (FK CASCADE), `server_url` (exactly as declared), `url_hash` (sha256, unique with `user_id`), `credential_id` (FK `credential`, SET NULL; NULL = signed out), `refresh_claim` / `refresh_claimed_until` (who refreshes the token, until when), `probe` (`unknown|open|oauth|unsupported`; `oauth` is kept), `probed_at`, `error`, timestamps. `state_of(need, sign_in)` is the table of which server is managed: `transport` http with a url, `auth` none or oauth, and `headers` known false; `auth` none is managed only when the probe said `oauth`. Config: `PLUGIN_MCP_ENABLED` (default true). A mismatch with the plan: the sign-in answer also carries `server_host` and `cross_site`.
+
+#### Plugin MCP proxy
+
+- Route: `GET|POST|DELETE /agent/plugin-mcp/{link_id}/{server}`, hidden from OpenAPI, authenticated by the environment token (`Authorization` + `X-Agent-Env-Id`), no database connection held while an answer streams. A call (POST) needs a run by the owner and nobody else having used the agent; a standing stream (GET) and a session end (DELETE) need only the second. Refusals are `{code, message}` with `X-Cinna-Plugin-Mcp: refused`: 401/404 (token), 403 `unavailable|not_declared|sign_in`, 413 `too_large`, 429 `busy`, 502 `unreachable`, 503 `unavailable`.
+- Limits: request 4 MB, non-stream answer 20 MB, at most 20 open per environment, idle 300 s, total 30 min. Only `accept`, `content-type`, `last-event-id` and `mcp-*` headers go up; `content-type` and `mcp-session-id` come back. A stream Cinna cuts ends with the comment `: cinna-plugin-mcp cut`, which the relay drops and answers for the server.
+- Container: the plugin manifest entry carries `mcp` = server to `{mode, link_id}`; `plugin_mcp.store` keeps it (and `/run/cinna/plugin_mcp.json`, 0600). Mode `proxy` relays to Cinna on `http://127.0.0.1:<AGENT_PORT>/plugin-mcp/{link_id}/{server}` with the environment token added; mode `hidden` answers as an empty server. An empty answer tells the next message to reopen the engine's servers (`take_answered_empty`).
+- Staging: `plugin_staging.staged` copies a plugin that has such a server to `/run/cinna/plugins/<fingerprint>/<marketplace>/<plugin>/`, rewrites its `.mcp.json` and declared MCP files so the server is the relay (or left out), and gives that path to the engines. The fingerprint covers files and rewriting; a copy is built aside and renamed; unused copies are removed after 2 hours. Other plugins load from the workspace.
+- Contract: the `mcp_provider` credentials injected through `user_mcp.json` are a separate path and unchanged.
 
 ## Services & Key Methods
 

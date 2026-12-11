@@ -50,7 +50,13 @@ from .models import (
     CommandStreamRequest,
 )
 from .sdk_manager import sdk_manager
-from . import github_access, repos_file, runtime_manifest, workspace_access
+from . import (
+    github_access,
+    plugin_mcp,
+    repos_file,
+    runtime_manifest,
+    workspace_access,
+)
 from .agent_env_service import AgentEnvService
 from .active_session_manager import active_session_manager
 from .prompt_generator import PromptGenerator
@@ -257,6 +263,17 @@ async def _store_plugin_repos(request: ChatRequest) -> None:
         if env_changed:
             # OpenCode copies the environment when it starts.
             await sdk_manager.stop_opencode_servers()
+
+
+async def _reopen_plugin_mcp(request: ChatRequest) -> None:
+    """Let OpenCode see again the tools of servers that were closed to the last run.
+
+    It keeps its list of tools as long as it runs; Claude Code asks each time.
+    """
+    if not (request.session_state or {}).get("plugin_mcp_open"):
+        return
+    if plugin_mcp.take_answered_empty():
+        sdk_manager.restart_opencode_when_idle()
 
 
 def _build_extra_instructions_block(
@@ -473,6 +490,7 @@ async def chat(request: ChatRequest) -> ChatResponse:
 
     await _store_session_context(request)
     await _store_plugin_repos(request)
+    await _reopen_plugin_mcp(request)
 
     # Assemble one-time extra instructions block (if requested by backend)
     extra_block = _build_extra_instructions_block(
@@ -538,6 +556,7 @@ async def chat_stream(request: ChatRequest):
 
     await _store_session_context(request)
     await _store_plugin_repos(request)
+    await _reopen_plugin_mcp(request)
 
     # Assemble one-time extra instructions block (if requested by backend)
     extra_block = _build_extra_instructions_block(
@@ -989,12 +1008,39 @@ async def update_credentials(credentials: CredentialsUpdate):
         )
 
 
+def _plugin_mcp_signature() -> str:
+    """The servers Cinna signs in to, and how each is open.
+
+    Apart from the plugin set: signing in or out changes it, and that must not
+    stop a turn under way, as a changed plugin does. OpenCode starts afresh
+    when none runs.
+    """
+    try:
+        active = agent_env_service.get_plugins_settings().get("active_plugins") or []
+        return json.dumps(
+            sorted(
+                (
+                    str(p.get("marketplace_name") or ""),
+                    str(p.get("plugin_name") or ""),
+                    plugin_mcp.servers_of(p.get("marketplace_name"), p.get("plugin_name")),
+                )
+                for p in active
+                if isinstance(p, dict)
+            ),
+            sort_keys=True,
+        )
+    except Exception as e:  # noqa: BLE001 — a signature is never worth failing on
+        logger.warning("Could not read plugin settings for change detection: %s", e)
+        return ""
+
+
 def _active_plugin_signature() -> list[tuple]:
     """Identity of the per-mode active plugin set, for change detection.
 
     Deliberately excludes ``allowed_tools`` (which shares ``settings.json`` but
     has no bearing on the OpenCode config) so approving a tool is not mistaken
-    for a plugin change.
+    for a plugin change. Signing in is not one either: see
+    ``_plugin_mcp_signature``.
     """
     # The whole body is guarded, not just the read: settings.json lives in the
     # agent-writable workspace, so a hand-edited entry (a null `path`, say)
@@ -1054,6 +1100,9 @@ async def install_plugins(manifest: PluginManifest) -> PluginsInstallResponse:
     # result statuses alone would report "nothing happened" for an uninstall or
     # a per-mode toggle and "something happened" for neither.
     plugins_before = _active_plugin_signature()
+    mcp_before = _plugin_mcp_signature()
+
+    plugin_mcp.store([entry.model_dump() for entry in manifest.plugins])
 
     try:
         results = agent_env_service.install_plugins(manifest.model_dump())
@@ -1067,6 +1116,8 @@ async def install_plugins(manifest: PluginManifest) -> PluginsInstallResponse:
         )
 
     await asyncio.to_thread(github_access.apply, manifest.github)
+    # Ready the copies the engines load, so the next message doesn't wait for it.
+    await asyncio.to_thread(agent_env_service.get_active_plugins_for_mode, "conversation")
 
     installed = sum(1 for r in results if r.get("status") == "installed")
     failed = sum(1 for r in results if r.get("status") == "failed")
@@ -1086,6 +1137,8 @@ async def install_plugins(manifest: PluginManifest) -> PluginsInstallResponse:
     # must leave a live server alone.
     if installed or failed or _active_plugin_signature() != plugins_before:
         await sdk_manager.stop_opencode_servers()
+    elif _plugin_mcp_signature() != mcp_before:
+        sdk_manager.restart_opencode_when_idle()
 
     return PluginsInstallResponse(
         status="ok",

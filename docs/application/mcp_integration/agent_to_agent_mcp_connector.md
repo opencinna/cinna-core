@@ -71,6 +71,8 @@ There is **no manual token management**. A *connection* between two agents **is*
 
 Unlike every other credential type, `mcp_provider` credentials are **never written to `credentials.json`** in the container. The token cannot be read from `credentials.json`. Instead, the platform collects all linked `mcp_provider` credentials into a per-mode manifest and pushes it into the SDK runtime config (a separate `user_mcp.json` file at `0o600`). This is a deliberate security boundary: the token is only where it must be (the SDK transport layer), not in the general-purpose credential file that any script in the agent workspace can read.
 
+A plugin's MCP server that its owner signed in to is a different path: the sign-in is an `mcp_provider` credential too, but it is never injected into the environment. The engine talks to a relay in the container and Cinna's proxy adds the token (see [Agent Plugins](../../agents/agent_plugins/agent_plugins.md#mcp-servers-sign-in-once-per-user)). The injected `user_mcp.json` path described here is unchanged.
+
 ---
 
 ## Producer Side

@@ -75,6 +75,7 @@ from app.api.routes import (
     oauth_credentials,
     agent_env_credentials,
     agent_github,
+    plugin_mcp_proxy,
     plugin_needs,
     private,
     security_events,
@@ -216,6 +217,7 @@ api_router.include_router(task_protocol_api.router)
 api_router.include_router(task_agent_api.router)
 api_router.include_router(agent_env_credentials.router)
 api_router.include_router(agent_github.router)
+api_router.include_router(plugin_mcp_proxy.router)
 api_router.include_router(task_triggers.router, prefix="/tasks", tags=["task-triggers"])
 api_router.include_router(webhooks.router, prefix="/hooks", tags=["webhooks"])
 api_router.include_router(mail_servers.router)

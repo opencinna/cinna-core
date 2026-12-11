@@ -240,7 +240,10 @@ def parse_mcp_needs(
                 "transport": described["transport"],
                 "url": mcp_public_url(described["transport"], servers[server]),
                 "auth": described["auth"],
-                "headers": bool(servers[server].get("headers")),
+                "headers": bool(
+                    servers[server].get("headers")
+                    or servers[server].get("headersHelper")
+                ),
             }
         )
     return entries, messages

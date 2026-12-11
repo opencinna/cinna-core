@@ -16,7 +16,7 @@ from app.services.sessions.active_streaming_manager import active_streaming_mana
 from app.services.environments.agent_env_connector import agent_env_connector
 from app.services.agents.agent_service import AgentService
 from app.models.mcp.mcp_session_meta import MCPSessionMeta
-from app.services.plugins import plugin_repositories
+from app.services.plugins import plugin_mcp_proxy, plugin_repositories
 from app.services.sessions.session_context_signer import sign_session_context
 from app.services.dashboards import dashboard_context
 from app.services.sessions.stream_heartbeat import (
@@ -514,6 +514,8 @@ class StreamContext(NamedTuple):
     external_session_protocol: str | None = None
     # ``plugin_repositories.turn_payload`` of the agent.
     plugin_repos: dict | None = None
+    # The agent may call its plugins' MCP servers in this turn.
+    plugin_mcp_open: bool = False
 
 
 # Strong references to in-flight cancel-path seals (see
@@ -2438,6 +2440,7 @@ class MessageService:
         previous_result_state = None
         session_context = None
         plugin_repos = None
+        plugin_mcp_open = False
         env_base_url = ""
         env_auth_headers = {}
         env_auth_token = None
@@ -2467,6 +2470,13 @@ class MessageService:
                         type(exc).__name__,
                     )
                     plugin_repos = None
+                try:
+                    plugin_mcp_open = plugin_mcp_proxy.is_open(db, agent)
+                except Exception as exc:  # noqa: BLE001
+                    logger.error(
+                        "Could not tell whether plugin MCP is open (%s)",
+                        type(exc).__name__,
+                    )
 
             # Reset result_state when user sends a new message
             if session_db.result_state is not None:
@@ -2497,6 +2507,7 @@ class MessageService:
             stored_external_session_id=session_metadata.get("external_session_id"),
             external_session_protocol=session_metadata.get("external_session_protocol"),
             plugin_repos=plugin_repos,
+            plugin_mcp_open=plugin_mcp_open,
         )
 
     @staticmethod
@@ -3458,8 +3469,15 @@ class MessageService:
 
         # Build session_state for agent-env
         session_state = None
-        if ctx.previous_result_state or ctx.session_context or ctx.plugin_repos:
+        if (
+            ctx.previous_result_state
+            or ctx.session_context
+            or ctx.plugin_repos
+            or ctx.plugin_mcp_open
+        ):
             session_state = {}
+            if ctx.plugin_mcp_open:
+                session_state["plugin_mcp_open"] = True
             if ctx.plugin_repos:
                 session_state["plugin_repos"] = ctx.plugin_repos
             if ctx.previous_result_state:

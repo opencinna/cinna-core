@@ -20,6 +20,7 @@ from typing import NamedTuple, Optional, Tuple
 from datetime import datetime
 
 from ..agent_token import current_agent_token
+from . import plugin_staging
 from .models import FileNode, FolderSummary, WorkspaceTreeResponse
 
 
@@ -1906,7 +1907,11 @@ class AgentEnvService:
         """
         self.plugins_dir.mkdir(parents=True, exist_ok=True)
 
-        entries = manifest.get("plugins") or []
+        # Who may reach which MCP server isn't for the workspace (plugin_mcp.py).
+        entries = [
+            {key: value for key, value in entry.items() if key != "mcp"}
+            for entry in manifest.get("plugins") or []
+        ]
         allowed_tools = manifest.get("allowed_tools")
 
         # Step 1 — persist the manifest as the SSOT.
@@ -3039,6 +3044,10 @@ class AgentEnvService:
         """
         Get active plugins filtered by mode.
 
+        ``path`` is where an engine loads the plugin from: for a plugin with MCP
+        servers that Cinna signs in to, a copy outside the workspace
+        (plugin_staging.py).
+
         Args:
             mode: "conversation" or "building"
 
@@ -3067,6 +3076,8 @@ class AgentEnvService:
             return True
 
         active_plugins = [p for p in active_plugins if _path_present(p)]
+        # Before the filter: a copy the other mode uses is not a stale one.
+        active_plugins = plugin_staging.staged(active_plugins, self.plugins_dir)
 
         if mode == "conversation":
             return [p for p in active_plugins if p.get("conversation_mode", False)]

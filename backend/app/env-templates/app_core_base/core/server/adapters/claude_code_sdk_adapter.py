@@ -387,7 +387,9 @@ class ClaudeCodeAdapter(BaseSDKAdapter):
 
                 # Load plugins for current mode
                 try:
-                    active_plugins = self.agent_env_service.get_active_plugins_for_mode(mode)
+                    active_plugins = await asyncio.to_thread(
+                        self.agent_env_service.get_active_plugins_for_mode, mode
+                    )
                     plugins = self._loadable_plugins(active_plugins)
                     if plugins:
                         options.plugins = plugins
@@ -446,8 +448,9 @@ class ClaudeCodeAdapter(BaseSDKAdapter):
                     logger.info("Using explicit system_prompt override")
                 else:
                     try:
-                        options.system_prompt = self.prompt_generator.generate_prompt(
-                            mode, session_state=session_state
+                        options.system_prompt = await asyncio.to_thread(
+                            self.prompt_generator.generate_prompt,
+                            mode, session_state=session_state,
                         )
                         logger.info(f"Generated system prompt for mode: {mode}")
                     except ValueError as e:

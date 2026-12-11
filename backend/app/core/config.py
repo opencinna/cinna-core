@@ -191,7 +191,7 @@ class Settings(BaseSettings):
     GITHUB_WEB_URL: str = "https://github.com"
     GITHUB_API_URL: str = "https://api.github.com"
     # Whether agents' owners can sign in to the MCP servers of their plugins.
-    PLUGIN_MCP_ENABLED: bool = False
+    PLUGIN_MCP_ENABLED: bool = True
     ENVIRONMENT: Literal["local", "staging", "production"] = "local"
 
     # Mutagen agent version pinned in env-template Dockerfiles. Exposed via

@@ -304,6 +304,14 @@ class SDKManager:
             logger.info(f"Stopped OpenCode server(s) for mode(s): {stopped}")
         return stopped
 
+    def restart_opencode_when_idle(self) -> None:
+        """Have every OpenCode server relaunch at its next message, once none of
+        its turns runs."""
+        for adapter in self._adapters.values():
+            restart = getattr(adapter, "restart_when_idle", None)
+            if restart is not None:
+                restart()
+
     def get_adapter_info(self, mode: str) -> dict:
         """
         Get information about the adapter configured for a mode.

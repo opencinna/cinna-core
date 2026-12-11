@@ -8,6 +8,7 @@ from fastapi import FastAPI
 from fastapi.routing import APIRoute
 
 from core.agent_token import current_agent_token, export_to_environ, token_required
+from core.server.plugin_mcp import router as plugin_mcp_router
 from core.server.routes import router
 
 # Configure logging
@@ -335,3 +336,4 @@ app = FastAPI(
 
 # Include API routes
 app.include_router(router)
+app.include_router(plugin_mcp_router)

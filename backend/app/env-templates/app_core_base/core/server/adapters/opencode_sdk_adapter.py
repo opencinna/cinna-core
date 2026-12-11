@@ -144,6 +144,8 @@ OPENCODE_CANCEL_GRACE = 10  # seconds
 # fresh database race in its bootstrap (rc 1, "Standalone server exited before
 # reporting readiness"). Spawns are also serialised (see _spawn_lock).
 OPENCODE_SPAWN_RETRIES = 3
+# A question parked this long is taken as left in an abandoned chat.
+ABANDONED_QUESTION_SECONDS = 30 * 60.0
 
 # A config server's tools/list lands just before `session/new` answers, but a
 # prompt sent at once can still miss the server's tools (probed on 2.2.5);
@@ -481,6 +483,14 @@ class _PromptRun:
     streaming: bool = False
     # (JSON-RPC request id, normalized questions) of an open elicitation
     pending_question: Optional[tuple[Any, list[dict]]] = None
+    question_at: float = 0.0  # time.monotonic() when it was parked
+
+
+def _question_holds_restart(run: "_PromptRun") -> bool:
+    """A parked question holds a restart back, unless it is long abandoned."""
+    return run.pending_question is not None and (
+        time.monotonic() - run.question_at < ABANDONED_QUESTION_SECONDS
+    )
 
 
 def _turn_cost(baseline: Optional[float], current: Optional[float]) -> Optional[float]:
@@ -507,6 +517,8 @@ class OpenCodeAdapter(BaseSDKAdapter):
     Each mode (building / conversation) gets its own adapter instance (via
     SDKManager caching) with its own process and runtime dir.
     """
+
+    _turns_under_way = 0
 
     ADAPTER_TYPE = "opencode"
     SUPPORTED_PROVIDERS = [
@@ -544,6 +556,8 @@ class OpenCodeAdapter(BaseSDKAdapter):
         # Set when the skills projection changed while a turn was running; the
         # process restarts at the next turn start that finds it idle.
         self._restart_wanted = False
+        # Turns that have started and not ended, from before the engine starts.
+        self._turns_under_way = 0
 
         self._mode: Optional[str] = None
         self._runtime_dir: Optional[Path] = None
@@ -603,7 +617,9 @@ class OpenCodeAdapter(BaseSDKAdapter):
 
     async def _spawn(self) -> None:
         """Start this mode's engine and complete `initialize` (caller holds _start_lock)."""
-        self._prepare_runtime_dir()
+        # A request for a restart made from here on is for the next start.
+        self._restart_wanted = False
+        await asyncio.to_thread(self._prepare_runtime_dir)
         env = self._process_env()
         self._generation += 1
         generation = self._generation
@@ -722,15 +738,26 @@ class OpenCodeAdapter(BaseSDKAdapter):
             await client.stop(OPENCODE_STOP_TIMEOUT)
             return True
 
-    async def _restart_if_wanted(self) -> None:
-        """Apply a pending skills-change restart when no turn of this mode runs."""
-        if not self._restart_wanted:
+    def restart_when_idle(self) -> None:
+        """Relaunch the engine at the next message that finds no turn running."""
+        self._restart_wanted = True
+
+    async def _restart_if_wanted(self, answering_question: bool = False) -> None:
+        """Apply a pending restart when no other turn of this mode runs.
+
+        Not at the message that answers a parked question, nor while one is
+        parked: a restart would drop it. The calling turn counts as one.
+        """
+        if not self._restart_wanted or answering_question:
             return
-        if any(run.streaming for run in self._runs.values()):
+        if self._turns_under_way > 1 or any(
+            run.streaming or _question_holds_restart(run)
+            for run in self._runs.values()
+        ):
             return
         self._restart_wanted = False
         if await self.stop():
-            logger.info("Restarted opencode acp (%s) after a skills change", self._mode)
+            logger.info("Stopped opencode acp (%s), to start afresh", self._mode)
 
     def _spawn_background(self, coro) -> asyncio.Task:
         """Fire-and-forget with a strong reference until the task completes."""
@@ -1188,6 +1215,7 @@ class OpenCodeAdapter(BaseSDKAdapter):
         registered: list[str] = []
         run: Optional[_PromptRun] = None
         current_id: Optional[str] = session_id
+        self._turns_under_way += 1
         try:
             # 1. Engine process
             self._resolve_mode(mode)
@@ -1195,10 +1223,13 @@ class OpenCodeAdapter(BaseSDKAdapter):
                 # OpenCode keeps its skill index per process; a restart is the
                 # only way to rescan. Deferred while another turn runs.
                 self._restart_wanted = True
-            await self._restart_if_wanted()
-            just_started = await self._ensure_process()
-            if just_started:
-                self._restart_wanted = False
+            earlier = self._runs.get(session_id) if session_id else None
+            await self._restart_if_wanted(
+                earlier is not None
+                and earlier.pending_question is not None
+                and not earlier.streaming
+            )
+            await self._ensure_process()
 
             # 1b. System prompt → AGENTS.md (the config's `instructions`). Written
             #     before session/new or session/load: OpenCode 2 reads the file
@@ -1209,7 +1240,9 @@ class OpenCodeAdapter(BaseSDKAdapter):
                 logger.info("Using explicit system_prompt override")
             else:
                 try:
-                    generated = self.prompt_generator.generate_prompt(mode, session_state=session_state)
+                    generated = await asyncio.to_thread(
+                        self.prompt_generator.generate_prompt, mode, session_state=session_state
+                    )
                     resolved_prompt = generated.get("append", "") if isinstance(generated, dict) else (generated or "")
                     logger.info("Generated %s mode prompt (%d chars)", mode, len(resolved_prompt))
                 except ValueError as exc:
@@ -1352,6 +1385,7 @@ class OpenCodeAdapter(BaseSDKAdapter):
             )
 
         finally:
+            self._turns_under_way -= 1
             if run is not None:
                 run.streaming = False
                 if run.pending_question is None and (run.future is None or run.future.done()):
@@ -1527,6 +1561,7 @@ class OpenCodeAdapter(BaseSDKAdapter):
                 for event in events:
                     yield event
                 run.pending_question = (request_id, questions)
+                run.question_at = time.monotonic()
                 logger.info(
                     "OpenCode question on session %s (request %s) — turn parked; "
                     "the next message answers it", sid, request_id,

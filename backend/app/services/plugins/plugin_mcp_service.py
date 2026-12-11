@@ -2,7 +2,7 @@
 
 Cinna manages a server only when the plugin lists it and it wants a sign-in that
 an agent can't make (``is_managed``). Every other server is left as the plugin
-set it up. Off unless ``PLUGIN_MCP_ENABLED``.
+set it up. ``PLUGIN_MCP_ENABLED`` switches it all off.
 """
 import asyncio
 import json
@@ -169,6 +169,34 @@ def checklist_rows(
                 row.sign_in_host = mcp_oauth_http.display_host(need.url) or None
         rows.append(row)
     return rows, any_managed
+
+
+def manifest_entry(
+    link: AgentPluginLink, sign_ins: dict[str, SignIn]
+) -> dict[str, dict[str, str]]:
+    """What the environment does with one plugin's servers: those Cinna manages,
+    reached through it, or hidden from the agent while nobody is signed in."""
+    found = {}
+    for need in link_servers(link):
+        state = state_of(need, sign_ins.get(need.url or "", SignIn()))
+        if state.managed:
+            mode = "proxy" if state.status == "ready" else "hidden"
+            found[need.server] = {"mode": mode, "link_id": str(link.id)}
+    return found
+
+
+def manifest_entries(
+    session: Session, agent_id: uuid.UUID
+) -> dict[uuid.UUID, dict[str, dict[str, str]]]:
+    """:func:`manifest_entry` of every switched-on plugin that has one, by link."""
+    agent = session.get(Agent, agent_id) if mcp_enabled() else None
+    if agent is None:
+        return {}
+    links = enabled_links(session, agent_id)
+    needs = [need for link in links for need in link_servers(link)]
+    sign_ins = load_sign_ins(session, agent.owner_id, needs)
+    entries = {link.id: manifest_entry(link, sign_ins) for link in links}
+    return {link_id: entry for link_id, entry in entries.items() if entry}
 
 
 # ── Asking a server whether it wants a sign-in ──────────────────────────────

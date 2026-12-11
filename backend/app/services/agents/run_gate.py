@@ -21,6 +21,7 @@ import uuid
 from collections import Counter
 from collections.abc import AsyncGenerator, Callable, Iterator, Sequence
 from contextlib import AbstractContextManager, aclosing, contextmanager, nullcontext
+from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from enum import StrEnum
 
@@ -51,6 +52,15 @@ _started_at = datetime.now(UTC)
 _lock = threading.Lock()
 _owner_runs: Counter[uuid.UUID] = Counter()
 _outsider_runs: Counter[uuid.UUID] = Counter()
+
+
+@dataclass(frozen=True, eq=False)
+class _Watcher:
+    callback: Callable[[], object]
+    needs_owner_run: bool
+
+
+_watchers: dict[uuid.UUID, set[_Watcher]] = {}
 
 
 class RunRefusal(StrEnum):
@@ -85,8 +95,12 @@ def _is_live(runs: Counter[uuid.UUID], agent_id: uuid.UUID) -> bool:
 @contextmanager
 def owner_run(agent_id: uuid.UUID) -> Iterator[None]:
     """The owner is running this agent."""
-    with _lease(_owner_runs, agent_id):
-        yield
+    try:
+        with _lease(_owner_runs, agent_id):
+            yield
+    finally:
+        if not _is_live(_owner_runs, agent_id):
+            _tell_watchers(agent_id, owner_run_ended=True)
 
 
 @contextmanager
@@ -103,6 +117,7 @@ def someone_else_run(agent_id: uuid.UUID) -> Iterator[None]:
     this lease.
     """
     with _lease(_outsider_runs, agent_id):
+        _tell_watchers(agent_id)
         _record_outsider_run(agent_id)
         try:
             yield
@@ -124,6 +139,38 @@ def user_access(
     no token and closes nothing. Anybody else's (a superuser's) closes the gate.
     """
     return nullcontext() if user_id == owner_id else someone_else_run(agent_id)
+
+
+@contextmanager
+def watch(
+    agent_id: uuid.UUID, callback: Callable[[], object], *, needs_owner_run: bool
+) -> Iterator[None]:
+    """Call ``callback`` when the gate closes: somebody else starts a run, or,
+    with ``needs_owner_run``, the owner's last one ends.
+
+    It may be called from any thread, more than once, and must not raise. Enter
+    this before asking :func:`refusal`, so no closing goes unnoticed. It notices
+    what this process starts; :func:`refusal` also reads the record.
+    """
+    watcher = _Watcher(callback, needs_owner_run)
+    with _lock:
+        _watchers.setdefault(agent_id, set()).add(watcher)
+    try:
+        yield
+    finally:
+        with _lock:
+            watchers = _watchers[agent_id]
+            watchers.discard(watcher)
+            if not watchers:
+                del _watchers[agent_id]
+
+
+def _tell_watchers(agent_id: uuid.UUID, *, owner_run_ended: bool = False) -> None:
+    with _lock:
+        watchers = list(_watchers.get(agent_id, ()))
+    for watcher in watchers:
+        if watcher.needs_owner_run or not owner_run_ended:
+            watcher.callback()
 
 
 async def lease_stream(
