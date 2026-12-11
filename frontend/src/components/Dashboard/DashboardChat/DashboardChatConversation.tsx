@@ -116,6 +116,7 @@ export function DashboardChatConversation({
         sessionId: sessionId ?? "",
         offset: 0,
         limit: 100,
+        latest: true,
       }),
     enabled: !!sessionId,
     refetchInterval: streamingNow ? 2000 : undefined,

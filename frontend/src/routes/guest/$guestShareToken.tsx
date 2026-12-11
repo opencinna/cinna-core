@@ -798,7 +798,7 @@ function GuestChatArea({
   } = useQuery({
     queryKey: ["messages", sessionId],
     queryFn: () =>
-      MessagesService.getMessages({ sessionId, offset: 0, limit: 100 }),
+      MessagesService.getMessages({ sessionId, offset: 0, limit: 100, latest: true }),
     enabled: !!sessionId,
     refetchInterval: isSessionStreaming ? 2000 : undefined,
   })

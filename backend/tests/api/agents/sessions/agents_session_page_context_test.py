@@ -313,3 +313,43 @@ def test_session_message_changed_context_sends_diff(
     assert "<page_context>" not in second_payload, (
         "Second message with changed context should NOT include full <page_context> block"
     )
+
+
+# ── GET messages: latest window ────────────────────────────────────────────
+
+
+def test_get_messages_latest_returns_newest_window_ascending(
+    client: TestClient,
+    superuser_token_headers: dict[str, str],
+) -> None:
+    """latest=true returns the newest `limit` messages, still ascending;
+    the default keeps returning the oldest ones."""
+    _, session_id = _setup_agent_and_session(client, superuser_token_headers)
+    stub = StubAgentEnvConnector(response_text="ok")
+    for text in ("first", "second", "third"):
+        _send_message_with_context(
+            client, superuser_token_headers, session_id,
+            content=text, page_context=None, stub_agent_env=stub,
+        )
+
+    url = f"{API}/sessions/{session_id}/messages"
+    all_msgs = client.get(url, headers=superuser_token_headers).json()["data"]
+    assert len(all_msgs) >= 6
+    seqs = [m["sequence_number"] for m in all_msgs]
+
+    oldest = client.get(
+        url, params={"limit": 3}, headers=superuser_token_headers
+    ).json()["data"]
+    assert [m["sequence_number"] for m in oldest] == seqs[:3]
+
+    newest = client.get(
+        url, params={"limit": 3, "latest": True}, headers=superuser_token_headers
+    ).json()["data"]
+    assert [m["sequence_number"] for m in newest] == seqs[-3:]
+
+    shifted = client.get(
+        url,
+        params={"limit": 3, "latest": True, "offset": 1},
+        headers=superuser_token_headers,
+    ).json()["data"]
+    assert [m["sequence_number"] for m in shifted] == seqs[-4:-1]

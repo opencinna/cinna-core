@@ -1111,20 +1111,34 @@ class MessageService:
 
     @staticmethod
     def get_session_messages(
-        session: Session, session_id: UUID, limit: int = 100, offset: int = 0
+        session: Session,
+        session_id: UUID,
+        limit: int = 100,
+        offset: int = 0,
+        latest: bool = False,
     ) -> list["MessagePublic"]:
-        """Get messages for session ordered by sequence with files populated"""
+        """Get messages for session ordered by sequence with files populated.
+
+        With latest=True the newest `limit` messages are returned (offset counted
+        from the newest end), still in ascending order.
+        """
         from app.services.files.file_service import FileService
         from app.models.sessions.session import MessagePublic
 
         statement = (
             select(SessionMessage)
             .where(SessionMessage.session_id == session_id)
-            .order_by(SessionMessage.sequence_number)
+            .order_by(
+                SessionMessage.sequence_number.desc()
+                if latest
+                else SessionMessage.sequence_number
+            )
             .offset(offset)
             .limit(limit)
         )
         db_messages = list(session.exec(statement).all())
+        if latest:
+            db_messages.reverse()
 
         # Convert to MessagePublic and populate files
         messages = []

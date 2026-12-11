@@ -16956,6 +16956,9 @@ export class MessagesService {
      * Get Messages
      * Get session messages.
      *
+     * With latest=true the newest `limit` messages are returned (still in
+     * ascending order); `offset` then counts back from the newest message.
+     *
      * Supports both authenticated users and guest share callers.
      *
      * For messages with tools_needing_approval metadata, filters out tools
@@ -16968,6 +16971,7 @@ export class MessagesService {
      * @param data.sessionId
      * @param data.limit
      * @param data.offset
+     * @param data.latest
      * @returns MessagesPublic Successful Response
      * @throws ApiError
      */
@@ -16980,7 +16984,8 @@ export class MessagesService {
             },
             query: {
                 limit: data.limit,
-                offset: data.offset
+                offset: data.offset,
+                latest: data.latest
             },
             errors: {
                 422: 'Validation Error'

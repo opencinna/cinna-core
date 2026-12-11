@@ -15979,6 +15979,7 @@ export type McpUploadUploadFileToMcpData = {
 export type McpUploadUploadFileToMcpResponse = (unknown);
 
 export type MessagesGetMessagesData = {
+    latest?: boolean;
     limit?: number;
     offset?: number;
     sessionId: string;

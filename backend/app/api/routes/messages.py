@@ -64,9 +64,13 @@ async def get_messages(
     session_id: uuid.UUID,
     limit: int = 100,
     offset: int = 0,
+    latest: bool = False,
 ) -> Any:
     """
     Get session messages.
+
+    With latest=true the newest `limit` messages are returned (still in
+    ascending order); `offset` then counts back from the newest message.
 
     Supports both authenticated users and guest share callers.
 
@@ -85,7 +89,8 @@ async def get_messages(
     _verify_message_access(caller, chat_session, session)
 
     messages = MessageService.get_session_messages(
-        session=session, session_id=session_id, limit=limit, offset=offset
+        session=session, session_id=session_id, limit=limit, offset=offset,
+        latest=latest,
     )
 
     # Get agent's allowed_tools to filter out already-approved tools from messages

@@ -149,7 +149,7 @@ function ChatInterface() {
   const { data: messagesData, isLoading: messagesLoading } = useQuery({
     queryKey: ["messages", sessionId],
     queryFn: () =>
-      MessagesService.getMessages({ sessionId, offset: 0, limit: MESSAGES_LIMIT }),
+      MessagesService.getMessages({ sessionId, offset: 0, limit: MESSAGES_LIMIT, latest: true }),
     enabled: !!sessionId,
     refetchInterval: isSessionStreaming ? 2000 : undefined,
   })
@@ -946,12 +946,7 @@ function ChatInterface() {
         <FinishSetupStrip
           key={sessionId}
           agentId={session.agent_id}
-          // A full page may not reach the session's last message.
-          lastMessage={
-            messages.length < MESSAGES_LIMIT
-              ? messages[messages.length - 1]
-              : undefined
-          }
+          lastMessage={messages[messages.length - 1]}
           isStreaming={isStreaming}
           onSend={handleSendSimpleMessage}
           focusInput={() => messageInputRef.current?.focus()}
