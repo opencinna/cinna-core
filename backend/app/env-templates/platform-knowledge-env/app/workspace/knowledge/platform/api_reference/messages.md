@@ -11,6 +11,7 @@ Auto-generated from OpenAPI spec. Tag: `messages`
 **Query parameters:**
 - `limit`: integer, default: `100`
 - `offset`: integer, default: `0`
+- `latest`: boolean, default: `False`
 
 **Response:** `MessagesPublic`
 

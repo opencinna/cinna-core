@@ -80,6 +80,7 @@ Auto-generated from OpenAPI spec. Tag: `mcp-providers`
 **Request body** (`MCPProviderOAuthCallbackRequest`):
   - `code`: string (required)
   - `state`: string (required)
+  - `iss`: string | null
 
 **Response:** `MCPProviderOAuthCallbackResponse`
 

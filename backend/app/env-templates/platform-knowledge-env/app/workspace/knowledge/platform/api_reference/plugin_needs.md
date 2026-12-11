@@ -28,6 +28,28 @@ Auto-generated from OpenAPI spec. Tag: `plugin-needs`
 
 ---
 
+## POST `/api/v1/agents/{agent_id}/plugin-needs/{link_id}/mcp/{server}/sign-in`
+**Start Plugin Mcp Sign In**
+
+**Path parameters:**
+- `agent_id`: uuid
+- `link_id`: uuid
+- `server`: string
+
+**Response:** `PluginMcpSignInPublic`
+
+---
+
+## DELETE `/api/v1/agents/{agent_id}/plugin-needs/{link_id}/mcp/{server}/sign-in`
+**End Plugin Mcp Sign In**
+
+**Path parameters:**
+- `agent_id`: uuid
+- `link_id`: uuid
+- `server`: string
+
+---
+
 ## POST `/api/v1/agents/{agent_id}/plugin-needs/allow-again`
 **Allow Plugin Sign Ins Again**
 

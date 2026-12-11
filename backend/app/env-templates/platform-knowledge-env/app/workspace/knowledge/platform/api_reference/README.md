@@ -75,7 +75,7 @@ Routes marked *Not available via `cinna api`* are refused by the account CLI esc
 | Mfa | [mfa.md](./mfa.md) | 13 |
 | Notification Settings | [notification_settings.md](./notification_settings.md) | 2 |
 | Oauth Apps | [oauth_apps.md](./oauth_apps.md) | 2 |
-| Plugin Needs | [plugin_needs.md](./plugin_needs.md) | 3 |
+| Plugin Needs | [plugin_needs.md](./plugin_needs.md) | 5 |
 | Server Channels | [server_channels.md](./server_channels.md) | 16 |
 | Server Config | [server_config.md](./server_config.md) | 5 |
 | Sessions | [sessions.md](./sessions.md) | 9 |
