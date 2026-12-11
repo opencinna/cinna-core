@@ -255,6 +255,85 @@ def test_list_repos_returns_every_entry_whatever_its_status(helper, repos_file) 
     assert helper.list_repos() == []
 
 
+# -- cloned, read from disk ----------------------------------------------------
+
+
+@pytest.fixture
+def installed(tmp_path: Path):
+    """The helper copied into an agent folder of its own: ``(module, folder)``."""
+    folder = tmp_path / "agent"
+    (folder / "scripts").mkdir(parents=True)
+    script = folder / "scripts" / "cinna_repos.py"
+    script.write_bytes(SCRIPT.read_bytes())
+    spec = importlib.util.spec_from_file_location("cinna_repos_installed", script)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module, folder.resolve()
+
+
+def _cloned(module) -> list[Any]:
+    listed = [entry["cloned"] for entry in module.list_repos()]
+    assert [module.require_repo("specs")["cloned"]] == listed
+    return listed
+
+
+@pytest.mark.parametrize("git_is_a_file", [False, True], ids=["directory", "file"])
+def test_a_clone_made_after_the_file_was_written_is_seen(
+    installed, repos_file, monkeypatch, tmp_path: Path, git_is_a_file
+) -> None:
+    module, folder = installed
+    repos_file(_doc(_entry(cloned=False)))
+    # The agent folder comes from the script, not from where it is run.
+    monkeypatch.chdir(tmp_path)
+    assert _cloned(module) == [False]
+    clone = folder / "app-data" / "repos" / "Example__Specs"
+    clone.mkdir(parents=True)
+    assert _cloned(module) == [False]
+    if git_is_a_file:
+        (clone / ".git").write_text("gitdir: elsewhere\n", encoding="utf-8")
+    else:
+        (clone / ".git").mkdir()
+    assert _cloned(module) == [True]
+
+
+def test_a_clone_that_is_gone_is_not_cloned(installed, repos_file) -> None:
+    module, _ = installed
+    repos_file(_doc(_entry(cloned=True)))
+    assert _cloned(module) == [False]
+
+
+def test_a_null_path_is_not_cloned(installed, repos_file) -> None:
+    module, _ = installed
+    repos_file(_doc(_entry(path=None, cloned=True)))
+    assert _cloned(module) == [False]
+
+
+@pytest.mark.parametrize("kind", ["absolute", "parent", "inner_parent", "backslash", "drive"])
+def test_a_path_outside_the_agent_folder_keeps_the_files_value(
+    installed, repos_file, kind
+) -> None:
+    module, folder = installed
+    outside = folder.parent / "elsewhere"
+    (outside / ".git").mkdir(parents=True)
+    path = {
+        "absolute": str(outside),
+        "parent": "../elsewhere",
+        "inner_parent": "scripts/../../elsewhere",
+        "backslash": "..\\elsewhere",
+        "drive": "C:\\elsewhere",
+    }[kind]
+    for value in (False, True):
+        repos_file(_doc(_entry(path=path, cloned=value)))
+        assert _cloned(module) == [value]
+
+
+def test_the_guide_gives_the_helpers_setup_sentences(helper) -> None:
+    guide = SCRIPT.parents[3] / "guides" / "15-github-repos.md"
+    text = guide.read_text(encoding="utf-8")
+    for status in ("needs_choice", "needs_sign_in", "needs_reconnect", "needs_access"):
+        assert f"`{helper._MESSAGES[status].format(role='<role>')}`" in text
+
+
 # -- command line --------------------------------------------------------------
 
 

@@ -15,6 +15,9 @@ or on the command line, printing JSON::
 
     uv run scripts/cinna_repos.py require specs
 
+``cloned`` is checked on disk at each call: true when ``<path>/.git`` exists in the
+agent folder.
+
 A repository that can't be used yet raises :class:`RepoError`, whose text is a
 sentence for the user: relay it word for word. Exit codes: 0 ok, 1 not usable (the
 sentence is on stderr), 3 Cinna provides no repositories here, so the plugin's own
@@ -29,7 +32,7 @@ import argparse
 import json
 import os
 import sys
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 
 HELPER_VERSION = "1.40.0"
 REPOS_FILE_ENV = "CINNA_REPOS_FILE"
@@ -72,6 +75,26 @@ def _unreadable() -> RepoError:
     )
 
 
+def _with_current_clone(entry: dict) -> dict:
+    """`entry` with ``cloned`` read from disk.
+
+    Cinna writes the file once, before the turn, so its ``cloned`` is stale as soon
+    as the agent clones. A path that could leave the agent folder is not looked at.
+    """
+    path = entry.get("path")
+    if path is None:
+        return entry | {"cloned": False}
+    if not isinstance(path, str) or not path:
+        return entry
+    # The Windows flavour reads both separators, and any root or drive as an anchor.
+    parsed = PureWindowsPath(path)
+    if parsed.anchor or ".." in parsed.parts:
+        return entry
+    agent_folder = Path(__file__).resolve().parents[1]
+    # `os.path.exists` never raises. `.git` is a file in a worktree or submodule.
+    return entry | {"cloned": os.path.exists(agent_folder / path / ".git")}
+
+
 def list_repos() -> list[dict]:
     """Every repository the agent's plugins declare, whatever its status."""
     location = os.environ.get(REPOS_FILE_ENV)
@@ -97,7 +120,11 @@ def list_repos() -> list[dict]:
     entries = data.get("repositories")
     if not isinstance(entries, list):
         raise _unreadable()
-    return [e for e in entries if isinstance(e, dict) and isinstance(e.get("role"), str)]
+    return [
+        _with_current_clone(e)
+        for e in entries
+        if isinstance(e, dict) and isinstance(e.get("role"), str)
+    ]
 
 
 def _is_from(entry: dict, plugin: str) -> bool:

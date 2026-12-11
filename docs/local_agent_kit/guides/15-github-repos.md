@@ -38,7 +38,8 @@ It prints the repository as JSON: `url`, `owner`, `name`, `access`, `path`, `clo
 In a script: `from cinna_repos import require_repo`. If two plugins use the same role,
 add `--plugin <plugin name>`.
 
-1. If `cloned` is false, run `gh repo clone <owner>/<name> <path>`.
+1. Clone only when `<path>/.git` doesn't exist (`cloned` is false):
+   `gh repo clone <owner>/<name> <path>`.
 2. Work in `path`. With `access` `read`, don't push.
 3. Exit code 3 means Cinna provides no repositories here: follow the plugin's own
    instructions for that case.
@@ -47,12 +48,27 @@ add `--plugin <plugin name>`.
    word for word and end your turn. Run it again when the user says to go on.
 
 If `scripts/cinna_repos.py` doesn't exist, read the JSON file named by
-`$CINNA_REPOS_FILE` instead and find the entry by `role`: `ready` and `unknown` are
-usable. A null `url` means the repository hasn't been chosen yet: the user has to
-finish setup by the message box. `unsupported_host` can't be fixed by setup: only
-GitHub repositories work for now, so tell the user that. Any other status means the
-user has to finish setup by the message box. No such variable means the same as
-exit code 3.
+`$CINNA_REPOS_FILE` instead and find the entry by `role`. No such variable means the
+same as exit code 3.
+
+`ready` and `unknown` are usable, unless `url` is null. Clone only when
+`<path>/.git` doesn't exist: the file's `cloned` is from before your turn.
+
+Otherwise relay the sentence for the status and end your turn. Copy it word for word,
+changing only `<role>`: Cinna Desktop recognises a turn that is waiting for setup by
+the exact sentence.
+
+- `needs_choice`, or a null `url` whatever the status:
+  `The <role> repository hasn't been chosen yet. Finish setup by the message box, then say continue.`
+- `needs_sign_in`:
+  `The <role> repository isn't connected yet. Finish setup by the message box, then say continue.`
+- `needs_reconnect`:
+  `The sign-in for the <role> repository has expired. Finish setup by the message box, then say continue.`
+- `needs_access`:
+  `Cinna doesn't have access to the <role> repository yet. Finish setup by the message box, then say continue.`
+
+`unsupported_host` can't be fixed by setup: only GitHub repositories work for now, so
+tell the user that. For any other status, use the `needs_sign_in` sentence.
 
 ## Access on Cinna Desktop
 
