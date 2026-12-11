@@ -88,6 +88,7 @@ Catalog cards and the install detail header show the publisher's email address. 
 
 - All platform-generated outbound email passes through `EmailConfirmationService.is_outbound_email_allowed()` for the responsible user
 - The gate is fail-safe: a missing or inactive user returns `False`
+- A user message from an unconfirmed sender still arrives, but its email to the recipient is skipped ([User Messages](../user_messages/user_messages.md))
 - **Exceptions (gate always bypassed):**
   - Password recovery emails — an unconfirmed user must always be able to recover their account
   - Admin test-email (superuser diagnostic to an arbitrary address)

@@ -100,6 +100,8 @@ Account CLI (`backend/app/api/routes/cli.py`, account token): `POST /cli/account
 - `backend/app/services/cli/account_api_proxy_policy.py` denies `POST artifacts/{id}/links` through the generic api-proxy (the CLI must use the dedicated route so the one-time token/code is delivered interactively) and blanks `links[*].code` and `links[*].url` in the response of `GET artifacts/{id}` (house rule C18).
 - Proxy: `/a/` is in the backend block of the unified production config and has its own block in `frontend/nginx.conf`, next to the 55 MiB artifact-upload body block; see [nginx_setup.md](../../infrastructure/nginx_setup.md).
 
+`artifact_ingest.ingest` also serves [User Messages](../user_messages/user_messages_tech.md): keyword-only `limits` (`IngestLimits`), `storage` (scratch location) and `refuse_excluded` (reject, not drop, excluded files); defaults keep artifact behaviour.
+
 ## Discovery
 
 `/.well-known/cinna-desktop` carries `artifacts: 1` (bumped only on a breaking API change); `GET /artifacts/capabilities` returns the limits.

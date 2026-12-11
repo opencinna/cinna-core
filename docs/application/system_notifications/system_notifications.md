@@ -113,6 +113,12 @@ See [Agent Environment Critical State](../../agents/agent_environments/agent_env
 
 ---
 
+### `user_message` — Message from another person
+
+Immediate, on by default, label "Messages". The email names the sender and the title with a link, never the summary, body or files. It has its own throttle bucket (`throttle_bucket="user_message"`, 5 per 15 minutes) so other people cannot use up the cap of the other types. See [User Messages](../user_messages/user_messages.md).
+
+---
+
 ### `improvement_requests` — Improvement requests digest
 
 **Label:** "Improvement requests"
@@ -210,4 +216,5 @@ Settings → My profile tab → "Notifications" card (in a two-column grid besid
 
 ## Changelog
 
+- Added the `user_message` type and the per-type `throttle_bucket`.
 - Added digest delivery mode (outbox + periodic sweep + one combined email per user) and the `improvement_requests` type.

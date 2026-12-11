@@ -761,6 +761,10 @@ copy of it.
   exact error-path set, `warnings` must all appear, `no_warnings` must not.
   Manifest-level only — no folder around the manifest.
 
+### Contract 1.42.0 — messages to another person
+
+Additive, Cinna Desktop only. `protocols/messages.schema.json` (`server: cinna`, `cinna_protocol: messages/1`, tool `messages_send`; `reply_to` is a conditional property); `kit.json` `protocols.messages`; `CONTRACT_VERSION`, `layout.json`, `CHANGELOG.md` move to 1.42.0. Not in `PROTOCOL_FILES`: cloud agents do not receive it. See [User Messages](../user_messages/user_messages.md).
+
 ### Contract 1.41.0 — GitHub access for cloud agents
 
 Guide 15 "In the cloud" only; `CONTRACT_VERSION`, `kit.json`, `layout.json` and `CHANGELOG.md` move to 1.41.0. `HELPER_VERSION` of `cinna_repos.py` stays 1.40.0. The code behind it is in [Agent Environment Core tech](../../agents/agent_environment_core/agent_environment_core_tech.md#github-for-gh-and-git).
