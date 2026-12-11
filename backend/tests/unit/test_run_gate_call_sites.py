@@ -10,6 +10,8 @@ from collections import Counter
 from collections.abc import Iterator
 from pathlib import Path
 
+import pytest
+
 import app as app_package
 
 APP = Path(app_package.__file__).parent
@@ -128,27 +130,38 @@ def _sites() -> Iterator[Site]:
             yield from _walk(module, ast.parse(path.read_text()))
 
 
-SITES = list(_sites())
+def _inspected(node: ast.AST) -> bool:
+    """The node kinds the tests look at; a kept node keeps its subtree, so no more."""
+    return isinstance(node, ast.Attribute | ast.Constant | ast.Call | ast.Assign)
 
 
-def _references(names: set[str]) -> Iterator[tuple[str, str, str]]:
+# A fixture, not a module global: a global would hold every AST of the backend in
+# each xdist worker, which collects this file, for the whole run.
+@pytest.fixture(scope="module")
+def sites() -> Iterator[list[Site]]:
+    kept = [site for site in _sites() if _inspected(site[2])]
+    yield kept
+    kept.clear()
+
+
+def _references(sites: list[Site], names: set[str]) -> Iterator[tuple[str, str, str]]:
     """Every use of ``x.<name>``, called or handed on as a value."""
-    for module, function, node in SITES:
+    for module, function, node in sites:
         if isinstance(node, ast.Attribute) and node.attr in names:
             yield module, function, node.attr
 
 
-def _takes_a_lease(module: str, function: str) -> bool:
+def _takes_a_lease(sites: list[Site], module: str, function: str) -> bool:
     """Whether ``run_gate`` is used in the function the site is in."""
     return any(
         m == module and f == function and isinstance(node, ast.Attribute)
         and isinstance(node.value, ast.Name) and node.value.id == "run_gate"
-        for m, f, node in SITES
+        for m, f, node in sites
     )
 
 
-def test_every_call_into_the_container_is_listed_as_somebodys_run() -> None:
-    found = Counter(_references(CONTAINER_CALLS))
+def test_every_call_into_the_container_is_listed_as_somebodys_run(sites: list[Site]) -> None:
+    found = Counter(_references(sites, CONTAINER_CALLS))
     assert set(found) - set(CONTAINER_SITES) == set(), (
         "new call into an agent container: decide whose run it is (run_gate) and list it"
     )
@@ -158,39 +171,39 @@ def test_every_call_into_the_container_is_listed_as_somebodys_run() -> None:
     )
 
 
-def test_no_container_call_is_reached_by_name() -> None:
+def test_no_container_call_is_reached_by_name(sites: list[Site]) -> None:
     """``getattr(connector, "stream_chat")`` would pass the test above by."""
     by_name = {
         (module, node.value)
-        for module, _function, node in SITES
+        for module, _function, node in sites
         if isinstance(node, ast.Constant) and node.value in CONTAINER_CALLS
     }
     assert by_name <= set(), by_name
 
 
-def test_sites_that_take_their_own_lease_take_it() -> None:
+def test_sites_that_take_their_own_lease_take_it(sites: list[Site]) -> None:
     for (module, function, _method), how in CONTAINER_SITES.items():
         if how is LEASED_HERE:
-            assert _takes_a_lease(module, function), (module, function)
+            assert _takes_a_lease(sites, module, function), (module, function)
         elif how is NEITHER:
-            assert not _takes_a_lease(module, function), (module, function)
+            assert not _takes_a_lease(sites, module, function), (module, function)
 
 
-def test_functions_leased_by_their_caller_have_only_leasing_callers() -> None:
+def test_functions_leased_by_their_caller_have_only_leasing_callers(sites: list[Site]) -> None:
     found: dict[str, set[tuple[str, str]]] = {name: set() for name in LEASED_CALLERS}
-    for module, function, name in _references(set(LEASED_CALLERS)):
+    for module, function, name in _references(sites, set(LEASED_CALLERS)):
         found[name].add((module, function))
     assert found == LEASED_CALLERS
     for name in ("stream_exec", "run_sync_tunnel", "run_terminal_tunnel"):
         for module, function in LEASED_CALLERS[name]:
-            assert _takes_a_lease(module, function), (module, function)
+            assert _takes_a_lease(sites, module, function), (module, function)
     processor = "services/sessions/stream_processor.py"
-    assert _takes_a_lease(processor, "SessionStreamProcessor._run_lease")
+    assert _takes_a_lease(sites, processor, "SessionStreamProcessor._run_lease")
 
 
-def test_every_place_that_claims_a_user_is_listed() -> None:
+def test_every_place_that_claims_a_user_is_listed(sites: list[Site]) -> None:
     found = set()
-    for module, function, node in SITES:
+    for module, function, node in sites:
         if not isinstance(node, ast.Call) or module in UNRELATED_STAMP_MODULES:
             continue
         for keyword in node.keywords:
@@ -208,11 +221,11 @@ def test_every_place_that_claims_a_user_is_listed() -> None:
     assert STAMPS - found == set(), "listed stamp is gone"
 
 
-def test_a_stamp_is_written_nowhere_else() -> None:
+def test_a_stamp_is_written_nowhere_else(sites: list[Site]) -> None:
     """Only ``restamp_for_resend`` assigns the column, and it only clears it."""
     assignments = {
         (module, function, ast.unparse(node.value))
-        for module, function, node in SITES
+        for module, function, node in sites
         if isinstance(node, ast.Assign)
         for target in node.targets
         if isinstance(target, ast.Attribute) and target.attr == "acting_user_id"
