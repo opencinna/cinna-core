@@ -363,19 +363,28 @@ class TestOpenCodeRestartsOnlyWhenTheProjectionMoved:
 
     def _drive(self, tmp_path: Path, monkeypatch, adapter, *, skills_changed, just_started):
         stopped: list[str] = []
+        spawned: list[bool] = []
 
         async def _stop():
             stopped.append(adapter._mode or "?")
             return True
 
         async def _ensure():
-            return just_started
+            return False
+
+        def _fail_start():
+            spawned.append(True)
+            raise RuntimeError("no engine in a unit test")
 
         async def _open_session(session_id, session_protocol):
             raise _StopSession()
 
         monkeypatch.setattr(adapter, "stop", _stop)
-        monkeypatch.setattr(adapter, "_ensure_process", _ensure)
+        if just_started:
+            # The real start path runs, up to the engine itself.
+            monkeypatch.setattr(adapter, "_prepare_runtime_dir", _fail_start)
+        else:
+            monkeypatch.setattr(adapter, "_ensure_process", _ensure)
         monkeypatch.setattr(adapter, "_open_session", _open_session)
 
         async def _run():
@@ -386,6 +395,7 @@ class TestOpenCodeRestartsOnlyWhenTheProjectionMoved:
                 pass
 
         asyncio.run(_run())
+        assert bool(spawned) is just_started
         return stopped
 
     def _adapter(self, tmp_path: Path) -> OpenCodeAdapter:
