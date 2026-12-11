@@ -860,6 +860,7 @@ async def install_agent_plugin(
             session=session,
             agent_id=agent_id,
             data=data,
+            user_id=current_user.id,
         )
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))

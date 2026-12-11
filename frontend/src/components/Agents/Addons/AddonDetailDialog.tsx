@@ -32,10 +32,12 @@ import {
   addonRowStatus,
   addonSourceFlag,
 } from "@/utils/addons"
+import type { AddonNeeds } from "@/utils/pluginNeeds"
 import { skillRevisionLabel } from "@/utils/skillCatalog"
 import { ISSUE_REASON_COPY } from "@/utils/skillCredentials"
 import { formatSkillSize, skillKey, skillRowStatus } from "@/utils/skills"
 import { AddonLocalBadge } from "./AddonBadges"
+import { AddonNeedsSection } from "./AddonNeedsSection"
 import { SkillDeclaredCredentials } from "./SkillDeclaredCredentials"
 import { SkillDetailDialog } from "./SkillDetailDialog"
 import { SkillDocumentTabs } from "./SkillDocumentTabs"
@@ -43,6 +45,10 @@ import { SkillDocumentTabs } from "./SkillDocumentTabs"
 interface AddonDetailDialogProps {
   agentId: string
   addon: AddonPublic
+  /** What the plugin needs before it works, when it needs anything. */
+  needs?: AddonNeeds
+  /** Open the plugin's Finish setup. The host closes this dialog first. */
+  onSetUp: () => void
   open: boolean
   onOpenChange: (open: boolean) => void
 }
@@ -78,6 +84,8 @@ function Fact({ label, value }: { label: string; value: React.ReactNode }) {
 export function AddonDetailDialog({
   agentId,
   addon,
+  needs,
+  onSetUp,
   open,
   onOpenChange,
 }: AddonDetailDialogProps) {
@@ -236,6 +244,8 @@ export function AddonDetailDialog({
           summary="Linked to this agent"
         />
       )}
+
+      {needs && <AddonNeedsSection needs={needs} onSetUp={onSetUp} />}
 
       {/* The facts, in the two-column shape the package card uses so the two
           read as one product. */}

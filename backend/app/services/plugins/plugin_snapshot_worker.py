@@ -111,11 +111,20 @@ def _needs_reanalysis(components: dict | None) -> bool:
     """Whether a stored analysis predates something the analyser reads now.
 
     Credential slots concern every plugin; repositories and MCP needs only
-    one with a Cinna manifest, so the others are not fetched again.
+    one with a Cinna manifest (its MCP entries also the ``headers`` flag), so
+    the others are not fetched again.
     """
     components = components or {}
-    return "credentials" not in components or (
-        bool(components.get("has_cinna_manifest")) and "repositories" not in components
+    if "credentials" not in components:
+        return True
+    if not components.get("has_cinna_manifest"):
+        return False
+    servers = components.get("mcp")
+    # An entry without the key (not a null value, which is read once) predates
+    # the analyser's reading of ``headers``.
+    return "repositories" not in components or any(
+        isinstance(item, dict) and "headers" not in item
+        for item in (servers if isinstance(servers, list) else [])
     )
 
 

@@ -104,6 +104,8 @@ interface ListRowProps {
    * a flag's tooltip or the editor, and the row stays one line high.
    */
   meta?: ReactNode
+  /** Let the metadata line wrap, for a value the user must read whole. */
+  wrapMeta?: boolean
   /** Passive indicators (`RowFlag`), rendered left of the action cluster. */
   flags?: ReactNode
   /** The action cluster: ≤ 1 inline action, the On/Off control, the `⋯` menu. */
@@ -119,6 +121,7 @@ export function ListRow({
   title,
   badges,
   meta,
+  wrapMeta,
   flags,
   children,
   muted,
@@ -158,7 +161,12 @@ export function ListRow({
           {badges}
         </div>
         {meta && (
-          <p className="mt-0.5 truncate text-xs text-muted-foreground">
+          <p
+            className={cn(
+              "mt-0.5 text-xs text-muted-foreground",
+              wrapMeta ? "whitespace-normal break-all" : "truncate",
+            )}
+          >
             {meta}
           </p>
         )}

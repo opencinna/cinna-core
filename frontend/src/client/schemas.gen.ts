@@ -10956,6 +10956,14 @@ export const AgentPluginLinkCreateSchema = {
             type: 'boolean',
             title: 'Disabled',
             default: false
+        },
+        confirm_repositories: {
+            items: {
+                '$ref': '#/components/schemas/PluginRepositoryConfirmation'
+            },
+            type: 'array',
+            maxItems: 20,
+            title: 'Confirm Repositories'
         }
     },
     type: 'object',
@@ -11368,6 +11376,24 @@ export const AgentPluginLinksPublicSchema = {
     required: ['data', 'count'],
     title: 'AgentPluginLinksPublic',
     description: 'List response for agent plugin links.'
+} as const;
+
+export const AgentPluginNeedsPublicSchema = {
+    properties: {
+        github: {
+            '$ref': '#/components/schemas/PluginNeedsGitHub'
+        },
+        plugins: {
+            items: {
+                '$ref': '#/components/schemas/PluginNeedsItem'
+            },
+            type: 'array',
+            title: 'Plugins'
+        }
+    },
+    type: 'object',
+    required: ['github', 'plugins'],
+    title: 'AgentPluginNeedsPublic'
 } as const;
 
 export const AgentPublicSchema = {
@@ -36976,6 +37002,17 @@ export const PluginMcpNeedSchema = {
             type: 'string',
             enum: ['none', 'oauth', 'bearer', 'env'],
             title: 'Auth'
+        },
+        headers: {
+            anyOf: [
+                {
+                    type: 'boolean'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Headers'
         }
     },
     type: 'object',
@@ -37022,6 +37059,267 @@ export const PluginMcpServerSchema = {
     required: ['name', 'transport'],
     title: 'PluginMcpServer',
     description: 'One MCP server a plugin snapshot declares.'
+} as const;
+
+export const PluginNeedsGitHubSchema = {
+    properties: {
+        enabled: {
+            type: 'boolean',
+            title: 'Enabled'
+        },
+        state: {
+            type: 'string',
+            enum: ['signed_out', 'connected', 'reconnect'],
+            title: 'State'
+        },
+        login: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Login'
+        },
+        closed_at: {
+            anyOf: [
+                {
+                    type: 'string',
+                    format: 'date-time'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Closed At'
+        }
+    },
+    type: 'object',
+    required: ['enabled', 'state'],
+    title: 'PluginNeedsGitHub',
+    description: "The agent owner's GitHub sign-in, and whether the agent may use it."
+} as const;
+
+export const PluginNeedsItemSchema = {
+    properties: {
+        link_id: {
+            type: 'string',
+            format: 'uuid',
+            title: 'Link Id'
+        },
+        plugin: {
+            type: 'string',
+            title: 'Plugin'
+        },
+        title: {
+            type: 'string',
+            title: 'Title'
+        },
+        ready: {
+            type: 'boolean',
+            title: 'Ready'
+        },
+        credentials: {
+            items: {
+                '$ref': '#/components/schemas/AddonCredentialIssuePublic'
+            },
+            type: 'array',
+            title: 'Credentials'
+        },
+        repositories: {
+            items: {
+                '$ref': '#/components/schemas/PluginNeedsRepository'
+            },
+            type: 'array',
+            title: 'Repositories'
+        },
+        mcp: {
+            items: {
+                '$ref': '#/components/schemas/PluginNeedsMcpServer'
+            },
+            type: 'array',
+            title: 'Mcp'
+        }
+    },
+    type: 'object',
+    required: ['link_id', 'plugin', 'title', 'ready'],
+    title: 'PluginNeedsItem',
+    description: 'What one installed plugin needs, and whether the user has to do anything.'
+} as const;
+
+export const PluginNeedsMcpServerSchema = {
+    properties: {
+        server: {
+            type: 'string',
+            title: 'Server'
+        },
+        description: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Description'
+        },
+        status: {
+            type: 'string',
+            enum: ['ready', 'needs_sign_in', 'error', 'unknown'],
+            title: 'Status'
+        },
+        message: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Message'
+        },
+        sign_in_host: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Sign In Host'
+        }
+    },
+    type: 'object',
+    required: ['server', 'status'],
+    title: 'PluginNeedsMcpServer'
+} as const;
+
+export const PluginNeedsRepositorySchema = {
+    properties: {
+        role: {
+            type: 'string',
+            title: 'Role'
+        },
+        url: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Url'
+        },
+        owner: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Owner'
+        },
+        access: {
+            type: 'string',
+            enum: ['read', 'write'],
+            title: 'Access'
+        },
+        description: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Description'
+        },
+        fixed: {
+            type: 'boolean',
+            title: 'Fixed'
+        },
+        status: {
+            type: 'string',
+            enum: ['ready', 'needs_choice', 'needs_sign_in', 'needs_reconnect', 'needs_access', 'unsupported_host', 'unknown'],
+            title: 'Status'
+        },
+        install_url: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Install Url'
+        }
+    },
+    type: 'object',
+    required: ['role', 'access', 'fixed', 'status'],
+    title: 'PluginNeedsRepository'
+} as const;
+
+export const PluginRepositoryBindSchema = {
+    properties: {
+        url: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Url'
+        },
+        access: {
+            anyOf: [
+                {
+                    type: 'string',
+                    enum: ['read', 'write']
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Access'
+        }
+    },
+    type: 'object',
+    required: ['url'],
+    title: 'PluginRepositoryBind'
+} as const;
+
+export const PluginRepositoryConfirmationSchema = {
+    properties: {
+        role: {
+            type: 'string',
+            title: 'Role'
+        },
+        url: {
+            type: 'string',
+            title: 'Url'
+        },
+        access: {
+            type: 'string',
+            enum: ['read', 'write'],
+            title: 'Access'
+        }
+    },
+    type: 'object',
+    required: ['role', 'url', 'access'],
+    title: 'PluginRepositoryConfirmation',
+    description: 'One repository, as the caller was shown it, that the owner agreed to.'
 } as const;
 
 export const PluginRepositoryNeedSchema = {

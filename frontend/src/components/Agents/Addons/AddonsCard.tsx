@@ -20,9 +20,11 @@ import {
   TooltipContent,
   TooltipTrigger,
 } from "@/components/ui/tooltip"
+import { useAgentPluginNeeds } from "@/hooks/useAgentPluginNeeds"
 import useCustomToast from "@/hooks/useCustomToast"
 import { handleError } from "@/utils"
 import { addonsQueryKey, invalidateAddons } from "@/utils/addons"
+import type { AddonNeeds } from "@/utils/pluginNeeds"
 import { skillsIndexErrorCopy } from "@/utils/skills"
 import { AddAddonDialog } from "./AddAddonDialog"
 import { AddonRow, type SyncReporter } from "./AddonRow"
@@ -68,6 +70,15 @@ export function AddonsCard({ agentId, onSyncResult }: AddonsCardProps) {
     queryFn: () => AgentsService.getAgentAddons({ agentId }),
     enabled: !!agentId,
   })
+
+  // Read once here for every row; advisory, so a failure shows nothing.
+  const { needs, isOwner } = useAgentPluginNeeds(agentId)
+  const needsOf = (addon: AddonPublic): AddonNeeds | undefined => {
+    const linkId = addon.link?.id
+    if (!needs || !linkId) return undefined
+    const plugin = needs.plugins.find((item) => item.link_id === linkId)
+    return plugin ? { agent: needs, plugin, isOwner } : undefined
+  }
 
   const refreshMutation = useMutation({
     mutationFn: () => AgentsService.refreshAgentAddons({ agentId }),
@@ -222,6 +233,7 @@ export function AddonsCard({ agentId, onSyncResult }: AddonsCardProps) {
                 agentId={agentId}
                 addon={addon}
                 canAdd={canAdd}
+                needs={needsOf(addon)}
                 onSyncResult={onSyncResult}
               />
             )}
@@ -240,6 +252,7 @@ export function AddonsCard({ agentId, onSyncResult }: AddonsCardProps) {
         agentId={agentId}
         addons={addons}
         canAdd={canAdd}
+        needsOf={needsOf}
         onSyncResult={onSyncResult}
         open={sheetOpen}
         onOpenChange={setSheetOpen}
@@ -250,6 +263,7 @@ export function AddonsCard({ agentId, onSyncResult }: AddonsCardProps) {
       {addOpen && (
         <AddAddonDialog
           agentId={agentId}
+          isOwner={isOwner}
           installedAddons={addons}
           addonsUnavailable={isError && !data}
           addonsError={error}

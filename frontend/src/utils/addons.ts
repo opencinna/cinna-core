@@ -32,6 +32,7 @@ import {
   type MarketplaceFormat,
   unsupportedReasonSentence,
 } from "@/utils/marketplace"
+import { pluginNeedsQueryKey, SETUP_UNFINISHED } from "@/utils/pluginNeeds"
 import {
   skillPackageVersionLabel,
   skillPublisherLabel,
@@ -100,6 +101,7 @@ export function invalidateAddons(
   options?: { catalog?: boolean; credentials?: boolean },
 ): void {
   queryClient.invalidateQueries({ queryKey: addonsQueryKey(agentId) })
+  queryClient.invalidateQueries({ queryKey: pluginNeedsQueryKey(agentId) })
   queryClient.invalidateQueries({ queryKey: ["agent-plugins", agentId] })
   queryClient.invalidateQueries({ queryKey: ["agent", agentId, "skills"] })
   if (options?.catalog) {
@@ -180,7 +182,10 @@ function skillStatusMessage(addon: AddonPublic, code: string): string | null {
  * given one, so "ok means no dot" would indent every clean row differently
  * from every flagged one.
  */
-export function addonRowStatus(addon: AddonPublic): RowStatus {
+export function addonRowStatus(
+  addon: AddonPublic,
+  options?: { setupUnfinished?: boolean },
+): RowStatus {
   const status = addon.status ?? "ok"
   const code = addon.status_code ?? ""
 
@@ -197,6 +202,9 @@ export function addonRowStatus(addon: AddonPublic): RowStatus {
 
   if (addon.link?.disabled) {
     return { tone: "off", label: "Disabled" }
+  }
+  if (options?.setupUnfinished) {
+    return { tone: "warning", label: SETUP_UNFINISHED }
   }
   return { tone: "on", label: "Loaded — the engine can see this" }
 }

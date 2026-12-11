@@ -670,7 +670,8 @@ def test_marketplace_plugin_requires_repositories_and_mcp_are_served_exactly(
     ]
     assert plug["requires"]["mcp"] == [
         {"server": "atlassian", "description": "Jira and Confluence: tickets, specs, comments",
-         "transport": "http", "url": "https://mcp.example.com/v1/mcp", "auth": "none"}
+         "transport": "http", "url": "https://mcp.example.com/v1/mcp", "auth": "none",
+         "headers": False}
     ]
     assert plug["components"]["repositories"] == plug["requires"]["repositories"]
     assert plug["components"]["mcp"] == plug["requires"]["mcp"]

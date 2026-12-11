@@ -42,6 +42,8 @@ interface AddAddonModesStepProps {
   disabled: boolean
   installError: unknown
   isInstallError: boolean
+  /** The line above the plugin's repositories. */
+  repositoriesCaption: string | null
 }
 
 /**
@@ -65,6 +67,7 @@ export function AddAddonModesStep({
   disabled,
   installError,
   isInstallError,
+  repositoriesCaption,
 }: AddAddonModesStepProps) {
   const [advancedOpen, setAdvancedOpen] = useState(false)
 
@@ -159,7 +162,10 @@ export function AddAddonModesStep({
             plugin={selected.plugin}
             pluginId={selected.id}
           />
-          <PluginInstallRepositoriesSection plugin={selected.plugin} />
+          <PluginInstallRepositoriesSection
+            plugin={selected.plugin}
+            caption={repositoriesCaption}
+          />
         </>
       )}
 

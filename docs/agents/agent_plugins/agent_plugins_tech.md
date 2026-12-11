@@ -16,6 +16,12 @@
 - `backend/app/services/environments/adapters/docker_adapter.py` — `set_plugins(manifest)` — HTTP transport to agent-env `/config/plugins`
 - `backend/app/services/notifications/notification_catalog.py` — `NotificationType.PLUGIN_SYNC_FAILED` entry
 - `backend/app/api/routes/llm_plugins.py` — All API endpoints
+- `backend/app/api/routes/plugin_needs.py` — the Finish setup checklist routes (`/agents/{agent_id}/plugin-needs`)
+- `backend/app/models/plugins/plugin_needs.py` — wire shapes of the checklist (no tables)
+- `backend/app/services/plugins/plugin_needs_service.py` — `PluginNeedsService`: `refresh`, `checklist`, `plugin`, `bind_repository`, `allow_again`, `require_owner`
+- `backend/app/services/plugins/plugin_repositories.py` — database-only reading of needs and bindings: `link_needs`, `freeze_needs`, `link_repositories`, `agent_repositories`, `declares_repositories`, `repository_grant`, `standing_of`
+- `backend/app/services/plugins/plugin_needs.py` — manifest parsing plus `clean_needs` and `confirmed_bindings`
+- `backend/app/alembic/versions/e4b9d27f61a8_plugin_needs.py` — adds `snapshot_needs` and `repo_bindings`
 - `backend/app/alembic/versions/2ca38822e945_resilient_plugins_plugin_source_bundle_.py` — Migration
 
 **Agent-Env (inside Docker container)**
@@ -33,6 +39,7 @@
 - `frontend/src/components/Agents/Addons/AgentAddonsTab.tsx` — the Addons tab; owns the `PLUGIN_SYNC_WARNING` banner and the sync-issues dialog (replaced `AgentPluginsTab.tsx`)
 - `frontend/src/components/Agents/Addons/AddonsCard.tsx`, `AddonRow.tsx`, `AllAddonsSheet.tsx`, `useAddonRowMutations.ts` — the installed list and its mutations (replaced `InstalledPluginsCard.tsx`, `InstalledPluginRow.tsx`, `AllInstalledPluginsSheet.tsx`)
 - `frontend/src/components/Agents/Addons/AddAddonDialog.tsx` and its step components — unified plugin + skill search and mode selection (replaced `PluginCard.tsx` and `InstallPluginModal.tsx`)
+- `frontend/src/components/Chat/FinishSetupStrip.tsx`, `FinishSetupDialog.tsx`, `FinishSetupRepositoryRow.tsx`, `FinishSetupSlotRow.tsx` — the Finish setup line above the chat input (mounted in `routes/_layout/session/$sessionId.tsx`) and its dialog; `frontend/src/components/Agents/PluginAccessClosedNotice.tsx` — the "Allow it again" notice (Addons tab and dialog); `frontend/src/components/Catalog/RepositoryNeedRow.tsx` — the one repository row used by the catalog, Add addon, Addons tab and chat; `frontend/src/hooks/useAgentPluginNeeds.ts` (`useAgentPluginNeeds`, `useSetPluginRepository`, `useAllowPluginSignIns`); `frontend/src/utils/pluginNeeds.ts` — copy, counting and the query key
 - `frontend/src/hooks/useMarketplaceSync.ts` — the one sync mutation shared by all three admin call sites
 - `frontend/src/client/sdk.gen.ts` — Auto-generated `LlmPluginsService`
 
@@ -78,6 +85,8 @@ Surface details are in [agent_addons_tech.md](../agent_addons/agent_addons_tech.
 | `installed_version`, `installed_commit_hash` | Version pinning at install time |
 | `installed_archive_sha256` | `String(64)`, nullable. Digest of the sync-time archive the install was made from (marketplace links); the env fetches exactly these bytes and snapshot pruning keeps the file. Backfilled by the migration for links installed at the plugin's current commit |
 | `snapshot_credential_specs` | JSONB list, nullable. Credential specs frozen at install or upgrade (`slots_to_specs`), so uninstall releases exactly what install provisioned. NULL for pre-feature links |
+| `snapshot_needs` | JSONB, nullable (migration `e4b9d27f61a8`). `{"repositories": [...], "mcp": [...]}` frozen at install and refreshed by `upgrade_agent_plugin` and by bundle `materialise`/`merge`, beside `snapshot_credential_specs`. NULL on an older link: `freeze_needs` (run by the first checklist read) fills it only when `installed_archive_sha256` equals the live entry's `archive_sha256`, else the link has no needs until Update |
+| `repo_bindings` | JSONB, nullable (same migration). `{"<role>": {"url", "access"}}` for chosen and confirmed roles. Counts only while the role is still declared, a fixed URL still equals the binding's (case-insensitive) and the declared access is not wider than the bound one; unknown roles are ignored and dropped on the next PUT. **Never** copied by `snapshot_plugin_specs`, `materialise` or `merge` |
 | `conversation_mode`, `building_mode` | Per-mode activation flags |
 | `disabled` | Files on disk but excluded from `settings.json` when true |
 
@@ -178,11 +187,18 @@ All routes in `backend/app/api/routes/llm_plugins.py`:
 **Agent Plugin Management** (all return `PluginSyncResponse` except GET)
 - `GET /api/v1/llm-plugins/agents/{agent_id}/plugins` → `AgentPluginLinksPublic` (includes `has_update`, `disabled` flags, `source`, snapshot fields)
 - `GET /api/v1/llm-plugins/agents/{agent_id}/plugins/install-preview?plugin_id=` → `PluginInstallPreview {plugin_id, credentials[SkillCredentialProvisionPublic]}`; read-only, same access checks as install; declared before the `{link_id}` routes
-- `POST /api/v1/llm-plugins/agents/{agent_id}/plugins` — Install plugin; the response's `credential_provisioning` is filled for marketplace and catalog installs
+- `POST /api/v1/llm-plugins/agents/{agent_id}/plugins` — Install plugin; the response's `credential_provisioning` is filled for marketplace and catalog installs. Body `AgentPluginLinkCreate.confirm_repositories` is a list of `{role, url, access}` (max 20) the caller was shown; `confirmed_bindings` binds only exact matches of the frozen needs, and only when the caller owns the agent
 - `GET /api/v1/llm-plugins/env/plugins/{plugin_id}/archive?sha256=` — env-token (`AgentEnvContextDep`) download of the pinned archive; headers `X-Archive-Sha256` and `X-Content-SHA256`; 403 when the environment's agent holds no marketplace link to that entry pinning that digest, 404 `snapshot_missing`. Serves the same file as `/plugins/{id}/archive` without the discover visibility rule
 - `DELETE /api/v1/llm-plugins/agents/{agent_id}/plugins/{link_id}` — Uninstall plugin
 - `PUT /api/v1/llm-plugins/agents/{agent_id}/plugins/{link_id}` — Update mode/disabled flags
 - `POST /api/v1/llm-plugins/agents/{agent_id}/plugins/{link_id}/upgrade` — Upgrade to latest version
+
+**Plugin needs** (`backend/app/api/routes/plugin_needs.py`, tag `plugin-needs`, prefix `/api/v1/agents/{agent_id}/plugin-needs`, `CurrentUser`, `Cache-Control: no-store`; access via `LLMPluginService.verify_agent_access`: owner or superuser). Errors are `detail = {code, message}`.
+- `GET ` → `AgentPluginNeedsPublic {github: {enabled, state: signed_out|connected|reconnect, login, closed_at}, plugins: [PluginNeedsItem {link_id, plugin, title, ready, credentials[], repositories[], mcp[]}]}`. Lists enabled marketplace/bundle links that need something; `repositories` is `[]` while `GITHUB_APP_CLIENT_ID` is empty. A repository row has `role, url, owner, access, description, fixed, status` (`ready|needs_choice|needs_sign_in|needs_reconnect|needs_access|unsupported_host|unknown`), `install_url`. `ready` is false only while a row is in a state the user can clear (`needs_choice`, `needs_sign_in`, `needs_reconnect`, `needs_access`) or a credential issue remains. The GET asks GitHub (`GitHubCoverageService.refresh_quietly`) only for the owner's reads, after committing so no connection is held. `closed_at` is `agent.outsider_ran_at` only when a listed plugin has a repository. A non-owner gets `login`, `url`, `owner`, `install_url` null and status `unknown`. `mcp` is a wire field that this code does not fill yet.
+- `PUT /{link_id}/repositories/{role}` — body `PluginRepositoryBind {url: str|null, access: read|write|null}`; `url: null` clears, otherwise `access` is required (422 from the model) and must equal what the plugin now declares, else 409 `changed`. Owner only (403 `owner_only`). Other errors: 404 `plugin_not_found`, 404 `unknown_role`, 422 `invalid_url`, 422 `fixed_repository` (a fixed role accepts only its own URL), 409 `busy` (the link row is locked by another change; `lock_timeout` 5 s). Answers the plugin's `PluginNeedsItem`.
+- `POST /allow-again` — owner only; `run_gate.allow_again` clears `agent.outsider_ran_at`; 409 `run_live` while an outsider lease is live or shortly after a restart. Answers the whole checklist.
+
+**Why it holds**: stamping and gating live in `services/agents/run_gate.py` (`message.acting_user_id`, `agent.outsider_ran_at`, in-memory leases); `/tasks/{id}/execute` stamps the clicking user, so the owner pressing Run on an agent-written task is an owner run, while `task_trigger_service` and `input_task_service` auto-execution use `run_gate.agent_stamp` (owner only if the writing agent is still open).
 
 ## Services & Key Methods
 

@@ -7,16 +7,20 @@ plugin. No message echoes a url or a description, which may hold a secret.
 from __future__ import annotations
 
 import re
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from typing import Any
 from urllib.parse import urlsplit
 
+from pydantic import ValidationError
+
+from app.models.plugins.llm_plugin import PluginMcpNeed
 from app.services.agents.skill_manifest import _bounded
 
 MAX_NEEDS = 10
 MAX_NEED_DESCRIPTION = 300
 MAX_REPO_URL = 300
 MAX_MCP_URL = 2048
+MAX_SERVER_NAME = 100
 
 ROLE_RE = re.compile(r"[a-z][a-z0-9_-]{0,39}")
 OWNER_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,99}")
@@ -61,6 +65,17 @@ def _is_encodable(value: str) -> bool:
     except UnicodeEncodeError:
         return False
     return True
+
+
+def is_server_name(value: Any) -> bool:
+    """A usable MCP server name: text, printable, not blank, not endless."""
+    return (
+        isinstance(value, str)
+        and bool(value.strip())
+        and len(value) <= MAX_SERVER_NAME
+        and _is_encodable(value)
+        and value.isprintable()
+    )
 
 
 def _description(value: Any) -> tuple[str | None, str | None]:
@@ -198,11 +213,7 @@ def parse_mcp_needs(
         problem: str | None = None
         if not isinstance(item, dict):
             problem = "it must be an object with a server"
-        elif (
-            not isinstance(server, str)
-            or not server.strip()
-            or not _is_encodable(server)
-        ):
+        elif not is_server_name(server):
             problem = "it needs a server name"
         elif server not in servers:
             problem = f"the plugin defines no MCP server named '{_bounded(server)}'"
@@ -222,6 +233,70 @@ def parse_mcp_needs(
                 "transport": described["transport"],
                 "url": mcp_public_url(described["transport"], servers[server]),
                 "auth": described["auth"],
+                "headers": bool(servers[server].get("headers")),
             }
         )
     return entries, messages
+
+
+def clean_needs(raw: Any) -> dict[str, list[dict[str, Any]]] | None:
+    """``{"repositories": [...], "mcp": [...]}`` of an already analysed plugin.
+
+    ``raw`` is the ``components`` of a marketplace entry, the needs frozen on an
+    installed plugin, or those of a bundle's plugin, which a git repository may
+    supply: entries that are not well formed are dropped, the lists bounded as
+    the manifest's are. None: not known, which is what a Cinna manifest read
+    before repositories or MCP headers were analysed is: it must not become a
+    "needs nothing" that stays.
+    """
+    if not isinstance(raw, dict):
+        return None
+    raw_servers = raw.get("mcp")
+    if raw.get("has_cinna_manifest") and (
+        "repositories" not in raw
+        or any(
+            isinstance(item, dict) and "headers" not in item
+            for item in (raw_servers if isinstance(raw_servers, list) else [])
+        )
+    ):
+        return None
+    repositories, _ = parse_repositories(raw.get("repositories") or [])
+    servers: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    for item in raw_servers[:MAX_NEEDS] if isinstance(raw_servers, list) else []:
+        try:
+            need = PluginMcpNeed.model_validate(item)
+        except ValidationError:
+            continue
+        if not is_server_name(need.server) or need.server in seen:
+            continue
+        seen.add(need.server)
+        need.description, _ = _description(need.description)
+        need.url = mcp_public_url(need.transport, {"url": need.url})
+        servers.append(need.model_dump(mode="json"))
+    return {"repositories": repositories, "mcp": servers}
+
+
+def confirmed_bindings(
+    needs: dict[str, list[dict[str, Any]]] | None,
+    shown: Iterable[Any],
+) -> dict[str, dict[str, str]]:
+    """The bindings for what the owner was shown and agreed to.
+
+    ``shown`` has ``role``, ``url`` and ``access``. Only a repository the plugin
+    sets itself is bound, and only on an exact match of all three.
+    """
+    declared = {
+        need["role"]: need
+        for need in (needs or {}).get("repositories", [])
+        if need["url"] is not None
+    }
+    found: dict[str, dict[str, str]] = {}
+    for item in shown:
+        need = declared.get(item.role)
+        if need is None or item.access != need["access"]:
+            continue
+        url, _ = normalize_repo_url(item.url.strip())
+        if url is not None and url.lower() == need["url"].lower():
+            found[need["role"]] = {"url": need["url"], "access": need["access"]}
+    return found

@@ -1,9 +1,12 @@
 import { useIsMutating } from "@tanstack/react-query"
 import { Link } from "@tanstack/react-router"
-import { KeyRound } from "lucide-react"
+import { ListChecks } from "lucide-react"
+import type { ReactNode } from "react"
 
-import type { AddonPublic } from "@/client"
+import type { AgentPluginNeedsPublic, PluginNeedsItem } from "@/client"
+import { PluginAccessClosedNotice } from "@/components/Agents/PluginAccessClosedNotice"
 import { ListRowGroup } from "@/components/Common/ListRow"
+import { GitHubSignInStep } from "@/components/GitHub/GitHubSignInStep"
 import { Button } from "@/components/ui/button"
 import {
   Dialog,
@@ -13,6 +16,9 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog"
+import { Label } from "@/components/ui/label"
+import { NEEDS_ACCESS_HINT, showsGitHubSignIn } from "@/utils/pluginNeeds"
+import { FinishSetupRepositoryRow } from "./FinishSetupRepositoryRow"
 import {
   AUTHORIZE_MUTATION_KEY,
   FinishSetupSlotRow,
@@ -20,28 +26,38 @@ import {
 
 interface FinishSetupDialogProps {
   agentId: string
-  /** Installed marketplace plugins with unusable slots, in addon order. */
-  addons: AddonPublic[]
+  needs: AgentPluginNeedsPublic | undefined
+  /** The plugins of `needs` to show. */
+  plugins: PluginNeedsItem[]
   open: boolean
   onOpenChange: (open: boolean) => void
+  /** Where focus goes when the dialog's opener is gone. */
+  onCloseAutoFocus?: (event: Event) => void
+}
+
+function dialogSentence(plugins: PluginNeedsItem[]): string {
+  if (plugins.length !== 1) return "Do these steps and the plugins can work."
+  const [{ title, ready }] = plugins
+  return ready ? `${title} is set up.` : `Do these steps and ${title} can work.`
 }
 
 /**
- * "Fix what keeps a plugin I just added from working" — S11, opened from the
- * chat's Finish setup strip. The `SkillInstallSetupPanel` shape (header, slot
- * rows, Done + the Credentials tab link) with one inline fix per OAuth slot.
- * A fixed slot leaves the list on refetch; the host closes the dialog when the
- * last one goes.
+ * S1: everything that keeps a plugin from working, and the fix for each. The
+ * chat's strip opens it for the unfinished plugins and closes it when none is
+ * left; an addon's row opens it for that one plugin, finished or not, and
+ * leaves it open.
  */
 export function FinishSetupDialog({
   agentId,
-  addons,
+  needs,
+  plugins,
   open,
   onOpenChange,
+  onCloseAutoFocus,
 }: FinishSetupDialogProps) {
-  const grouped = addons.length > 1
   // Closing mid-authorize would open the sign-in popup over a gone dialog.
   const authorizing = useIsMutating({ mutationKey: AUTHORIZE_MUTATION_KEY }) > 0
+  const hasCredentials = plugins.some((plugin) => plugin.credentials?.length)
 
   return (
     <Dialog
@@ -53,6 +69,7 @@ export function FinishSetupDialog({
     >
       <DialogContent
         className="max-h-[85vh] overflow-y-auto overflow-x-hidden sm:max-w-lg [&>*]:min-w-0"
+        onCloseAutoFocus={onCloseAutoFocus}
         // The first row control may carry a tooltip (R18): focus the body.
         onOpenAutoFocus={(event) => {
           event.preventDefault()
@@ -61,33 +78,29 @@ export function FinishSetupDialog({
       >
         <DialogHeader>
           <DialogTitle className="flex min-w-0 items-center gap-2">
-            <KeyRound className="h-5 w-5 shrink-0" />
+            <ListChecks className="h-5 w-5 shrink-0" />
             Finish setup
           </DialogTitle>
           <DialogDescription className="break-words">
-            These credentials need you before{" "}
-            {grouped ? "the plugins" : "the plugin"} can use them.
+            {dialogSentence(plugins)}
           </DialogDescription>
         </DialogHeader>
 
         <div className="space-y-4">
-          {addons.map((addon) => (
-            <section key={addon.key} className="space-y-1.5">
-              {grouped && (
-                <h3 className="truncate text-sm font-medium">
-                  {addon.display_name}
-                </h3>
-              )}
-              <ListRowGroup>
-                {(addon.credential_issues ?? []).map((issue) => (
-                  <FinishSetupSlotRow
-                    key={`${issue.type}:${issue.slot}`}
-                    agentId={agentId}
-                    issue={issue}
-                  />
-                ))}
-              </ListRowGroup>
-            </section>
+          {needs && (
+            <PluginAccessClosedNotice agentId={agentId} needs={needs} />
+          )}
+          {needs && showsGitHubSignIn(needs.github, plugins) && (
+            <GitHubSignInStep reconnect={needs.github.state === "reconnect"} />
+          )}
+          {plugins.map((plugin) => (
+            <PluginSection
+              key={plugin.link_id}
+              agentId={agentId}
+              plugin={plugin}
+              heading={plugins.length > 1}
+              githubConnected={needs?.github.state === "connected"}
+            />
           ))}
         </div>
 
@@ -99,18 +112,93 @@ export function FinishSetupDialog({
           >
             Done
           </Button>
-          <Button asChild>
-            <Link
-              to="/agent/$agentId"
-              params={{ agentId }}
-              hash="credentials"
-              onClick={() => onOpenChange(false)}
-            >
-              Open the Credentials tab
-            </Link>
-          </Button>
+          {hasCredentials && (
+            <Button asChild>
+              <Link
+                to="/agent/$agentId"
+                params={{ agentId }}
+                hash="credentials"
+                onClick={() => onOpenChange(false)}
+              >
+                Open the Credentials tab
+              </Link>
+            </Button>
+          )}
         </DialogFooter>
       </DialogContent>
     </Dialog>
+  )
+}
+
+function PluginSection({
+  agentId,
+  plugin,
+  heading,
+  githubConnected,
+}: {
+  agentId: string
+  plugin: PluginNeedsItem
+  heading: boolean
+  githubConnected: boolean
+}) {
+  const credentials = plugin.credentials ?? []
+  const repositories = plugin.repositories ?? []
+  const labelled = credentials.length > 0 && repositories.length > 0
+
+  return (
+    <section className="space-y-3">
+      {heading && (
+        <h3 className="truncate text-sm font-medium">{plugin.title}</h3>
+      )}
+      {credentials.length > 0 && (
+        <NeedList label={labelled ? "Credentials" : null}>
+          {credentials.map((issue) => (
+            <FinishSetupSlotRow
+              key={`${issue.type}:${issue.slot}`}
+              agentId={agentId}
+              issue={issue}
+            />
+          ))}
+        </NeedList>
+      )}
+      {repositories.length > 0 && (
+        <NeedList
+          label={labelled ? "Repositories" : null}
+          hint={
+            repositories.some(({ status }) => status === "needs_access")
+              ? NEEDS_ACCESS_HINT
+              : null
+          }
+        >
+          {repositories.map((need) => (
+            <FinishSetupRepositoryRow
+              key={need.role}
+              agentId={agentId}
+              linkId={plugin.link_id}
+              need={need}
+              githubConnected={githubConnected}
+            />
+          ))}
+        </NeedList>
+      )}
+    </section>
+  )
+}
+
+function NeedList({
+  label,
+  hint,
+  children,
+}: {
+  label: string | null
+  hint?: string | null
+  children: ReactNode
+}) {
+  return (
+    <div className="space-y-1.5">
+      {label && <Label>{label}</Label>}
+      <ListRowGroup>{children}</ListRowGroup>
+      {hint && <p className="text-xs text-muted-foreground">{hint}</p>}
+    </div>
   )
 }

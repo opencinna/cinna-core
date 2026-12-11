@@ -69,6 +69,8 @@ export const Route = createFileRoute("/_layout/session/$sessionId")({
   },
 })
 
+const MESSAGES_LIMIT = 100
+
 // Derive effective state: result_state (agent-declared) takes priority, fallback
 // to task status. Module scope, not the component body: it closes over nothing,
 // and as a per-render closure it was an unlisted dependency of the badge useMemo
@@ -147,7 +149,7 @@ function ChatInterface() {
   const { data: messagesData, isLoading: messagesLoading } = useQuery({
     queryKey: ["messages", sessionId],
     queryFn: () =>
-      MessagesService.getMessages({ sessionId, offset: 0, limit: 100 }),
+      MessagesService.getMessages({ sessionId, offset: 0, limit: MESSAGES_LIMIT }),
     enabled: !!sessionId,
     refetchInterval: isSessionStreaming ? 2000 : undefined,
   })
@@ -940,7 +942,21 @@ function ChatInterface() {
           />
         )}
       </div>
-      {session?.agent_id && <FinishSetupStrip agentId={session.agent_id} />}
+      {session?.agent_id && (
+        <FinishSetupStrip
+          key={sessionId}
+          agentId={session.agent_id}
+          // A full page may not reach the session's last message.
+          lastMessage={
+            messages.length < MESSAGES_LIMIT
+              ? messages[messages.length - 1]
+              : undefined
+          }
+          isStreaming={isStreaming}
+          onSend={handleSendSimpleMessage}
+          focusInput={() => messageInputRef.current?.focus()}
+        />
+      )}
       <MessageInput
         ref={messageInputRef}
         onSend={handleSendMessage}

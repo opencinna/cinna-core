@@ -2,6 +2,7 @@ import { Link } from "@tanstack/react-router"
 import {
   ArrowUpCircle,
   ExternalLink,
+  ListChecks,
   Loader2,
   MessageCircle,
   Power,
@@ -10,9 +11,10 @@ import {
   Upload,
   Wrench,
 } from "lucide-react"
-import { useState } from "react"
+import { useEffect, useRef, useState } from "react"
 
 import type { AddonPublic } from "@/client"
+import { FinishSetupDialog } from "@/components/Chat/FinishSetupDialog"
 import { ListRow, RowFlag } from "@/components/Common/ListRow"
 import { RowActionsMenu } from "@/components/Common/RowActionsMenu"
 import {
@@ -35,7 +37,9 @@ import {
   TooltipContent,
   TooltipTrigger,
 } from "@/components/ui/tooltip"
+import useCustomToast from "@/hooks/useCustomToast"
 import { addonNoun, addonRowStatus } from "@/utils/addons"
+import { type AddonNeeds, SETUP_UNFINISHED } from "@/utils/pluginNeeds"
 import {
   AddonCredentialsFlag,
   AddonLocalBadge,
@@ -52,6 +56,8 @@ interface AddonRowProps {
   addon: AddonPublic
   /** The response-level capability: may this viewer add or share here at all. */
   canAdd: boolean
+  /** What the plugin needs before it works, when it needs anything. */
+  needs?: AddonNeeds
   onSyncResult: SyncReporter
 }
 
@@ -85,11 +91,14 @@ export function AddonRow({
   agentId,
   addon,
   canAdd,
+  needs,
   onSyncResult,
 }: AddonRowProps) {
   const [detailOpen, setDetailOpen] = useState(false)
   const [shareOpen, setShareOpen] = useState(false)
   const [confirmOpen, setConfirmOpen] = useState(false)
+  const [setupOpen, setSetupOpen] = useState(false)
+  const { showSuccessToast } = useCustomToast()
 
   const link = addon.link ?? null
   const name = addon.display_name
@@ -98,6 +107,20 @@ export function AddonRow({
   const isLocal = addon.source === "local"
   const canManage = !!addon.can_manage && !!link
   const skills = addon.skills ?? []
+  const canSetUp = !!needs?.isOwner
+  const setupUnfinished = !!needs && !needs.plugin.ready
+
+  // Its plugin left the list (credentials fixed, say): the dialog it opened
+  // has nothing left to show.
+  const toastReady = useRef(showSuccessToast)
+  toastReady.current = showSuccessToast
+  const hasNeeds = !!needs
+  useEffect(() => {
+    if (setupOpen && !hasNeeds) {
+      setSetupOpen(false)
+      toastReady.current(`${name} is ready`)
+    }
+  }, [setupOpen, hasNeeds, name])
   const unusableCredentials = addon.credential_issues?.length ?? 0
 
   const { update, upgrade, uninstall, isPending } = useAddonRowMutations(
@@ -141,6 +164,14 @@ export function AddonRow({
     : link?.skill_package_id
 
   const menuItems: React.ReactNode[] = []
+  if (canSetUp) {
+    menuItems.push(
+      <DropdownMenuItem key="setup" onSelect={() => setSetupOpen(true)}>
+        <ListChecks />
+        Set up
+      </DropdownMenuItem>,
+    )
+  }
   if (canManage && link) {
     if (link.has_update && !isBundle) {
       menuItems.push(
@@ -267,7 +298,9 @@ export function AddonRow({
       aria-label={`Details of the ${noun} ${name}${
         unusableCredentials > 0
           ? `, ${unusableCredentials} ${unusableCredentials === 1 ? "credential" : "credentials"} not usable`
-          : ""
+          : setupUnfinished
+            ? `, ${SETUP_UNFINISHED.toLowerCase()}`
+            : ""
       }`}
       className="cursor-pointer outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
       onClick={openDetails}
@@ -285,7 +318,7 @@ export function AddonRow({
         // Disabled rows dim, and keep dimming when a warning outranks "off" on
         // the dot — which is how the disabled fact survives the precedence.
         muted={!!link?.disabled}
-        status={addonRowStatus(addon)}
+        status={addonRowStatus(addon, { setupUnfinished })}
         title={name}
         // The version people scan an install list by, and the author — in a
         // list that merges four sources, *who made it* is the fact that tells
@@ -387,8 +420,23 @@ export function AddonRow({
         <AddonDetailDialog
           agentId={agentId}
           addon={addon}
+          needs={needs}
+          onSetUp={() => {
+            setDetailOpen(false)
+            setSetupOpen(true)
+          }}
           open
           onOpenChange={setDetailOpen}
+        />
+      )}
+
+      {setupOpen && needs && canSetUp && (
+        <FinishSetupDialog
+          agentId={agentId}
+          needs={needs.agent}
+          plugins={[needs.plugin]}
+          open
+          onOpenChange={setSetupOpen}
         />
       )}
 

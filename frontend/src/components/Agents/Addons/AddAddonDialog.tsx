@@ -3,7 +3,7 @@ import { Link } from "@tanstack/react-router"
 import { useEffect, useMemo, useState } from "react"
 
 import type { AddonPublic, PluginSyncResponse } from "@/client"
-import { LlmPluginsService, SkillsService } from "@/client"
+import { LlmPluginsService, PluginNeedsService, SkillsService } from "@/client"
 import { SkillInstallSetupPanel } from "@/components/Catalog/SkillInstallSetupPanel"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
@@ -17,6 +17,7 @@ import {
 } from "@/components/ui/dialog"
 import { LoadingButton } from "@/components/ui/loading-button"
 import useCustomToast from "@/hooks/useCustomToast"
+import { useGitHubStatus } from "@/hooks/useGitHubStatus"
 import {
   type AddAddonKind,
   type AddAddonResult,
@@ -24,6 +25,10 @@ import {
   invalidateAddons,
   isAddonResultBlocked,
 } from "@/utils/addons"
+import {
+  installRepositoriesCaption,
+  pluginNeedsQueryKey,
+} from "@/utils/pluginNeeds"
 import {
   hasPluginSyncIssues,
   pluginInstallSyncWarning,
@@ -41,6 +46,8 @@ type Step = "choose" | "modes"
 
 interface AddAddonDialogProps {
   agentId: string
+  /** The agent is this user's, so its plugins use this user's GitHub. */
+  isOwner: boolean
   /** What the agent already carries — left out of the results. */
   installedAddons: AddonPublic[]
   /** The projection failed, so nothing can be filtered out as installed. */
@@ -73,6 +80,7 @@ interface AddAddonDialogProps {
  */
 export function AddAddonDialog({
   agentId,
+  isOwner,
   installedAddons,
   addonsUnavailable,
   addonsError,
@@ -161,16 +169,55 @@ export function AddAddonDialog({
   const cappedResults = [...selectable.slice(0, RESULT_LIMIT), ...blocked]
   const isCapped = selectable.length > RESULT_LIMIT
 
-  const settleSync = (result: PluginSyncResponse, name: string) => {
-    if (hasPluginSyncIssues(result)) {
-      onSyncResult(`${name} installed`, result)
-    } else {
-      showSuccessToast(`${name} installed`)
+  const github = useGitHubStatus()
+  const repositories = selected?.plugin?.components?.repositories ?? []
+  // Also what the install request says about them: see `confirmed`.
+  const repositoriesCaption = installRepositoriesCaption(
+    repositories,
+    github.isSuccess ? github.data : undefined,
+    isOwner,
+  )
+
+  // The dialog is closed by now; the toast waits for the server to say
+  // whether anything is left to set up.
+  const announceInstalled = async (
+    result: PluginSyncResponse,
+    name: string,
+    mayNeedSetup: boolean,
+  ) => {
+    const linkId = result.plugin_link?.id
+    let unfinished = false
+    if (mayNeedSetup && linkId) {
+      try {
+        const needs = await queryClient.fetchQuery({
+          queryKey: pluginNeedsQueryKey(agentId),
+          queryFn: () => PluginNeedsService.getPluginNeeds({ agentId }),
+        })
+        unfinished = needs.plugins.some(
+          (plugin) => plugin.link_id === linkId && !plugin.ready,
+        )
+      } catch {
+        // The row and the chat will say it.
+      }
     }
+    showSuccessToast(
+      unfinished
+        ? `${name} installed. Set it up from its row or in the chat.`
+        : `${name} installed`,
+    )
+  }
+
+  const settleSync = (result: PluginSyncResponse, name: string) => {
+    // First, so that the announcement reads the needs as of this install.
     invalidateAddons(queryClient, agentId, {
       catalog: true,
       credentials: (result.credential_provisioning ?? []).length > 0,
     })
+    if (hasPluginSyncIssues(result)) {
+      onSyncResult(`${name} installed`, result)
+    } else {
+      void announceInstalled(result, name, isOwner && repositories.length > 0)
+    }
     onOpenChange(false)
   }
 
@@ -224,6 +271,8 @@ export function AddAddonDialog({
             plugin_id: selected.id,
             conversation_mode: conversationMode,
             building_mode: buildingMode,
+            // Only after the dialog said that installing does this.
+            confirm_repositories: repositoriesCaption.confirmed,
           },
         })
       }
@@ -438,6 +487,7 @@ export function AddAddonDialog({
                   disabled={isPending}
                   installError={installMutation.error}
                   isInstallError={installMutation.isError}
+                  repositoriesCaption={repositoriesCaption.text}
                 />
               )
             )}

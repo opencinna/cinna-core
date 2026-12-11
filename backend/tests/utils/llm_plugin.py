@@ -681,6 +681,22 @@ def make_link_pre_feature(db: Session, link_id: str) -> None:
     db.commit()
 
 
+def make_link_pre_needs(db: Session, link_id: str) -> None:
+    """Null one install's frozen ``snapshot_needs``, as an install from before needs left it.
+
+    A documented DB seam, and a narrow one: every install and update written
+    since freezes the needs, so the state is unreachable through any endpoint.
+    Only the model is imported, and only this one column is written.
+    """
+    from app.models.plugins.llm_plugin import AgentPluginLink
+
+    link = db.get(AgentPluginLink, uuid.UUID(str(link_id)))
+    assert link is not None, f"plugin link {link_id} not found"
+    link.snapshot_needs = None
+    db.add(link)
+    db.commit()
+
+
 def expire_snapshot_lease(db: Session, plugin_id: str) -> None:
     """Move a row's lease into the past (a worker that died / a backoff elapsed)."""
     from datetime import UTC, datetime, timedelta

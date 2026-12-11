@@ -26,6 +26,8 @@ from sqlmodel import Session, select
 from app.models.agents.agent import Agent
 from app.models.bundles.agent_bundle_revision import AgentBundleRevision
 from app.models.plugins.llm_plugin import AgentPluginLink, PluginSource
+from app.services.plugins.plugin_needs import clean_needs
+from app.services.plugins.plugin_repositories import link_needs
 
 logger = logging.getLogger(__name__)
 
@@ -34,7 +36,9 @@ def snapshot_plugin_specs(links: list[AgentPluginLink]) -> list[dict]:
     """Project ``AgentPluginLink`` rows into the revision snapshot shape.
 
     Returns a list of ``{marketplace_name, plugin_name, version, commit_hash,
-    conversation_mode, building_mode, disabled, config, snapshot_subdir}`` dicts.
+    conversation_mode, building_mode, disabled, config, snapshot_subdir}`` dicts,
+    plus ``needs`` for a plugin that declares any. The publisher's own choices
+    (``repo_bindings``) never travel: they may name a private repository.
     Works on both marketplace- and bundle-sourced publisher links: identity +
     display name resolve from the live plugin row (marketplace) or the frozen
     snapshot fields (bundle).
@@ -48,19 +52,23 @@ def snapshot_plugin_specs(links: list[AgentPluginLink]) -> list[dict]:
                 link.id,
             )
             continue
-        specs.append(
-            {
-                "marketplace_name": marketplace_name,
-                "plugin_name": plugin_name,
-                "version": link.installed_version,
-                "commit_hash": link.installed_commit_hash,
-                "conversation_mode": bool(link.conversation_mode),
-                "building_mode": bool(link.building_mode),
-                "disabled": bool(link.disabled),
-                "config": config,
-                "snapshot_subdir": f"plugins/{marketplace_name}/{plugin_name}",
-            }
-        )
+        spec = {
+            "marketplace_name": marketplace_name,
+            "plugin_name": plugin_name,
+            "version": link.installed_version,
+            "commit_hash": link.installed_commit_hash,
+            "conversation_mode": bool(link.conversation_mode),
+            "building_mode": bool(link.building_mode),
+            "disabled": bool(link.disabled),
+            "config": config,
+            "snapshot_subdir": f"plugins/{marketplace_name}/{plugin_name}",
+        }
+        # Absent rather than empty, so that a plugin without needs keeps the
+        # content hash it had before needs existed.
+        needs = link_needs(link)
+        if needs and any(needs.values()):
+            spec["needs"] = needs
+        specs.append(spec)
     return specs
 
 
@@ -146,6 +154,7 @@ def _create_from_spec(
         conversation_mode=bool(spec.get("conversation_mode", True)),
         building_mode=bool(spec.get("building_mode", True)),
         disabled=bool(spec.get("disabled", False)),
+        snapshot_needs=clean_needs(spec.get("needs")),
     )
     session.add(link)
     return link
@@ -243,8 +252,8 @@ def merge(
 
     - For each existing bundle link whose signature is still present in the new
       revision: keep the row (preserve the user's ``disabled`` + per-mode
-      toggles) but refresh the frozen ``config`` / ``version`` / ``commit_hash``
-      from the new spec. That spec is then consumed.
+      toggles, and the ``repo_bindings``) but refresh the frozen ``config`` /
+      ``version`` / ``commit_hash`` / needs from the new spec. That spec is then consumed.
     - Existing bundle links whose signature is gone (changed or removed by the
       publisher) are deleted.
     - Remaining (unconsumed) specs are added / changed plugins → create new
@@ -275,6 +284,10 @@ def merge(
             new_config = spec.get("config")
             if new_config is not None and row.snapshot_config != new_config:
                 row.snapshot_config = new_config
+                changed = True
+            new_needs = clean_needs(spec.get("needs"))
+            if row.snapshot_needs != new_needs:
+                row.snapshot_needs = new_needs
                 changed = True
             if changed:
                 session.add(row)

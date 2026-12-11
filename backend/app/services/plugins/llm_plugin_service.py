@@ -77,6 +77,7 @@ from app.services.plugins.marketplace_skill_snapshots import (
     StagedArchive,
     TooLarge,
 )
+from app.services.plugins.plugin_needs import clean_needs, confirmed_bindings
 from app.services.plugins.reserved_mcp_names import reserved_mcp_servers_of
 from app.services.users.ssh_key_service import SSHKeyService
 
@@ -2519,7 +2520,8 @@ class LLMPluginService:
     def install_plugin_for_agent(
         session: Session,
         agent_id: uuid.UUID,
-        data: AgentPluginLinkCreate
+        data: AgentPluginLinkCreate,
+        user_id: uuid.UUID | None = None,
     ) -> AgentPluginInstall:
         """
         Install a plugin for an agent and provision its credential slots.
@@ -2535,6 +2537,9 @@ class LLMPluginService:
             session: Database session
             agent_id: Agent ID
             data: Plugin link creation data
+            user_id: Who installs it. ``data.confirm_repositories`` counts only
+                when that is the agent's owner, and only for what matches
+                the frozen needs exactly.
 
         Returns:
             The created link and the provisioning report
@@ -2588,6 +2593,12 @@ class LLMPluginService:
         # see as pinned.
         session.refresh(plugin, with_for_update=True)
         credential_specs = LLMPluginService.plugin_credential_specs(plugin)
+        needs = clean_needs(plugin.components)
+        bindings = (
+            confirmed_bindings(needs, data.confirm_repositories)
+            if user_id == agent.owner_id
+            else {}
+        )
 
         # Create link. The two snapshot names are written even though this
         # source resolves its identity live: they are the *directory* identity
@@ -2623,6 +2634,8 @@ class LLMPluginService:
             installed_commit_hash=plugin.commit_hash,
             installed_archive_sha256=plugin.archive_sha256,
             snapshot_credential_specs=credential_specs,
+            snapshot_needs=needs,
+            repo_bindings=bindings or None,
             conversation_mode=data.conversation_mode,
             building_mode=data.building_mode,
         )
@@ -3140,6 +3153,9 @@ class LLMPluginService:
         link.installed_commit_hash = plugin.commit_hash
         link.installed_archive_sha256 = plugin.archive_sha256
         link.snapshot_credential_specs = new_specs
+        # ``repo_bindings`` stays: a repository the new version adds, moves or
+        # wants to write to is no longer covered by it, so the owner is asked.
+        link.snapshot_needs = clean_needs(plugin.components)
         link.updated_at = datetime.now(UTC)
 
         session.add(link)

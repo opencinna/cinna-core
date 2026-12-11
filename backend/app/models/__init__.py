@@ -593,6 +593,7 @@ from .plugins.llm_plugin import (
     PluginSkillSummary,
     AgentPluginLink,
     AgentPluginLinkCreate,
+    PluginRepositoryConfirmation,
     AgentPluginLinkUpdate,
     AgentPluginLinkPublic,
     AgentPluginLinkWithPlugin,
@@ -605,6 +606,14 @@ from .plugins.llm_plugin import (
     PluginSyncResponse,
     PluginInstallPreview,
     EnvironmentSyncStatus,
+)
+from .plugins.plugin_needs import (
+    AgentPluginNeedsPublic,
+    PluginNeedsGitHub,
+    PluginNeedsItem,
+    PluginNeedsMcpServer,
+    PluginNeedsRepository,
+    PluginRepositoryBind,
 )
 from .a2a.agent_access_token import (
     AgentAccessToken,
@@ -1749,6 +1758,12 @@ __all__ = [
     "PluginCredentialSlot",
     "PluginMcpNeed",
     "PluginRepositoryNeed",
+    "AgentPluginNeedsPublic",
+    "PluginNeedsGitHub",
+    "PluginNeedsItem",
+    "PluginNeedsMcpServer",
+    "PluginNeedsRepository",
+    "PluginRepositoryBind",
     # Addons directory + MCP directory
     "McpDirectoryEntry",
     "McpDirectoryEntryCreate",
@@ -1777,6 +1792,7 @@ __all__ = [
     "PluginSnapshotRetryPublic",
     "AgentPluginLink",
     "AgentPluginLinkCreate",
+    "PluginRepositoryConfirmation",
     "AgentPluginLinkUpdate",
     "AgentPluginLinkPublic",
     "AgentPluginLinkWithPlugin",

@@ -2202,6 +2202,7 @@ export type AgentPluginLinkCreate = {
     conversation_mode?: boolean;
     building_mode?: boolean;
     disabled?: boolean;
+    confirm_repositories?: Array<PluginRepositoryConfirmation>;
 };
 
 /**
@@ -2285,6 +2286,11 @@ export type AgentPluginLinkWithUpdateInfo = {
     plugin_category?: (string | null);
     marketplace_name?: (string | null);
     skill_package_id?: (string | null);
+};
+
+export type AgentPluginNeedsPublic = {
+    github: PluginNeedsGitHub;
+    plugins: Array<PluginNeedsItem>;
 };
 
 export type AgentPublic = {
@@ -8732,6 +8738,7 @@ export type PluginMcpNeed = {
     transport: 'stdio' | 'http' | 'sse';
     url?: (string | null);
     auth: 'none' | 'oauth' | 'bearer' | 'env';
+    headers?: (boolean | null);
 };
 
 /**
@@ -8746,6 +8753,68 @@ export type PluginMcpServer = {
 };
 
 /**
+ * The agent owner's GitHub sign-in, and whether the agent may use it.
+ */
+export type PluginNeedsGitHub = {
+    enabled: boolean;
+    state: 'signed_out' | 'connected' | 'reconnect';
+    login?: (string | null);
+    closed_at?: (string | null);
+};
+
+/**
+ * What one installed plugin needs, and whether the user has to do anything.
+ */
+export type PluginNeedsItem = {
+    link_id: string;
+    plugin: string;
+    title: string;
+    ready: boolean;
+    credentials?: Array<AddonCredentialIssuePublic>;
+    repositories?: Array<PluginNeedsRepository>;
+    mcp?: Array<PluginNeedsMcpServer>;
+};
+
+export type PluginNeedsMcpServer = {
+    server: string;
+    description?: (string | null);
+    status: 'ready' | 'needs_sign_in' | 'error' | 'unknown';
+    message?: (string | null);
+    sign_in_host?: (string | null);
+};
+
+export type status7 = 'ready' | 'needs_sign_in' | 'error' | 'unknown';
+
+export type PluginNeedsRepository = {
+    role: string;
+    url?: (string | null);
+    owner?: (string | null);
+    access: 'read' | 'write';
+    description?: (string | null);
+    fixed: boolean;
+    status: 'ready' | 'needs_choice' | 'needs_sign_in' | 'needs_reconnect' | 'needs_access' | 'unsupported_host' | 'unknown';
+    install_url?: (string | null);
+};
+
+export type access4 = 'read' | 'write';
+
+export type status8 = 'ready' | 'needs_choice' | 'needs_sign_in' | 'needs_reconnect' | 'needs_access' | 'unsupported_host' | 'unknown';
+
+export type PluginRepositoryBind = {
+    url: (string | null);
+    access?: ('read' | 'write' | null);
+};
+
+/**
+ * One repository, as the caller was shown it, that the owner agreed to.
+ */
+export type PluginRepositoryConfirmation = {
+    role: string;
+    url: string;
+    access: 'read' | 'write';
+};
+
+/**
  * One repository a plugin works with (``.cinna-plugin/plugin.json``).
  */
 export type PluginRepositoryNeed = {
@@ -8755,8 +8824,6 @@ export type PluginRepositoryNeed = {
     access?: 'read' | 'write';
     description?: (string | null);
 };
-
-export type access4 = 'read' | 'write';
 
 /**
  * One skill folder a plugin snapshot ships.
@@ -9765,7 +9832,7 @@ export type SetupStatusResponse = {
     setup_url?: (string | null);
 };
 
-export type status7 = 'ready' | 'needs_setup' | 'publisher_broken';
+export type status9 = 'ready' | 'needs_setup' | 'publisher_broken';
 
 /**
  * Response model for AI credentials shared with the current user.
@@ -10360,7 +10427,7 @@ export type SyncPushResult = {
     server_record?: (SyncRecordPublic | null);
 };
 
-export type status8 = 'applied' | 'conflict' | 'unchanged' | 'rejected';
+export type status10 = 'applied' | 'conflict' | 'unchanged' | 'rejected';
 
 export type SyncRecordPublic = {
     collection: string;
@@ -16007,6 +16074,27 @@ export type OauthAppsMatchOauthAppsData = {
 };
 
 export type OauthAppsMatchOauthAppsResponse = (OAuthAppsPublic);
+
+export type PluginNeedsGetPluginNeedsData = {
+    agentId: string;
+};
+
+export type PluginNeedsGetPluginNeedsResponse = (AgentPluginNeedsPublic);
+
+export type PluginNeedsSetPluginRepositoryData = {
+    agentId: string;
+    linkId: string;
+    requestBody: PluginRepositoryBind;
+    role: string;
+};
+
+export type PluginNeedsSetPluginRepositoryResponse = (PluginNeedsItem);
+
+export type PluginNeedsAllowPluginSignInsAgainData = {
+    agentId: string;
+};
+
+export type PluginNeedsAllowPluginSignInsAgainResponse = (AgentPluginNeedsPublic);
 
 export type PrivateCreateUserData = {
     requestBody: PrivateUserCreate;

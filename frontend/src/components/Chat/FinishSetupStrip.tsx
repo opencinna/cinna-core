@@ -1,90 +1,197 @@
-import { useQuery } from "@tanstack/react-query"
-import { KeyRound } from "lucide-react"
+import { useQueryClient } from "@tanstack/react-query"
+import { Check, ListChecks, X } from "lucide-react"
 import { useEffect, useMemo, useRef, useState } from "react"
 
-import {
-  type AddonPublic,
-  type AgentAddonsPublic,
-  AgentsService,
-} from "@/client"
+import type { MessagePublic } from "@/client"
 import { Button } from "@/components/ui/button"
+import {
+  Tooltip,
+  TooltipContent,
+  TooltipTrigger,
+} from "@/components/ui/tooltip"
+import { useAgentPluginNeeds } from "@/hooks/useAgentPluginNeeds"
 import useCustomToast from "@/hooks/useCustomToast"
-import { addonsQueryKey } from "@/utils/addons"
+import {
+  accessFingerprint,
+  asksForSetup,
+  CONTINUE_MESSAGE,
+  onlyAccessLeft,
+  pluginNeedsQueryKey,
+  setupSentence,
+  unfinishedPlugins,
+} from "@/utils/pluginNeeds"
 import { FinishSetupDialog } from "./FinishSetupDialog"
 
-/**
- * Installed marketplace plugins this user manages whose credential slots are
- * not usable yet. Catalog skills are left out: their install dialog and the
- * Addons tab already carry their setup.
- */
-function addonsNeedingSetup(
-  data: AgentAddonsPublic | undefined,
-): AddonPublic[] {
-  return (data?.addons ?? []).filter(
-    (addon) =>
-      addon.source === "marketplace" &&
-      !!addon.link &&
-      addon.can_manage &&
-      (addon.credential_issues?.length ?? 0) > 0,
-  )
-}
-
-function stripSentence(addons: AddonPublic[]): string {
-  const count = addons.reduce(
-    (sum, addon) => sum + (addon.credential_issues?.length ?? 0),
-    0,
-  )
-  if (addons.length === 1) {
-    return count === 1
-      ? `${addons[0].display_name} needs 1 credential before it works`
-      : `${addons[0].display_name} needs ${count} credentials before it works`
+function readHidden(key: string): string | null {
+  try {
+    return localStorage.getItem(key)
+  } catch {
+    return null
   }
-  return `${count} credentials need setup for ${addons.length} addons`
+}
+
+function writeHidden(key: string, value: string) {
+  try {
+    localStorage.setItem(key, value)
+  } catch {
+    // Hidden until the next reload, then.
+  }
+}
+
+/** Glyph-only, at the end of the strip. */
+function StripClose({
+  label,
+  onClick,
+}: {
+  label: string
+  onClick: () => void
+}) {
+  return (
+    <Tooltip>
+      <TooltipTrigger asChild>
+        <Button
+          type="button"
+          variant="ghost"
+          size="icon"
+          className="h-7 w-7 shrink-0"
+          aria-label={label}
+          onClick={onClick}
+        >
+          <X className="h-3.5 w-3.5" />
+        </Button>
+      </TooltipTrigger>
+      <TooltipContent side="top" className="text-xs">
+        {label}
+      </TooltipContent>
+    </Tooltip>
+  )
+}
+
+const STRIP = "flex items-center gap-2 border-t bg-muted/50 px-4 py-2 text-sm"
+
+interface FinishSetupStripProps {
+  agentId: string
+  /** The session's last message. */
+  lastMessage: MessagePublic | undefined
+  isStreaming: boolean
+  /** Send a message to the agent. */
+  onSend: (content: string) => Promise<void>
+  /** Where focus goes when the strip's own control goes away. */
+  focusInput: () => void
 }
 
 /**
- * "A plugin I just added cannot work yet" — S10: one line above the chat
- * input while any installed marketplace plugin has an unfilled credential
- * slot, with the one way to fix it. Not dismissable; it goes when the issues
- * do. Advisory: loading, an error or no issues render nothing.
+ * S1: one line above the chat input while a plugin of the user's agent can't
+ * work yet, and, when the agent stopped to wait for that, the way to send it
+ * on. It goes when the needs do; only a strip that waits for somebody else's
+ * approval on GitHub can be hidden. Loading and errors render nothing.
  */
-export function FinishSetupStrip({ agentId }: { agentId: string }) {
+export function FinishSetupStrip({
+  agentId,
+  lastMessage,
+  isStreaming,
+  onSend,
+  focusInput,
+}: FinishSetupStripProps) {
+  const queryClient = useQueryClient()
   const { showSuccessToast } = useCustomToast()
-  const [open, setOpen] = useState(false)
+  const {
+    needs: anyNeeds,
+    query,
+    isOwner,
+    userId,
+  } = useAgentPluginNeeds(agentId)
+  const needs = isOwner ? anyNeeds : undefined
+  const unfinished = useMemo(() => unfinishedPlugins(needs), [needs])
 
-  const { data } = useQuery({
-    queryKey: addonsQueryKey(agentId),
-    queryFn: () => AgentsService.getAgentAddons({ agentId }),
-  })
-  const addons = useMemo(() => addonsNeedingSetup(data), [data])
+  const [open, setOpen] = useState(false)
+  const [sending, setSending] = useState(false)
+  const [dismissedId, setDismissedId] = useState<string | null>(null)
+  const [hiddenNow, setHiddenNow] = useState<string | null>(null)
+
+  // A turn may end because something was refused: read the needs again, and
+  // don't offer Continue on the old answer.
+  const [wasStreaming, setWasStreaming] = useState(isStreaming)
+  const [turnEndedAt, setTurnEndedAt] = useState(0)
+  if (wasStreaming !== isStreaming) {
+    setWasStreaming(isStreaming)
+    if (!isStreaming) setTurnEndedAt(Date.now())
+  }
+  useEffect(() => {
+    if (turnEndedAt === 0) return
+    void queryClient.invalidateQueries({
+      queryKey: pluginNeedsQueryKey(agentId),
+    })
+  }, [turnEndedAt, agentId, queryClient])
+
+  // A plugin whose only step was a credential leaves the list once fixed, so
+  // "nothing left" after having seen a step is also a finished setup.
+  const [sawUnfinished, setSawUnfinished] = useState(false)
+  if (unfinished.length > 0 && !sawUnfinished) setSawUnfinished(true)
+
+  const waiting = !isStreaming && asksForSetup(lastMessage)
+  const canContinue =
+    waiting &&
+    query.isFetchedAfterMount &&
+    query.dataUpdatedAt >= turnEndedAt &&
+    !!needs &&
+    (needs.plugins.length > 0 || sawUnfinished) &&
+    unfinished.length === 0 &&
+    !needs.github.closed_at
 
   // While the dialog is open, a plugin that leaves the list is ready: say so,
   // and close once none is left. The toast helper is a new function every
   // render, so the effect reads it through a ref and runs on data only.
   const toastReady = useRef(showSuccessToast)
   toastReady.current = showSuccessToast
+  // Continue says it already.
+  const quiet = useRef(canContinue)
+  quiet.current = canContinue
   const previous = useRef<Map<string, string>>(new Map())
   useEffect(() => {
-    if (!data) return
+    if (!needs) return
     const current = new Map(
-      addons.map((addon) => [addon.key, addon.display_name]),
+      unfinished.map((plugin) => [plugin.link_id, plugin.title]),
     )
     if (open) {
-      for (const [key, name] of previous.current) {
-        if (!current.has(key)) toastReady.current(`${name} is ready`)
+      for (const [id, title] of previous.current) {
+        if (!current.has(id) && !quiet.current) {
+          toastReady.current(`${title} is ready`)
+        }
       }
       if (current.size === 0) setOpen(false)
     }
     previous.current = current
-  }, [data, addons, open])
+  }, [needs, unfinished, open])
+
+  const accessOnly = onlyAccessLeft(unfinished)
+  const hiddenKey = `finish-setup-hidden:${userId}:${agentId}`
+  const fingerprint = accessOnly ? accessFingerprint(unfinished) : ""
+  const hidden =
+    accessOnly &&
+    !waiting &&
+    (hiddenNow ?? readHidden(hiddenKey)) === fingerprint
+
+  const hide = () => {
+    writeHidden(hiddenKey, fingerprint)
+    setHiddenNow(fingerprint)
+    focusInput()
+  }
+
+  const goOn = async () => {
+    setSending(true)
+    focusInput()
+    await onSend(CONTINUE_MESSAGE)
+    setSending(false)
+  }
 
   return (
     <>
-      {addons.length > 0 && (
-        <div className="flex items-center gap-2 border-t bg-muted/50 px-4 py-2 text-sm">
-          <KeyRound className="h-4 w-4 shrink-0 text-warning" />
-          <span className="min-w-0 flex-1 truncate">
-            {stripSentence(addons)}
+      {unfinished.length > 0 && !hidden && (
+        <div className={STRIP}>
+          <ListChecks className="h-4 w-4 shrink-0 text-warning" />
+          <span className="line-clamp-2 min-w-0 flex-1 sm:line-clamp-1">
+            {setupSentence(unfinished)}
           </span>
           <Button
             size="sm"
@@ -94,13 +201,46 @@ export function FinishSetupStrip({ agentId }: { agentId: string }) {
           >
             Finish setup
           </Button>
+          {accessOnly && !waiting && (
+            <StripClose label="Hide until something changes" onClick={hide} />
+          )}
+        </div>
+      )}
+      {canContinue && lastMessage?.id !== dismissedId && (
+        <div className={STRIP}>
+          <Check className="h-4 w-4 shrink-0 text-success" />
+          <span className="min-w-0 flex-1">Setup is finished.</span>
+          <Button
+            size="sm"
+            variant="outline"
+            className="shrink-0"
+            disabled={sending}
+            onClick={() => void goOn()}
+          >
+            Continue
+          </Button>
+          <StripClose
+            label="Dismiss"
+            onClick={() => {
+              setDismissedId(lastMessage?.id ?? null)
+              focusInput()
+            }}
+          />
         </div>
       )}
       <FinishSetupDialog
         agentId={agentId}
-        addons={addons}
+        needs={needs}
+        plugins={unfinished}
         open={open}
         onOpenChange={setOpen}
+        onCloseAutoFocus={(event) => {
+          // The dialog closed itself and took the strip's button with it.
+          if (unfinished.length === 0) {
+            event.preventDefault()
+            focusInput()
+          }
+        }}
       />
     </>
   )

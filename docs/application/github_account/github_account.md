@@ -60,6 +60,7 @@ A sign-in in progress ends as `connected`, `denied`, `expired` or `failed`. Repo
 - **Rate limits**: the repository picker (`GET /github/repositories`) allows 60 requests a minute per user (429 with `Retry-After`); coverage re-reads are throttled as above; sign-in starts as above.
 - **No database connection is held over a GitHub call.** Handlers copy what they need, commit to give the connection back, call GitHub, and write the result in a fresh short transaction, fenced so a cancelled or replaced sign-in drops what it fetched.
 - All routes answer `Cache-Control: no-store`.
+- **Stored tokens that can no longer be decrypted** (the server key changed) are kept, not cleared, and the account is not marked `reconnect`: the status still shows `connected` while the cached expiry looks fine, yet any call that needs a token answers the reconnect error (409 `reconnect`). Signing in again replaces them.
 
 ## Integration Points
 

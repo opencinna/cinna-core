@@ -7,6 +7,7 @@ import {
   SheetHeader,
   SheetTitle,
 } from "@/components/ui/sheet"
+import type { AddonNeeds } from "@/utils/pluginNeeds"
 import { AddonRow, type SyncReporter } from "./AddonRow"
 
 interface AllAddonsSheetProps {
@@ -14,6 +15,7 @@ interface AllAddonsSheetProps {
   /** Every addon, in the order the server delivered them. */
   addons: AddonPublic[]
   canAdd: boolean
+  needsOf: (addon: AddonPublic) => AddonNeeds | undefined
   onSyncResult: SyncReporter
   open: boolean
   onOpenChange: (open: boolean) => void
@@ -35,6 +37,7 @@ export function AllAddonsSheet({
   agentId,
   addons,
   canAdd,
+  needsOf,
   onSyncResult,
   open,
   onOpenChange,
@@ -61,6 +64,7 @@ export function AllAddonsSheet({
                   agentId={agentId}
                   addon={addon}
                   canAdd={canAdd}
+                  needs={needsOf(addon)}
                   onSyncResult={onSyncResult}
                 />
               ))}

@@ -756,7 +756,7 @@ def _mcp_need(**kw) -> dict:
 def _mcp_kept(**kw) -> dict:
     return {
         "server": "atlassian", "description": None, "transport": "http",
-        "url": "https://mcp.example.com/v1/mcp", "auth": "none", **kw,
+        "url": "https://mcp.example.com/v1/mcp", "auth": "none", "headers": False, **kw,
     }
 
 
@@ -894,7 +894,10 @@ def test_mcp_need_transport_url_and_auth_derivation(
     entries, messages = _needs_mcp(tmp_path, [{"server": "srv"}], _mcp({"srv": config}))
     assert messages == []
     assert entries == [
-        {"server": "srv", "description": None, "transport": transport, "url": url, "auth": auth}
+        {
+            "server": "srv", "description": None, "transport": transport, "url": url,
+            "auth": auth, "headers": bool(config.get("headers")),
+        }
     ]
 
 

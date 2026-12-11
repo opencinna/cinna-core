@@ -474,6 +474,9 @@ class PluginMcpNeed(SQLModel):
     #: ``None`` for a local server, or a url that is not plain literal https.
     url: Optional[str] = None
     auth: Literal["none", "oauth", "bearer", "env"]
+    #: The definition sets ``headers`` (literal ones too, which ``auth`` does
+    #: not see). ``None``: analysed before this was read.
+    headers: bool | None = None
 
 
 class PluginComponentWarning(SQLModel):
@@ -794,11 +797,31 @@ class AgentPluginLink(AgentPluginLinkBase, table=True):
     snapshot_credential_specs: Optional[list] = Field(
         default=None, sa_column=Column(JSONB, nullable=True)
     )
+    #: ``{"repositories": [...], "mcp": [...]}`` (``PluginRepositoryNeed`` /
+    #: ``PluginMcpNeed``) the installed version declares, frozen at install and
+    #: update. NULL: not frozen yet, read through ``link_needs``.
+    snapshot_needs: dict | None = Field(
+        default=None, sa_column=Column(JSONB(none_as_null=True), nullable=True)
+    )
+    #: ``{"<role>": {"url", "access"}}``: the repositories the agent's owner
+    #: chose or confirmed. Never travels with a bundle. Whether one still counts
+    #: is decided against the needs, by ``link_repositories``.
+    repo_bindings: dict | None = Field(
+        default=None, sa_column=Column(JSONB(none_as_null=True), nullable=True)
+    )
     created_at: datetime = Field(default_factory=lambda: datetime.now(UTC))
     updated_at: datetime = Field(default_factory=lambda: datetime.now(UTC))
 
     # Relationships
     plugin: Optional[LLMPluginMarketplacePlugin] = Relationship(back_populates="agent_links")
+
+
+class PluginRepositoryConfirmation(SQLModel):
+    """One repository, as the caller was shown it, that the owner agreed to."""
+
+    role: str
+    url: str
+    access: Literal["read", "write"]
 
 
 class AgentPluginLinkCreate(SQLModel):
@@ -808,6 +831,13 @@ class AgentPluginLinkCreate(SQLModel):
     conversation_mode: bool = True
     building_mode: bool = True
     disabled: bool = False
+    #: The repositories the plugin sets itself, as the caller was shown them
+    #: (role, url, access) and agreed to. Only an exact match with the needs
+    #: frozen at install is bound; the rest stay to be chosen. Ignored unless
+    #: the caller owns the agent.
+    confirm_repositories: list[PluginRepositoryConfirmation] = Field(
+        default_factory=list, max_length=20
+    )
 
 
 class AgentPluginLinkUpdate(SQLModel):

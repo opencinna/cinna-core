@@ -1,8 +1,9 @@
 import { useQueryClient } from "@tanstack/react-query"
 import { AlertTriangle, CheckCircle2, XCircle, Zap } from "lucide-react"
-import { useEffect, useState } from "react"
+import { useEffect, useRef, useState } from "react"
 
 import type { PluginSyncResponse } from "@/client"
+import { PluginAccessClosedNotice } from "@/components/Agents/PluginAccessClosedNotice"
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
@@ -14,6 +15,7 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog"
+import { useAgentPluginNeeds } from "@/hooks/useAgentPluginNeeds"
 import { EventTypes, eventService } from "@/services/eventService"
 import { invalidateAddons } from "@/utils/addons"
 import { AddonsCard } from "./AddonsCard"
@@ -63,6 +65,23 @@ export function AgentAddonsTab({ agentId }: AgentAddonsTabProps) {
   const [syncWarnings, setSyncWarnings] = useState<
     Record<string, PluginSyncWarning>
   >({})
+
+  const { needs, isOwner } = useAgentPluginNeeds(agentId)
+
+  // Allowing the agent again takes the notice and its button away; focus goes
+  // to the card below.
+  const cardRef = useRef<HTMLDivElement>(null)
+  const isClosed = !!needs?.github.closed_at
+  const wasClosed = useRef(isClosed)
+  useEffect(() => {
+    if (wasClosed.current && !isClosed) {
+      // After the confirm gave focus back to what opened it.
+      setTimeout(() => {
+        if (document.activeElement === document.body) cardRef.current?.focus()
+      })
+    }
+    wasClosed.current = isClosed
+  }, [isClosed])
 
   const [syncProgress, setSyncProgress] = useState<{
     isOpen: boolean
@@ -154,7 +173,13 @@ export function AgentAddonsTab({ agentId }: AgentAddonsTabProps) {
         </Alert>
       ))}
 
-      <AddonsCard agentId={agentId} onSyncResult={reportSyncResult} />
+      {isOwner && needs && (
+        <PluginAccessClosedNotice agentId={agentId} needs={needs} />
+      )}
+
+      <div ref={cardRef} tabIndex={-1} className="outline-none">
+        <AddonsCard agentId={agentId} onSyncResult={reportSyncResult} />
+      </div>
 
       {/* Chained after the mutation settles, never nested in it: a dialog that
           reports what a *finished* write did is the "chained is not nested"

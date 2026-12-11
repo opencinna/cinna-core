@@ -188,14 +188,18 @@ def repository_state(
 ) -> RepositoryStanding:
     """Where one repository a plugin needs stands. Calls nothing.
 
-    ``url`` None or not ``confirmed`` by the owner: ``needs_choice``. Assumes
-    GitHub is on; with it off there are no repository rows at all.
+    ``url`` None, or not ``confirmed`` by the owner: ``needs_choice``; except a
+    url that isn't a GitHub repository, which is ``unsupported_host`` as it
+    stands: there is nothing to confirm. Assumes GitHub is on; with it off there
+    are no repository rows at all.
     """
-    if url is None or not confirmed:
+    if url is None:
         return RepositoryStanding("needs_choice")
     repository = github_repository(url)
     if repository is None:
         return RepositoryStanding("unsupported_host")
+    if not confirmed:
+        return RepositoryStanding("needs_choice")
     if account is None:
         return RepositoryStanding("needs_sign_in")
     if account.state == "reconnect":

@@ -74,6 +74,7 @@ from app.api.routes import (
     oauth_apps,
     oauth_credentials,
     agent_env_credentials,
+    plugin_needs,
     private,
     security_events,
     server_config,
@@ -204,6 +205,7 @@ api_router.include_router(server_channels.router)
 api_router.include_router(user_channels.router)
 api_router.include_router(files.router)
 api_router.include_router(llm_plugins.router)
+api_router.include_router(plugin_needs.router)
 api_router.include_router(addons.router)  # /addons/directory (Cinna Desktop Add picker)
 api_router.include_router(capabilities.router)  # /capabilities (search, proposals, trust)
 api_router.include_router(mcp_directory.router)  # /mcp-directory/* (superuser)
