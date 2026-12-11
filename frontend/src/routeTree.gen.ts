@@ -35,6 +35,7 @@ import { Route as AgentApiSpecAgentIdRouteImport } from './routes/agent-api-spec
 import { Route as AcceptInviteDoneRouteImport } from './routes/accept-invite/done'
 import { Route as LayoutSettingsRouteImport } from './routes/_layout/settings'
 import { Route as LayoutSessionsRouteImport } from './routes/_layout/sessions'
+import { Route as LayoutMessagesRouteImport } from './routes/_layout/messages'
 import { Route as LayoutKnowledgeSourcesRouteImport } from './routes/_layout/knowledge-sources'
 import { Route as LayoutCredentialsRouteImport } from './routes/_layout/credentials'
 import { Route as LayoutCatalogRouteImport } from './routes/_layout/catalog'
@@ -53,6 +54,7 @@ import { Route as CredentialsOauthCallbackRouteImport } from './routes/credentia
 import { Route as LayoutTasksShortCodeRouteImport } from './routes/_layout/tasks/$shortCode'
 import { Route as LayoutTaskTaskIdRouteImport } from './routes/_layout/task/$taskId'
 import { Route as LayoutSessionSessionIdRouteImport } from './routes/_layout/session/$sessionId'
+import { Route as LayoutMessageMessageIdRouteImport } from './routes/_layout/message/$messageId'
 import { Route as LayoutKnowledgeArticleIdRouteImport } from './routes/_layout/knowledge/$articleId'
 import { Route as LayoutKnowledgeSourceSourceIdRouteImport } from './routes/_layout/knowledge-source/$sourceId'
 import { Route as LayoutDashboardsDashboardIdRouteImport } from './routes/_layout/dashboards/$dashboardId'
@@ -216,6 +218,11 @@ const LayoutSessionsRoute = LayoutSessionsRouteImport.update({
   path: '/sessions',
   getParentRoute: () => LayoutRoute,
 } as any)
+const LayoutMessagesRoute = LayoutMessagesRouteImport.update({
+  id: '/messages',
+  path: '/messages',
+  getParentRoute: () => LayoutRoute,
+} as any)
 const LayoutKnowledgeSourcesRoute = LayoutKnowledgeSourcesRouteImport.update({
   id: '/knowledge-sources',
   path: '/knowledge-sources',
@@ -306,6 +313,11 @@ const LayoutTaskTaskIdRoute = LayoutTaskTaskIdRouteImport.update({
 const LayoutSessionSessionIdRoute = LayoutSessionSessionIdRouteImport.update({
   id: '/session/$sessionId',
   path: '/session/$sessionId',
+  getParentRoute: () => LayoutRoute,
+} as any)
+const LayoutMessageMessageIdRoute = LayoutMessageMessageIdRouteImport.update({
+  id: '/message/$messageId',
+  path: '/message/$messageId',
   getParentRoute: () => LayoutRoute,
 } as any)
 const LayoutKnowledgeArticleIdRoute =
@@ -506,6 +518,7 @@ export interface FileRoutesByFullPath {
   '/catalog': typeof LayoutCatalogRouteWithChildren
   '/credentials': typeof LayoutCredentialsRoute
   '/knowledge-sources': typeof LayoutKnowledgeSourcesRoute
+  '/messages': typeof LayoutMessagesRoute
   '/sessions': typeof LayoutSessionsRouteWithChildren
   '/settings': typeof LayoutSettingsRoute
   '/accept-invite/done': typeof AcceptInviteDoneRoute
@@ -542,6 +555,7 @@ export interface FileRoutesByFullPath {
   '/dashboards/$dashboardId': typeof LayoutDashboardsDashboardIdRoute
   '/knowledge-source/$sourceId': typeof LayoutKnowledgeSourceSourceIdRoute
   '/knowledge/$articleId': typeof LayoutKnowledgeArticleIdRoute
+  '/message/$messageId': typeof LayoutMessageMessageIdRoute
   '/session/$sessionId': typeof LayoutSessionSessionIdRoute
   '/task/$taskId': typeof LayoutTaskTaskIdRoute
   '/tasks/$shortCode': typeof LayoutTasksShortCodeRoute
@@ -580,6 +594,7 @@ export interface FileRoutesByTo {
   '/artifacts': typeof LayoutArtifactsRoute
   '/credentials': typeof LayoutCredentialsRoute
   '/knowledge-sources': typeof LayoutKnowledgeSourcesRoute
+  '/messages': typeof LayoutMessagesRoute
   '/settings': typeof LayoutSettingsRoute
   '/accept-invite/done': typeof AcceptInviteDoneRoute
   '/agent-api-spec/$agentId': typeof AgentApiSpecAgentIdRoute
@@ -615,6 +630,7 @@ export interface FileRoutesByTo {
   '/dashboards/$dashboardId': typeof LayoutDashboardsDashboardIdRoute
   '/knowledge-source/$sourceId': typeof LayoutKnowledgeSourceSourceIdRoute
   '/knowledge/$articleId': typeof LayoutKnowledgeArticleIdRoute
+  '/message/$messageId': typeof LayoutMessageMessageIdRoute
   '/session/$sessionId': typeof LayoutSessionSessionIdRoute
   '/task/$taskId': typeof LayoutTaskTaskIdRoute
   '/tasks/$shortCode': typeof LayoutTasksShortCodeRoute
@@ -658,6 +674,7 @@ export interface FileRoutesById {
   '/_layout/catalog': typeof LayoutCatalogRouteWithChildren
   '/_layout/credentials': typeof LayoutCredentialsRoute
   '/_layout/knowledge-sources': typeof LayoutKnowledgeSourcesRoute
+  '/_layout/messages': typeof LayoutMessagesRoute
   '/_layout/sessions': typeof LayoutSessionsRouteWithChildren
   '/_layout/settings': typeof LayoutSettingsRoute
   '/accept-invite/done': typeof AcceptInviteDoneRoute
@@ -694,6 +711,7 @@ export interface FileRoutesById {
   '/_layout/dashboards/$dashboardId': typeof LayoutDashboardsDashboardIdRoute
   '/_layout/knowledge-source/$sourceId': typeof LayoutKnowledgeSourceSourceIdRoute
   '/_layout/knowledge/$articleId': typeof LayoutKnowledgeArticleIdRoute
+  '/_layout/message/$messageId': typeof LayoutMessageMessageIdRoute
   '/_layout/session/$sessionId': typeof LayoutSessionSessionIdRoute
   '/_layout/task/$taskId': typeof LayoutTaskTaskIdRoute
   '/_layout/tasks/$shortCode': typeof LayoutTasksShortCodeRoute
@@ -737,6 +755,7 @@ export interface FileRouteTypes {
     | '/catalog'
     | '/credentials'
     | '/knowledge-sources'
+    | '/messages'
     | '/sessions'
     | '/settings'
     | '/accept-invite/done'
@@ -773,6 +792,7 @@ export interface FileRouteTypes {
     | '/dashboards/$dashboardId'
     | '/knowledge-source/$sourceId'
     | '/knowledge/$articleId'
+    | '/message/$messageId'
     | '/session/$sessionId'
     | '/task/$taskId'
     | '/tasks/$shortCode'
@@ -811,6 +831,7 @@ export interface FileRouteTypes {
     | '/artifacts'
     | '/credentials'
     | '/knowledge-sources'
+    | '/messages'
     | '/settings'
     | '/accept-invite/done'
     | '/agent-api-spec/$agentId'
@@ -846,6 +867,7 @@ export interface FileRouteTypes {
     | '/dashboards/$dashboardId'
     | '/knowledge-source/$sourceId'
     | '/knowledge/$articleId'
+    | '/message/$messageId'
     | '/session/$sessionId'
     | '/task/$taskId'
     | '/tasks/$shortCode'
@@ -888,6 +910,7 @@ export interface FileRouteTypes {
     | '/_layout/catalog'
     | '/_layout/credentials'
     | '/_layout/knowledge-sources'
+    | '/_layout/messages'
     | '/_layout/sessions'
     | '/_layout/settings'
     | '/accept-invite/done'
@@ -924,6 +947,7 @@ export interface FileRouteTypes {
     | '/_layout/dashboards/$dashboardId'
     | '/_layout/knowledge-source/$sourceId'
     | '/_layout/knowledge/$articleId'
+    | '/_layout/message/$messageId'
     | '/_layout/session/$sessionId'
     | '/_layout/task/$taskId'
     | '/_layout/tasks/$shortCode'
@@ -1158,6 +1182,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof LayoutSessionsRouteImport
       parentRoute: typeof LayoutRoute
     }
+    '/_layout/messages': {
+      id: '/_layout/messages'
+      path: '/messages'
+      fullPath: '/messages'
+      preLoaderRoute: typeof LayoutMessagesRouteImport
+      parentRoute: typeof LayoutRoute
+    }
     '/_layout/knowledge-sources': {
       id: '/_layout/knowledge-sources'
       path: '/knowledge-sources'
@@ -1282,6 +1313,13 @@ declare module '@tanstack/react-router' {
       path: '/session/$sessionId'
       fullPath: '/session/$sessionId'
       preLoaderRoute: typeof LayoutSessionSessionIdRouteImport
+      parentRoute: typeof LayoutRoute
+    }
+    '/_layout/message/$messageId': {
+      id: '/_layout/message/$messageId'
+      path: '/message/$messageId'
+      fullPath: '/message/$messageId'
+      preLoaderRoute: typeof LayoutMessageMessageIdRouteImport
       parentRoute: typeof LayoutRoute
     }
     '/_layout/knowledge/$articleId': {
@@ -1590,6 +1628,7 @@ interface LayoutRouteChildren {
   LayoutCatalogRoute: typeof LayoutCatalogRouteWithChildren
   LayoutCredentialsRoute: typeof LayoutCredentialsRoute
   LayoutKnowledgeSourcesRoute: typeof LayoutKnowledgeSourcesRoute
+  LayoutMessagesRoute: typeof LayoutMessagesRoute
   LayoutSessionsRoute: typeof LayoutSessionsRouteWithChildren
   LayoutSettingsRoute: typeof LayoutSettingsRoute
   LayoutIndexRoute: typeof LayoutIndexRoute
@@ -1612,6 +1651,7 @@ interface LayoutRouteChildren {
   LayoutDashboardsDashboardIdRoute: typeof LayoutDashboardsDashboardIdRoute
   LayoutKnowledgeSourceSourceIdRoute: typeof LayoutKnowledgeSourceSourceIdRoute
   LayoutKnowledgeArticleIdRoute: typeof LayoutKnowledgeArticleIdRoute
+  LayoutMessageMessageIdRoute: typeof LayoutMessageMessageIdRoute
   LayoutSessionSessionIdRoute: typeof LayoutSessionSessionIdRoute
   LayoutTaskTaskIdRoute: typeof LayoutTaskTaskIdRoute
   LayoutTasksShortCodeRoute: typeof LayoutTasksShortCodeRoute
@@ -1633,6 +1673,7 @@ const LayoutRouteChildren: LayoutRouteChildren = {
   LayoutCatalogRoute: LayoutCatalogRouteWithChildren,
   LayoutCredentialsRoute: LayoutCredentialsRoute,
   LayoutKnowledgeSourcesRoute: LayoutKnowledgeSourcesRoute,
+  LayoutMessagesRoute: LayoutMessagesRoute,
   LayoutSessionsRoute: LayoutSessionsRouteWithChildren,
   LayoutSettingsRoute: LayoutSettingsRoute,
   LayoutIndexRoute: LayoutIndexRoute,
@@ -1655,6 +1696,7 @@ const LayoutRouteChildren: LayoutRouteChildren = {
   LayoutDashboardsDashboardIdRoute: LayoutDashboardsDashboardIdRoute,
   LayoutKnowledgeSourceSourceIdRoute: LayoutKnowledgeSourceSourceIdRoute,
   LayoutKnowledgeArticleIdRoute: LayoutKnowledgeArticleIdRoute,
+  LayoutMessageMessageIdRoute: LayoutMessageMessageIdRoute,
   LayoutSessionSessionIdRoute: LayoutSessionSessionIdRoute,
   LayoutTaskTaskIdRoute: LayoutTaskTaskIdRoute,
   LayoutTasksShortCodeRoute: LayoutTasksShortCodeRoute,

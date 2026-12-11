@@ -5,6 +5,7 @@ import {
   SidebarGroup,
   SidebarGroupContent,
   SidebarMenu,
+  SidebarMenuBadge,
   SidebarMenuButton,
   SidebarMenuItem,
   useSidebar,
@@ -19,6 +20,8 @@ export type Item = {
    * `/artifact/<id>` too). Equality on `path` stays the default.
    */
   activePrefix?: string
+  /** A count beside the title; nothing is shown at 0. */
+  badge?: { count: number; label: string }
 }
 
 interface MainProps {
@@ -45,19 +48,40 @@ export function Main({ items }: MainProps) {
               currentPath === item.path ||
               (item.activePrefix !== undefined &&
                 currentPath.startsWith(item.activePrefix))
+            const badge =
+              item.badge && item.badge.count > 0 ? item.badge : undefined
 
             return (
               <SidebarMenuItem key={item.title}>
                 <SidebarMenuButton
-                  tooltip={item.title}
+                  tooltip={
+                    badge ? `${item.title} (${badge.label})` : item.title
+                  }
                   isActive={isActive}
                   asChild
                 >
                   <RouterLink to={item.path} onClick={handleMenuClick}>
-                    <item.icon />
-                    <span>{item.title}</span>
+                    {badge ? (
+                      <span className="relative">
+                        <item.icon className="size-4" />
+                        <span className="absolute -top-0.5 -right-0.5 hidden size-1.5 rounded-full border border-sidebar-background bg-primary group-data-[collapsible=icon]:block" />
+                      </span>
+                    ) : (
+                      <item.icon />
+                    )}
+                    <span>
+                      {item.title}
+                      {badge && (
+                        <span className="sr-only">, {badge.label}</span>
+                      )}
+                    </span>
                   </RouterLink>
                 </SidebarMenuButton>
+                {badge && (
+                  <SidebarMenuBadge aria-hidden="true">
+                    {badge.count > 99 ? "99+" : badge.count}
+                  </SidebarMenuBadge>
+                )}
               </SidebarMenuItem>
             )
           })}

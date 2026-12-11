@@ -95,6 +95,12 @@ export default defineConfig(({ mode }) => {
     resolve: {
       alias: {
         "@": path.resolve(__dirname, "./src"),
+        // Its browser build needs `document`, which the Markdown worker
+        // (components/Messages/messageMarkdown.worker.ts) does not have.
+        "decode-named-character-reference": path.resolve(
+          __dirname,
+          "./node_modules/decode-named-character-reference/index.js",
+        ),
       },
     },
     plugins: [

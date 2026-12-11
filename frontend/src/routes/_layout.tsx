@@ -17,6 +17,7 @@ import { useEventBusConnection } from "@/hooks/useEventBus"
 import { useNavigationTracker } from "@/hooks/useNavigationHistory"
 import { useRoleEvents } from "@/hooks/useRoleEvents"
 import { clearSession } from "@/lib/authSession"
+import { safeRedirectPath } from "@/utils"
 
 interface HeaderContextType {
   setHeaderContent: (content: ReactNode) => void
@@ -43,16 +44,24 @@ function AuthCheckingPending() {
 export const Route = createFileRoute("/_layout")({
   component: Layout,
   pendingComponent: AuthCheckingPending,
-  beforeLoad: async () => {
+  beforeLoad: async ({ location }) => {
+    // Carry the page the visitor asked for through sign-in (e.g. an emailed
+    // link). `safeRedirectPath` keeps it a path inside this app.
+    const target = safeRedirectPath(location.href)
+    const toLogin = () =>
+      redirect({
+        to: "/login",
+        search: target === "/" ? undefined : { redirect: target },
+      })
     if (!isLoggedIn()) {
-      throw redirect({ to: "/login" })
+      throw toLogin()
     }
     try {
       await LoginService.testToken()
     } catch (error: any) {
       if (isSessionRejection(error?.status)) {
         clearSession()
-        throw redirect({ to: "/login" })
+        throw toLogin()
       }
       throw error
     }

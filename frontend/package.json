@@ -79,10 +79,13 @@
     "react-markdown": "^10.1.0",
     "rehype-sanitize": "^6.0.0",
     "remark-gfm": "^4.0.1",
+    "remark-parse": "^11.0.0",
+    "remark-rehype": "^11.1.2",
     "socket.io-client": "^4.8.3",
     "sonner": "^2.0.7",
     "tailwind-merge": "^3.4.0",
     "tailwindcss": "^4.1.17",
+    "unified": "^11.0.5",
     "zod": "^4.1.13"
   },
   "devDependencies": {
@@ -92,6 +95,7 @@
     "@tanstack/router-devtools": "^1.140.0",
     "@tanstack/router-plugin": "^1.140.0",
     "@types/hast": "^3.0.5",
+    "@types/mdast": "^4.0.4",
     "@types/node": "^25.0.2",
     "@types/react": "^19.2.7",
     "@types/react-dom": "^19.2.3",

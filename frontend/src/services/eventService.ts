@@ -112,6 +112,11 @@ export const EventTypes = {
   // install progress. Meta carries `{proposal}` (CapabilityProposalPublic).
   CAPABILITY_PROPOSAL_UPDATED: "capability_proposal_updated",
 
+  // Person-to-person messages (the Messages page). Not the session MESSAGE_*
+  // events above. Meta carries `{message_id}`; `model_id` is null.
+  USER_MESSAGE_RECEIVED: "user_message_received",
+  USER_MESSAGE_UPDATED: "user_message_updated",
+
   // Generic notification
   NOTIFICATION: "notification",
 } as const

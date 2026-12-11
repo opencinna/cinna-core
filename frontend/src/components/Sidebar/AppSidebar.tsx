@@ -1,5 +1,5 @@
 import { Link as RouterLink, useRouterState } from "@tanstack/react-router"
-import { Bot, Key, MessageSquare, Bell, ClipboardList, Home, Shapes, Store } from "lucide-react"
+import { Bot, Key, MessageSquare, Bell, ClipboardList, Home, Mail, Shapes, Store } from "lucide-react"
 import { useQuery, useQueryClient } from "@tanstack/react-query"
 
 import { Logo } from "@/components/Common/Logo"
@@ -26,6 +26,10 @@ import { User } from "./User"
 import { AdminMenu } from "./AdminMenu"
 import { SidebarDashboardSwitcher } from "./SidebarDashboardMenu"
 import { ActivitiesService } from "@/client"
+import {
+  invalidateUserMessages,
+  useWaitingMessageCount,
+} from "@/components/Messages/messageQueries"
 import { cn } from "@/lib/utils"
 import { useMultiEventSubscription, useConnectionStatus, EventTypes } from "@/hooks/useEventBus"
 
@@ -35,6 +39,12 @@ const menuItems: Item[] = [
   { icon: Bot, title: "Agents", path: "/agents" },
   { icon: MessageSquare, title: "Sessions", path: "/sessions" },
   {
+    icon: Mail,
+    title: "Messages",
+    path: "/messages",
+    activePrefix: "/message",
+  },
+  {
     icon: Shapes,
     title: "Artifacts",
     path: "/artifacts",
@@ -42,6 +52,38 @@ const menuItems: Item[] = [
   },
   { icon: Key, title: "Credentials", path: "/credentials" },
 ]
+
+/**
+ * Keeps the waiting count, the Messages list and an open message fresh. Called
+ * from `AppSidebar` itself: on mobile the sidebar's children are mounted only
+ * while it is open.
+ */
+function useLiveUserMessages(): number {
+  const queryClient = useQueryClient()
+  const waiting = useWaitingMessageCount()
+
+  useMultiEventSubscription(
+    [EventTypes.USER_MESSAGE_RECEIVED, EventTypes.USER_MESSAGE_UPDATED],
+    () => {
+      void invalidateUserMessages(queryClient)
+    },
+  )
+
+  return waiting
+}
+
+/** The menu items, with Messages' waiting count on its entry. */
+function MainMenu({ waiting }: { waiting: number }) {
+  return (
+    <Main
+      items={menuItems.map((item) =>
+        item.path === "/messages"
+          ? { ...item, badge: { count: waiting, label: `${waiting} waiting` } }
+          : item,
+      )}
+    />
+  )
+}
 
 function CatalogMenu() {
   const { isMobile, setOpenMobile } = useSidebar()
@@ -144,6 +186,7 @@ export function AppSidebar() {
   const { user: currentUser } = useAuth()
   const { isDeveloper } = useRole()
   const { workspacesEnabled } = useWorkspace()
+  const waitingMessages = useLiveUserMessages()
 
   // Workspace switcher visibility follows the user's `workspacesEnabled`
   // preference (Settings → Interface). Dashboard / agentic-teams switchers
@@ -166,7 +209,7 @@ export function AppSidebar() {
             <SidebarSeparator />
           </>
         )}
-        <Main items={menuItems} />
+        <MainMenu waiting={waitingMessages} />
       </SidebarContent>
       <SidebarFooter>
         <SidebarGroup className="p-0">
