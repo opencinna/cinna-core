@@ -926,6 +926,11 @@ class ChannelIngestionService:
         "identity_caller_id",
         "identity_binding_id",
         "identity_binding_assignment_id",
+        # User messages: the message a chat was opened from, and the mark that
+        # the chat carries another person's words (an opened message, an
+        # outside task). Stamped before the first turn can start.
+        "opened_message_id",
+        "outside_origin",
     )
 
     @staticmethod

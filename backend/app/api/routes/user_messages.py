@@ -23,10 +23,13 @@ from starlette.background import BackgroundTask
 from starlette.responses import FileResponse, JSONResponse
 
 from app.api.deps import CurrentUser, SessionDep
-from app.models import Message
+from app.models import InputTaskPublic, Message
 from app.models.messages.user_message import (
     UserMessageBox,
     UserMessageCreate,
+    UserMessageMakeTask,
+    UserMessageOpen,
+    UserMessageOpened,
     UserMessagePublic,
     UserMessagesPublic,
     UserMessageThreadPublic,
@@ -54,6 +57,7 @@ from app.services.messages.user_message_errors import (
     UserMessageError,
     user_message_errors,
 )
+from app.services.messages.user_message_open_service import UserMessageOpenService
 from app.services.messages.user_message_post_commit import run_post_commit
 from app.services.messages.user_message_send_service import UserMessageSendService
 from app.services.messages.user_message_service import UserMessageService
@@ -373,6 +377,53 @@ def update_user_message(
         )
     background_tasks.add_task(run_post_commit, effects)
     return message
+
+
+@router.post("/{message_id}/open", response_model=UserMessageOpened)
+def open_user_message(
+    *,
+    session: SessionDep,
+    current_user: CurrentUser,
+    background_tasks: BackgroundTasks,
+    message_id: uuid.UUID,
+    body: UserMessageOpen,
+) -> Any:
+    """Open a received message with one of the caller's agents.
+
+    Prepares a chat (``session_id``, or a new one) with the message as
+    ``message.md`` and its files, marks the chat as carrying another person's
+    words, and marks the message handled. Nothing is sent: the client puts
+    ``files`` and ``prefill`` in its composer.
+    """
+    with user_message_errors():
+        opened, effects = UserMessageOpenService.open(
+            session, current_user.id, message_id, body.agent_id, body.session_id
+        )
+    background_tasks.add_task(run_post_commit, effects)
+    return opened
+
+
+@router.post("/{message_id}/task", response_model=InputTaskPublic, status_code=201)
+def make_task_from_user_message(
+    *,
+    session: SessionDep,
+    current_user: CurrentUser,
+    background_tasks: BackgroundTasks,
+    message_id: uuid.UUID,
+    body: UserMessageMakeTask,
+) -> Any:
+    """Make a Backlog task for one of the caller's agents from a received message.
+
+    The task carries ``message.md`` and the files, and runs only once its
+    owner confirmed it (``approve_outside_content`` on execute). The message
+    is marked handled.
+    """
+    with user_message_errors():
+        task, effects = UserMessageOpenService.make_task(
+            session, current_user.id, message_id, body.agent_id
+        )
+    background_tasks.add_task(run_post_commit, effects)
+    return task
 
 
 @router.delete("/{message_id}", response_model=Message)

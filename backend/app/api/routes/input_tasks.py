@@ -395,12 +395,19 @@ async def execute_task(
 
     Requires a selected_agent_id to be set on the task.
     The backend handles sending the initial message to the session.
+
+    A task made from another person's message (``outside_origin``) runs only
+    once its owner confirmed it: 409 ``outside_content_unapproved`` until a
+    call with ``approve_outside_content: true``.
     """
     try:
         task = InputTaskService.get_task_with_ownership_check(
             db_session=session,
             task_id=id,
             user_id=current_user.id,
+        )
+        InputTaskService.confirm_outside_content(
+            session, task, execute_in.approve_outside_content
         )
 
         # Get attached file IDs to send with the message

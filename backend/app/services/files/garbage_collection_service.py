@@ -1,9 +1,10 @@
 import logging
 from datetime import UTC, datetime, timedelta
 
+from sqlalchemy import exists
 from sqlmodel import Session, select
 
-from app.models.files.file_upload import FileUpload, MessageFile
+from app.models.files.file_upload import FileUpload, InputTaskFile, MessageFile
 from app.services.files.file_storage_service import FileStorageService
 
 logger = logging.getLogger(__name__)
@@ -48,14 +49,17 @@ class GarbageCollectionService:
     @staticmethod
     def cleanup_abandoned_temp_files(session: Session) -> int:
         """
-        Delete temporary files older than 24 hours (never attached to message).
+        Delete temporary files older than 24 hours (never attached to a message or task).
 
         Returns count of deleted files.
         """
         threshold = datetime.now(UTC) - timedelta(hours=24)
 
         statement = select(FileUpload).where(
-            FileUpload.status == "temporary", FileUpload.uploaded_at < threshold
+            FileUpload.status == "temporary",
+            FileUpload.uploaded_at < threshold,
+            # A file linked to a task is in use (the link would cascade away).
+            ~exists().where(InputTaskFile.file_id == FileUpload.id),
         )
         files = session.exec(statement).all()
 

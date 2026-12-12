@@ -50,6 +50,15 @@ from app.services.ai_functions.ai_functions_service import AIFunctionsService
 
 logger = logging.getLogger(__name__)
 
+# Execute refusal for a task made from another person's message that its
+# owner has not confirmed yet (``outside_origin``).
+OUTSIDE_CONTENT_UNAPPROVED = "outside_content_unapproved"
+# Where agent-created work waits in Backlog instead of starting.
+OUTSIDE_WAITS_NOTE = (
+    "it waits in the Backlog for the user to start it, because this "
+    "conversation started from a message from another person"
+)
+
 # System comment reason when a protocol environment's session ends on delegated
 # or automated work without a final tasks_report (see requires_report).
 ENDED_WITHOUT_REPORTING = "Ended without reporting"
@@ -501,6 +510,9 @@ class InputTaskService:
         db_session: DBSession,
         user_id: UUID,
         data: InputTaskCreate,
+        *,
+        outside_origin: bool = False,
+        source_user_message_id: UUID | None = None,
     ) -> InputTask:
         """
         Create a new input task with auto-generated short code.
@@ -516,11 +528,16 @@ class InputTaskService:
             db_session: Database session
             user_id: User ID creating the task
             data: Task creation data (including agent_initiated, auto_execute, source_session_id, file_ids)
+            outside_origin: The task carries another person's words; see
+                ``create_task_idempotent``.
+            source_user_message_id: The user message it was made from.
         """
         task, _created = InputTaskService.create_task_idempotent(
             db_session=db_session,
             user_id=user_id,
             data=data,
+            outside_origin=outside_origin,
+            source_user_message_id=source_user_message_id,
         )
         return task
 
@@ -529,10 +546,19 @@ class InputTaskService:
         db_session: DBSession,
         user_id: UUID,
         data: InputTaskCreate,
+        *,
+        outside_origin: bool = False,
+        source_user_message_id: UUID | None = None,
     ) -> tuple[InputTask, bool]:
         """
         Create a task, or return the one this owner already created under the
         same ``external_ref``.
+
+        ``outside_origin`` marks a task carrying another person's words (made
+        from a user message, or by an agent in a chat that does): it is
+        created with ``auto_execute`` off and runs only once its owner
+        confirmed it (``approve_outside_content``). Not part of
+        ``InputTaskCreate`` on purpose: no client sets it.
 
         Returns:
             ``(task, created)``. ``created`` is False when an existing row was
@@ -618,7 +644,9 @@ class InputTaskService:
             selected_agent_id=selected_agent_id,
             user_workspace_id=user_workspace_id,
             agent_initiated=data.agent_initiated,
-            auto_execute=data.auto_execute and not data.external_executor,
+            auto_execute=(
+                data.auto_execute and not data.external_executor and not outside_origin
+            ),
             source_session_id=data.source_session_id,
             status=InputTaskStatus.NEW,
             refinement_history=[],
@@ -632,6 +660,8 @@ class InputTaskService:
             external_ref=external_ref,
             delegation_metadata=delegation_metadata,
             external_executor=data.external_executor,
+            outside_origin=outside_origin,
+            source_user_message_id=source_user_message_id,
         )
         db_session.add(task)
         try:
@@ -816,6 +846,7 @@ class InputTaskService:
         source_session_id = data.source_session_id
         user_workspace_id = None
         team_id = None
+        outside = False
 
         # Resolve source session context
         if source_session_id:
@@ -823,6 +854,9 @@ class InputTaskService:
             if not source_session:
                 raise ValidationError("Source session not found")
             user_workspace_id = source_session.user_workspace_id
+            # A chat carrying another person's words: what its agent creates
+            # inherits that and never starts by itself.
+            outside = source_session.outside_origin
 
             # Inherit team context from the calling session's task.
             # Use Session.source_task_id (immutable) instead of
@@ -885,7 +919,7 @@ class InputTaskService:
         # Own queue (tasks_create without an assignee): assigned to the
         # calling agent but never started here; a person runs it.
         own_queue = bool(getattr(data, "own_queue", False))
-        start_now = bool(selected_agent_id) and not own_queue
+        start_now = bool(selected_agent_id) and not own_queue and not outside
 
         task_data = InputTaskCreate(
             original_message=message,
@@ -907,6 +941,7 @@ class InputTaskService:
             # call that lost the insert race — fires none of the side effects.
             task, created = InputTaskService.create_task_idempotent(
                 db_session=db_session, user_id=user_id, data=task_data,
+                outside_origin=outside,
             )
             if not created:
                 return (task, resolved_name, False) if with_created else (task, resolved_name)
@@ -961,17 +996,24 @@ class InputTaskService:
                     db_session=db_session,
                     user_id=user_id,
                     data=task_data,
+                    outside_origin=outside,
                 )
 
+            if own_queue:
+                note = f"Task {task.short_code} added to {resolved_name}'s queue"
+            elif outside and selected_agent_id:
+                note = (
+                    f"Task {task.short_code} created for {resolved_name}; "
+                    f"{OUTSIDE_WAITS_NOTE}"
+                )
+            else:
+                note = f"Task {task.short_code} created in inbox"
             if source_session_id:
                 MessageService.create_message(
                     session=db_session,
                     session_id=source_session_id,
                     role="system",
-                    content=(
-                        f"Task {task.short_code} added to {resolved_name}'s queue"
-                        if own_queue else f"Task {task.short_code} created in inbox"
-                    ),
+                    content=note,
                     message_metadata={
                         "task_created": True,
                         "task_id": str(task.id),
@@ -1016,6 +1058,16 @@ class InputTaskService:
             Tuple of (success, session, error_message)
         """
         db_session.refresh(task)
+        if task.outside_origin and task.outside_approved_at is None:
+            # Every start path comes through here: the execute route (which
+            # records the confirmation first), auto-execute, triggers, the
+            # task protocol. Without the owner's confirmation it is a skip.
+            logger.info(
+                "Task %s not started: made from another person's message, "
+                "not confirmed by its owner yet",
+                task.id,
+            )
+            return False, None, OUTSIDE_CONTENT_UNAPPROVED
         if task.external_executor:
             return False, None, (
                 f"Task is executed by {task.external_executor}. "
@@ -1084,6 +1136,9 @@ class InputTaskService:
                     "mode": mode,
                     "source_task_id": task.id,
                     "session_metadata_extra": {"task_id": str(task.id)},
+                    # The run carries another person's words: nothing its
+                    # agent creates starts by itself.
+                    **({"outside_origin": True} if task.outside_origin else {}),
                 },
                 acting_user_id=acting_user_id,
             )
@@ -1124,6 +1179,26 @@ class InputTaskService:
 
         logger.info(f"Task {task.id} executed: session {new_session.id} created")
         return True, new_session, None
+
+    @staticmethod
+    def confirm_outside_content(
+        db_session: DBSession, task: InputTask, approve: bool
+    ) -> None:
+        """Gate a person's run of an ``outside_origin`` task on their confirmation.
+
+        Not confirmed yet and not confirming now: 409
+        ``outside_content_unapproved``. Confirming records it once; later runs
+        need no confirmation.
+        """
+        if not task.outside_origin or task.outside_approved_at is not None:
+            return
+        if not approve:
+            raise ConflictError(OUTSIDE_CONTENT_UNAPPROVED)
+        task.outside_approved_at = datetime.now(UTC)
+        task.updated_at = task.outside_approved_at
+        db_session.add(task)
+        db_session.commit()
+        db_session.refresh(task)
 
     @staticmethod
     def get_task(db_session: DBSession, task_id: UUID) -> Optional[InputTask]:
@@ -3193,6 +3268,13 @@ class InputTaskService:
             assigned_node_id = target_node.id
             assigned_agent_id = target_node.agent_id
 
+        # Another person's words, in the parent or in the chat creating this:
+        # the subtask inherits that and waits in Backlog.
+        outside = parent.outside_origin
+        if not outside and data.source_session_id:
+            source_session = db_session.get(Session, data.source_session_id)
+            outside = bool(source_session and source_session.outside_origin)
+
         # Create the subtask
         subtask_create = InputTaskCreate(
             original_message=f"{data.title}\n\n{data.description or ''}".strip(),
@@ -3212,6 +3294,7 @@ class InputTaskService:
             db_session=db_session,
             user_id=parent.owner_id,
             data=subtask_create,
+            outside_origin=outside,
         )
         if not created:
             # Matched by external_ref (a retried or concurrent tasks_create):

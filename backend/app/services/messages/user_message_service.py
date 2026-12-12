@@ -75,8 +75,8 @@ def _in_box(box: UserMessageBox) -> list[Any]:
 class UserMessageService:
     # ── Building responses ─────────────────────────────────────────
 
-    @staticmethod
-    def _present_fields(session: Session, held: Sequence[Held]) -> list[dict[str, Any]]:
+    @classmethod
+    def _present_fields(cls, session: Session, held: Sequence[Held]) -> list[dict[str, Any]]:
         """The fields of each message as the owner of its side sees it, minus the body."""
         message_ids = [message.id for message, _ in held]
         user_ids = {
@@ -104,6 +104,7 @@ class UserMessageService:
                     id=file.id, name=file.path, size=file.size, mime_type=file.mime_type
                 )
             )
+        reply_origins = cls._reply_origins(session, held)
         return [
             {
                 "id": message.id,
@@ -121,9 +122,51 @@ class UserMessageService:
                 "read_at": side.read_at,
                 "handled_at": side.handled_at,
                 "archived": side.archived_at is not None,
+                "origin_session_id": side.origin_session_id
+                if side.role == UserMessageRole.SENDER
+                else None,
+                "reply_to_origin_session_id": reply_origins.get(
+                    (side.user_id, message.reply_to)
+                )
+                if side.role == UserMessageRole.RECIPIENT and message.reply_to
+                else None,
             }
             for message, side in held
         ]
+
+    @staticmethod
+    def _reply_origins(
+        session: Session, held: Sequence[Held]
+    ) -> dict[tuple[uuid.UUID, uuid.UUID], uuid.UUID]:
+        """For received replies: the chat that drafted the message they answer.
+
+        Keyed by ``(user, replied-to message)`` and read from that user's own
+        sender side, so nothing of the other side is disclosed.
+        """
+        wanted = {
+            (side.user_id, message.reply_to)
+            for message, side in held
+            if side.role == UserMessageRole.RECIPIENT and message.reply_to
+        }
+        if not wanted:
+            return {}
+        rows = session.exec(
+            select(
+                UserMessageSide.user_id,
+                UserMessageSide.message_id,
+                UserMessageSide.origin_session_id,
+            ).where(
+                col(UserMessageSide.user_id).in_({user for user, _ in wanted}),
+                col(UserMessageSide.message_id).in_({mid for _, mid in wanted}),
+                col(UserMessageSide.role) == UserMessageRole.SENDER,
+                col(UserMessageSide.origin_session_id).is_not(None),
+            )
+        ).all()
+        return {
+            (user_id, message_id): origin
+            for user_id, message_id, origin in rows
+            if origin is not None and (user_id, message_id) in wanted
+        }
 
     @classmethod
     def present(cls, session: Session, held: Sequence[Held]) -> list[UserMessagePublic]:

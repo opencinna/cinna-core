@@ -21,6 +21,7 @@ from sqlalchemy import BigInteger, Column, DateTime, Index, Text, text
 from sqlmodel import Field, SQLModel
 
 from app.core.config import settings
+from app.models.files.file_upload import FileUploadPublic
 
 TITLE_MAX_LENGTH = 200
 SUMMARY_MAX_LENGTH = 500
@@ -163,6 +164,12 @@ class UserMessageListItem(SQLModel):
     read_at: datetime | None = None
     handled_at: datetime | None = None
     archived: bool = False
+    # The caller's own chat that drafted this message (sender only; null once
+    # that chat is deleted). The recipient never sees it.
+    origin_session_id: uuid.UUID | None = None
+    # For a reply the caller received: the caller's chat that drafted the
+    # message it answers, read from the caller's own side row.
+    reply_to_origin_session_id: uuid.UUID | None = None
 
 
 class UserMessagePublic(UserMessageListItem):
@@ -247,3 +254,31 @@ class UserMessageCreate(UserMessageContent):
     client_ref: ClientRef
     recipient_id: uuid.UUID
     reply_to: uuid.UUID | None = None
+
+
+# ── Open with agent, make a task ────────────────────────────────────
+
+
+class UserMessageOpen(SQLModel):
+    """Open a received message in a chat with one of the caller's agents."""
+
+    agent_id: uuid.UUID
+    # One of the caller's own conversation chats with that agent; a new chat
+    # when absent.
+    session_id: uuid.UUID | None = None
+
+
+class UserMessageOpened(SQLModel):
+    """The chat is prepared; nothing was sent. The client fills its composer."""
+
+    session_id: uuid.UUID
+    created: bool
+    prefill: str
+    # ``message.md`` first, then the message's files.
+    files: list[FileUploadPublic]
+
+
+class UserMessageMakeTask(SQLModel):
+    """Make a Backlog task for one of the caller's agents from a received message."""
+
+    agent_id: uuid.UUID

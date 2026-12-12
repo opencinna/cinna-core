@@ -10995,6 +10995,64 @@ export const AgentGuestSharesPublicSchema = {
     title: 'AgentGuestSharesPublic'
 } as const;
 
+export const AgentMessageDraftCreateSchema = {
+    properties: {
+        title: {
+            type: 'string',
+            maxLength: 200,
+            minLength: 1,
+            title: 'Title'
+        },
+        summary: {
+            type: 'string',
+            maxLength: 500,
+            minLength: 1,
+            title: 'Summary'
+        },
+        body: {
+            type: 'string',
+            title: 'Body'
+        },
+        to: {
+            type: 'string',
+            maxLength: 320,
+            minLength: 1,
+            title: 'To'
+        },
+        session_id: {
+            type: 'string',
+            format: 'uuid',
+            title: 'Session Id'
+        },
+        files: {
+            items: {
+                type: 'string'
+            },
+            type: 'array',
+            maxItems: 20,
+            title: 'Files',
+            default: []
+        },
+        reply_to: {
+            anyOf: [
+                {
+                    type: 'string',
+                    format: 'uuid'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Reply To'
+        }
+    },
+    additionalProperties: false,
+    type: 'object',
+    required: ['title', 'summary', 'body', 'to', 'session_id'],
+    title: 'AgentMessageDraftCreate',
+    description: `\`\`POST /agent/messages/drafts\`\`: files are workspace paths core pulls.`
+} as const;
+
 export const AgentPluginLinkCreateSchema = {
     properties: {
         plugin_id: {
@@ -16682,6 +16740,33 @@ export const Body_cli_account_create_artifactSchema = {
     title: 'Body_cli-account_create_artifact'
 } as const;
 
+export const Body_cli_account_create_message_draftSchema = {
+    properties: {
+        payload: {
+            type: 'string',
+            title: 'Payload'
+        },
+        files: {
+            anyOf: [
+                {
+                    items: {
+                        type: 'string',
+                        format: 'binary'
+                    },
+                    type: 'array'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Files'
+        }
+    },
+    type: 'object',
+    required: ['payload'],
+    title: 'Body_cli-account_create_message_draft'
+} as const;
+
 export const Body_cli_account_republish_artifactSchema = {
     properties: {
         note: {
@@ -16775,6 +16860,33 @@ export const Body_cli_account_upload_fileSchema = {
     type: 'object',
     required: ['file'],
     title: 'Body_cli-account_upload_file'
+} as const;
+
+export const Body_cli_agent_cli_create_message_draftSchema = {
+    properties: {
+        payload: {
+            type: 'string',
+            title: 'Payload'
+        },
+        files: {
+            anyOf: [
+                {
+                    items: {
+                        type: 'string',
+                        format: 'binary'
+                    },
+                    type: 'array'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Files'
+        }
+    },
+    type: 'object',
+    required: ['payload'],
+    title: 'Body_cli-agent_cli_create_message_draft'
 } as const;
 
 export const Body_credentials_update_credential_sharingSchema = {
@@ -25986,6 +26098,11 @@ export const ExecuteTaskRequestSchema = {
             type: 'string',
             title: 'Mode',
             default: 'conversation'
+        },
+        approve_outside_content: {
+            type: 'boolean',
+            title: 'Approve Outside Content',
+            default: false
         }
     },
     type: 'object',
@@ -28907,6 +29024,35 @@ export const InputTaskDetailPublicSchema = {
             ],
             title: 'External Executor'
         },
+        outside_origin: {
+            type: 'boolean',
+            title: 'Outside Origin',
+            default: false
+        },
+        outside_approved_at: {
+            anyOf: [
+                {
+                    type: 'string',
+                    format: 'date-time'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Outside Approved At'
+        },
+        source_user_message_id: {
+            anyOf: [
+                {
+                    type: 'string',
+                    format: 'uuid'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Source User Message Id'
+        },
         subtask_count: {
             type: 'integer',
             title: 'Subtask Count',
@@ -29331,6 +29477,35 @@ export const InputTaskPublicSchema = {
             ],
             title: 'External Executor'
         },
+        outside_origin: {
+            type: 'boolean',
+            title: 'Outside Origin',
+            default: false
+        },
+        outside_approved_at: {
+            anyOf: [
+                {
+                    type: 'string',
+                    format: 'date-time'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Outside Approved At'
+        },
+        source_user_message_id: {
+            anyOf: [
+                {
+                    type: 'string',
+                    format: 'uuid'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Source User Message Id'
+        },
         subtask_count: {
             type: 'integer',
             title: 'Subtask Count',
@@ -29615,6 +29790,35 @@ export const InputTaskPublicExtendedSchema = {
                 }
             ],
             title: 'External Executor'
+        },
+        outside_origin: {
+            type: 'boolean',
+            title: 'Outside Origin',
+            default: false
+        },
+        outside_approved_at: {
+            anyOf: [
+                {
+                    type: 'string',
+                    format: 'date-time'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Outside Approved At'
+        },
+        source_user_message_id: {
+            anyOf: [
+                {
+                    type: 'string',
+                    format: 'uuid'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Source User Message Id'
         },
         subtask_count: {
             type: 'integer',
@@ -47620,6 +47824,546 @@ Used by \`\`PATCH /users/me/locale-defaults\`\`. \`\`conversation_style\`\` is
 deliberately absent — it is never browser-detected.`
 } as const;
 
+export const UserMessageDraftAgentSchema = {
+    properties: {
+        id: {
+            type: 'string',
+            format: 'uuid',
+            title: 'Id'
+        },
+        name: {
+            type: 'string',
+            title: 'Name'
+        }
+    },
+    type: 'object',
+    required: ['id', 'name'],
+    title: 'UserMessageDraftAgent'
+} as const;
+
+export const UserMessageDraftCreatedSchema = {
+    properties: {
+        status: {
+            type: 'string',
+            const: 'pending',
+            title: 'Status',
+            default: 'pending'
+        },
+        draft_id: {
+            type: 'string',
+            format: 'uuid',
+            title: 'Draft Id'
+        },
+        message: {
+            type: 'string',
+            title: 'Message'
+        }
+    },
+    type: 'object',
+    required: ['draft_id', 'message'],
+    title: 'UserMessageDraftCreated'
+} as const;
+
+export const UserMessageDraftListItemSchema = {
+    properties: {
+        id: {
+            type: 'string',
+            format: 'uuid',
+            title: 'Id'
+        },
+        status: {
+            type: 'string',
+            title: 'Status'
+        },
+        source: {
+            type: 'string',
+            title: 'Source'
+        },
+        agent: {
+            anyOf: [
+                {
+                    '$ref': '#/components/schemas/UserMessageDraftAgent'
+                },
+                {
+                    type: 'null'
+                }
+            ]
+        },
+        session_id: {
+            anyOf: [
+                {
+                    type: 'string',
+                    format: 'uuid'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Session Id'
+        },
+        source_label: {
+            type: 'string',
+            title: 'Source Label'
+        },
+        to: {
+            type: 'string',
+            title: 'To'
+        },
+        recipient: {
+            anyOf: [
+                {
+                    '$ref': '#/components/schemas/UserMessageParticipant'
+                },
+                {
+                    type: 'null'
+                }
+            ]
+        },
+        recipient_state: {
+            type: 'string',
+            title: 'Recipient State'
+        },
+        reply_to: {
+            anyOf: [
+                {
+                    type: 'string',
+                    format: 'uuid'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Reply To'
+        },
+        title: {
+            type: 'string',
+            title: 'Title'
+        },
+        summary: {
+            type: 'string',
+            title: 'Summary'
+        },
+        files: {
+            items: {
+                '$ref': '#/components/schemas/UserMessageFilePublic'
+            },
+            type: 'array',
+            title: 'Files',
+            default: []
+        },
+        edited: {
+            type: 'boolean',
+            title: 'Edited'
+        },
+        message_id: {
+            anyOf: [
+                {
+                    type: 'string',
+                    format: 'uuid'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Message Id'
+        },
+        agent_message_id: {
+            anyOf: [
+                {
+                    type: 'string',
+                    format: 'uuid'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Agent Message Id'
+        },
+        created_at: {
+            type: 'string',
+            format: 'date-time',
+            title: 'Created At'
+        },
+        updated_at: {
+            type: 'string',
+            format: 'date-time',
+            title: 'Updated At'
+        },
+        expires_at: {
+            type: 'string',
+            format: 'date-time',
+            title: 'Expires At'
+        },
+        decided_at: {
+            anyOf: [
+                {
+                    type: 'string',
+                    format: 'date-time'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Decided At'
+        }
+    },
+    type: 'object',
+    required: ['id', 'status', 'source', 'source_label', 'to', 'recipient_state', 'title', 'summary', 'edited', 'created_at', 'updated_at', 'expires_at'],
+    title: 'UserMessageDraftListItem'
+} as const;
+
+export const UserMessageDraftPublicSchema = {
+    properties: {
+        id: {
+            type: 'string',
+            format: 'uuid',
+            title: 'Id'
+        },
+        status: {
+            type: 'string',
+            title: 'Status'
+        },
+        source: {
+            type: 'string',
+            title: 'Source'
+        },
+        agent: {
+            anyOf: [
+                {
+                    '$ref': '#/components/schemas/UserMessageDraftAgent'
+                },
+                {
+                    type: 'null'
+                }
+            ]
+        },
+        session_id: {
+            anyOf: [
+                {
+                    type: 'string',
+                    format: 'uuid'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Session Id'
+        },
+        source_label: {
+            type: 'string',
+            title: 'Source Label'
+        },
+        to: {
+            type: 'string',
+            title: 'To'
+        },
+        recipient: {
+            anyOf: [
+                {
+                    '$ref': '#/components/schemas/UserMessageParticipant'
+                },
+                {
+                    type: 'null'
+                }
+            ]
+        },
+        recipient_state: {
+            type: 'string',
+            title: 'Recipient State'
+        },
+        reply_to: {
+            anyOf: [
+                {
+                    type: 'string',
+                    format: 'uuid'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Reply To'
+        },
+        title: {
+            type: 'string',
+            title: 'Title'
+        },
+        summary: {
+            type: 'string',
+            title: 'Summary'
+        },
+        files: {
+            items: {
+                '$ref': '#/components/schemas/UserMessageFilePublic'
+            },
+            type: 'array',
+            title: 'Files',
+            default: []
+        },
+        edited: {
+            type: 'boolean',
+            title: 'Edited'
+        },
+        message_id: {
+            anyOf: [
+                {
+                    type: 'string',
+                    format: 'uuid'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Message Id'
+        },
+        agent_message_id: {
+            anyOf: [
+                {
+                    type: 'string',
+                    format: 'uuid'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Agent Message Id'
+        },
+        created_at: {
+            type: 'string',
+            format: 'date-time',
+            title: 'Created At'
+        },
+        updated_at: {
+            type: 'string',
+            format: 'date-time',
+            title: 'Updated At'
+        },
+        expires_at: {
+            type: 'string',
+            format: 'date-time',
+            title: 'Expires At'
+        },
+        decided_at: {
+            anyOf: [
+                {
+                    type: 'string',
+                    format: 'date-time'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Decided At'
+        },
+        body: {
+            type: 'string',
+            title: 'Body'
+        },
+        candidates: {
+            items: {
+                '$ref': '#/components/schemas/UserMessageParticipant'
+            },
+            type: 'array',
+            title: 'Candidates',
+            default: []
+        }
+    },
+    type: 'object',
+    required: ['id', 'status', 'source', 'source_label', 'to', 'recipient_state', 'title', 'summary', 'edited', 'created_at', 'updated_at', 'expires_at', 'body'],
+    title: 'UserMessageDraftPublic'
+} as const;
+
+export const UserMessageDraftSendSchema = {
+    properties: {
+        recipient_id: {
+            anyOf: [
+                {
+                    type: 'string',
+                    format: 'uuid'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Recipient Id'
+        },
+        title: {
+            anyOf: [
+                {
+                    type: 'string',
+                    maxLength: 200,
+                    minLength: 1
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Title'
+        },
+        summary: {
+            anyOf: [
+                {
+                    type: 'string',
+                    maxLength: 500,
+                    minLength: 1
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Summary'
+        },
+        body: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Body'
+        },
+        remove_file_ids: {
+            items: {
+                type: 'string',
+                format: 'uuid'
+            },
+            type: 'array',
+            title: 'Remove File Ids',
+            default: []
+        },
+        client_ref: {
+            type: 'string',
+            maxLength: 100,
+            minLength: 1,
+            title: 'Client Ref'
+        }
+    },
+    additionalProperties: false,
+    type: 'object',
+    required: ['client_ref'],
+    title: 'UserMessageDraftSend',
+    description: 'Send the draft, with last edits. ``client_ref`` as for ``POST /messages``.'
+} as const;
+
+export const UserMessageDraftSentSchema = {
+    properties: {
+        draft: {
+            '$ref': '#/components/schemas/UserMessageDraftPublic'
+        },
+        message: {
+            '$ref': '#/components/schemas/UserMessagePublic'
+        }
+    },
+    type: 'object',
+    required: ['draft', 'message'],
+    title: 'UserMessageDraftSent'
+} as const;
+
+export const UserMessageDraftStateSchema = {
+    properties: {
+        draft_id: {
+            type: 'string',
+            format: 'uuid',
+            title: 'Draft Id'
+        },
+        status: {
+            type: 'string',
+            title: 'Status'
+        }
+    },
+    type: 'object',
+    required: ['draft_id', 'status'],
+    title: 'UserMessageDraftState',
+    description: "The CLI's status read: nothing but the outcome."
+} as const;
+
+export const UserMessageDraftUpdateSchema = {
+    properties: {
+        recipient_id: {
+            anyOf: [
+                {
+                    type: 'string',
+                    format: 'uuid'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Recipient Id'
+        },
+        title: {
+            anyOf: [
+                {
+                    type: 'string',
+                    maxLength: 200,
+                    minLength: 1
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Title'
+        },
+        summary: {
+            anyOf: [
+                {
+                    type: 'string',
+                    maxLength: 500,
+                    minLength: 1
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Summary'
+        },
+        body: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Body'
+        },
+        remove_file_ids: {
+            items: {
+                type: 'string',
+                format: 'uuid'
+            },
+            type: 'array',
+            title: 'Remove File Ids',
+            default: []
+        }
+    },
+    additionalProperties: false,
+    type: 'object',
+    title: 'UserMessageDraftUpdate',
+    description: "The owner's edits; only while the draft is pending."
+} as const;
+
+export const UserMessageDraftsPublicSchema = {
+    properties: {
+        data: {
+            items: {
+                '$ref': '#/components/schemas/UserMessageDraftListItem'
+            },
+            type: 'array',
+            title: 'Data'
+        },
+        count: {
+            type: 'integer',
+            title: 'Count'
+        }
+    },
+    type: 'object',
+    required: ['data', 'count'],
+    title: 'UserMessageDraftsPublic'
+} as const;
+
 export const UserMessageFilePublicSchema = {
     properties: {
         id: {
@@ -47743,12 +48487,50 @@ export const UserMessageListItemSchema = {
             type: 'boolean',
             title: 'Archived',
             default: false
+        },
+        origin_session_id: {
+            anyOf: [
+                {
+                    type: 'string',
+                    format: 'uuid'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Origin Session Id'
+        },
+        reply_to_origin_session_id: {
+            anyOf: [
+                {
+                    type: 'string',
+                    format: 'uuid'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Reply To Origin Session Id'
         }
     },
     type: 'object',
     required: ['id', 'thread_id', 'title', 'summary', 'created_at', 'updated_at'],
     title: 'UserMessageListItem',
     description: 'A message as its caller sees it, without the body.'
+} as const;
+
+export const UserMessageMakeTaskSchema = {
+    properties: {
+        agent_id: {
+            type: 'string',
+            format: 'uuid',
+            title: 'Agent Id'
+        }
+    },
+    type: 'object',
+    required: ['agent_id'],
+    title: 'UserMessageMakeTask',
+    description: "Make a Backlog task for one of the caller's agents from a received message."
 } as const;
 
 export const UserMessageMutePublicSchema = {
@@ -47784,6 +48566,61 @@ export const UserMessageMutesPublicSchema = {
     type: 'object',
     required: ['data', 'count'],
     title: 'UserMessageMutesPublic'
+} as const;
+
+export const UserMessageOpenSchema = {
+    properties: {
+        agent_id: {
+            type: 'string',
+            format: 'uuid',
+            title: 'Agent Id'
+        },
+        session_id: {
+            anyOf: [
+                {
+                    type: 'string',
+                    format: 'uuid'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Session Id'
+        }
+    },
+    type: 'object',
+    required: ['agent_id'],
+    title: 'UserMessageOpen',
+    description: "Open a received message in a chat with one of the caller's agents."
+} as const;
+
+export const UserMessageOpenedSchema = {
+    properties: {
+        session_id: {
+            type: 'string',
+            format: 'uuid',
+            title: 'Session Id'
+        },
+        created: {
+            type: 'boolean',
+            title: 'Created'
+        },
+        prefill: {
+            type: 'string',
+            title: 'Prefill'
+        },
+        files: {
+            items: {
+                '$ref': '#/components/schemas/FileUploadPublic'
+            },
+            type: 'array',
+            title: 'Files'
+        }
+    },
+    type: 'object',
+    required: ['session_id', 'created', 'prefill', 'files'],
+    title: 'UserMessageOpened',
+    description: 'The chat is prepared; nothing was sent. The client fills its composer.'
 } as const;
 
 export const UserMessageParticipantSchema = {
@@ -47906,6 +48743,30 @@ export const UserMessagePublicSchema = {
             title: 'Archived',
             default: false
         },
+        origin_session_id: {
+            anyOf: [
+                {
+                    type: 'string',
+                    format: 'uuid'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Origin Session Id'
+        },
+        reply_to_origin_session_id: {
+            anyOf: [
+                {
+                    type: 'string',
+                    format: 'uuid'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Reply To Origin Session Id'
+        },
         body: {
             type: 'string',
             title: 'Body'
@@ -47994,6 +48855,11 @@ export const UserMessagesPublicSchema = {
         waiting_count: {
             type: 'integer',
             title: 'Waiting Count'
+        },
+        drafts_pending_count: {
+            type: 'integer',
+            title: 'Drafts Pending Count',
+            default: 0
         }
     },
     type: 'object',

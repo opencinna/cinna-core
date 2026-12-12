@@ -44,6 +44,7 @@ from app.services.agents import run_gate
 from app.services.sessions.session_service import SessionService
 from app.services.tasks.delegation_service import DelegationService
 from app.services.tasks.input_task_service import (
+    OUTSIDE_WAITS_NOTE,
     ConflictError,
     InputTaskService,
     PermissionDeniedError,
@@ -644,7 +645,11 @@ class TaskProtocolService:
         result["created"] = created
         if notes:
             result["notes"] = notes
-        if delegation:
+        if delegation and task.outside_origin and task.session_id is None:
+            result["message"] = (
+                f"Created {result['ref']} for its assignee, but {OUTSIDE_WAITS_NOTE}."
+            )
+        elif delegation:
             result["message"] = (
                 f"Delegated as {result['ref']}. End your turn; the result arrives later as a "
                 "message in this conversation."
@@ -776,6 +781,8 @@ class TaskProtocolService:
         """
         if task.status not in ATTACHABLE_STATUSES or task.executed_at is not None:
             return False
+        if task.outside_origin and task.outside_approved_at is None:
+            return False  # Not yet approved by its owner: never started from a chat.
         if task.session_owned or task.session_id or task.auto_execute:
             return False
         if task.delegation_metadata or task.external_executor:

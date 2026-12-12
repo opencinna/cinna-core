@@ -258,6 +258,11 @@ class InputTaskPublic(SQLModel):
     created_by_node_id: uuid.UUID | None = None
     external_ref: str | None = None
     external_executor: str | None = None
+    # Made from another person's message: needs the owner's confirmation
+    # (``approve_outside_content`` on execute) before it runs.
+    outside_origin: bool = False
+    outside_approved_at: datetime | None = None
+    source_user_message_id: uuid.UUID | None = None
     # Computed counts (populated by service layer)
     subtask_count: int = 0
     subtask_completed_count: int = 0
@@ -318,6 +323,10 @@ class RefineTaskResponse(SQLModel):
 class ExecuteTaskRequest(SQLModel):
     """Request to execute a task (create session)"""
     mode: str = Field(default="conversation")  # "building" | "conversation"
+    # Confirms running a task made from another person's message
+    # (``outside_origin``); without it such a task answers 409
+    # ``outside_content_unapproved`` until confirmed once.
+    approve_outside_content: bool = False
 
 
 class ExecuteTaskResponse(SQLModel):

@@ -28,6 +28,13 @@ from app.utils import create_task_with_error_logging
 
 logger = logging.getLogger(__name__)
 
+# Tool error for a handover asked from a chat opened from another person's
+# message (or running an outside task): such a chat starts no other agent.
+OUTSIDE_HANDOVER_REFUSAL = (
+    "This conversation started from a message from another person; "
+    "hand it over from a new chat."
+)
+
 
 def _generate_description_background(
     agent_id: UUID,
@@ -1264,8 +1271,13 @@ class AgentService:
             # Get source session to inherit workspace
             source_session = session.get(ChatSession, source_session_id)
             user_workspace_id = source_session.user_workspace_id if source_session else None
+            # A chat carrying another person's words starts no other agent.
+            outside = bool(source_session and source_session.outside_origin)
 
             if target_agent_id:
+                if outside:
+                    return False, None, None, OUTSIDE_HANDOVER_REFUSAL
+
                 # DIRECT HANDOVER MODE (existing behavior)
                 # Get target agent
                 target_agent = session.get(Agent, target_agent_id)
@@ -1352,6 +1364,7 @@ class AgentService:
                     db_session=session,
                     user_id=user.id,
                     data=task_data,
+                    outside_origin=outside,
                 )
 
                 logger.info(f"Created inbox task {task.id} from session {source_session_id}")

@@ -2213,6 +2213,19 @@ export type AgenticTeamUpdate = {
 };
 
 /**
+ * ``POST /agent/messages/drafts``: files are workspace paths core pulls.
+ */
+export type AgentMessageDraftCreate = {
+    title: string;
+    summary: string;
+    body: string;
+    to: string;
+    session_id: string;
+    files?: Array<(string)>;
+    reply_to?: (string | null);
+};
+
+/**
  * Schema for creating an agent plugin link.
  */
 export type AgentPluginLinkCreate = {
@@ -3756,6 +3769,11 @@ export type Body_cli_account_create_artifact = {
 
 export type source_kind3 = 'desktop' | 'cli';
 
+export type Body_cli_account_create_message_draft = {
+    payload: string;
+    files?: (Array<((Blob | File))> | null);
+};
+
 export type Body_cli_account_republish_artifact = {
     note?: (string | null);
     entry_path?: (string | null);
@@ -3767,6 +3785,11 @@ export type Body_cli_account_republish_artifact = {
 
 export type Body_cli_account_upload_file = {
     file: (Blob | File);
+};
+
+export type Body_cli_agent_cli_create_message_draft = {
+    payload: string;
+    files?: (Array<((Blob | File))> | null);
 };
 
 export type Body_credentials_update_credential_sharing = {
@@ -6051,6 +6074,7 @@ export type ExecuteHandoverResponse = {
  */
 export type ExecuteTaskRequest = {
     mode?: string;
+    approve_outside_content?: boolean;
 };
 
 /**
@@ -6690,6 +6714,9 @@ export type InputTaskDetailPublic = {
     created_by_node_id?: (string | null);
     external_ref?: (string | null);
     external_executor?: (string | null);
+    outside_origin?: boolean;
+    outside_approved_at?: (string | null);
+    source_user_message_id?: (string | null);
     subtask_count?: number;
     subtask_completed_count?: number;
     agent_name?: (string | null);
@@ -6741,6 +6768,9 @@ export type InputTaskPublic = {
     created_by_node_id?: (string | null);
     external_ref?: (string | null);
     external_executor?: (string | null);
+    outside_origin?: boolean;
+    outside_approved_at?: (string | null);
+    source_user_message_id?: (string | null);
     subtask_count?: number;
     subtask_completed_count?: number;
 };
@@ -6779,6 +6809,9 @@ export type InputTaskPublicExtended = {
     created_by_node_id?: (string | null);
     external_ref?: (string | null);
     external_executor?: (string | null);
+    outside_origin?: boolean;
+    outside_approved_at?: (string | null);
+    source_user_message_id?: (string | null);
     subtask_count?: number;
     subtask_completed_count?: number;
     agent_name?: (string | null);
@@ -11173,6 +11206,106 @@ export type UserLocaleDefaults = {
     locale?: (string | null);
 };
 
+export type UserMessageDraftAgent = {
+    id: string;
+    name: string;
+};
+
+export type UserMessageDraftCreated = {
+    status?: "pending";
+    draft_id: string;
+    message: string;
+};
+
+export type UserMessageDraftListItem = {
+    id: string;
+    status: string;
+    source: string;
+    agent?: (UserMessageDraftAgent | null);
+    session_id?: (string | null);
+    source_label: string;
+    to: string;
+    recipient?: (UserMessageParticipant | null);
+    recipient_state: string;
+    reply_to?: (string | null);
+    title: string;
+    summary: string;
+    files?: Array<UserMessageFilePublic>;
+    edited: boolean;
+    message_id?: (string | null);
+    agent_message_id?: (string | null);
+    created_at: string;
+    updated_at: string;
+    expires_at: string;
+    decided_at?: (string | null);
+};
+
+export type UserMessageDraftPublic = {
+    id: string;
+    status: string;
+    source: string;
+    agent?: (UserMessageDraftAgent | null);
+    session_id?: (string | null);
+    source_label: string;
+    to: string;
+    recipient?: (UserMessageParticipant | null);
+    recipient_state: string;
+    reply_to?: (string | null);
+    title: string;
+    summary: string;
+    files?: Array<UserMessageFilePublic>;
+    edited: boolean;
+    message_id?: (string | null);
+    agent_message_id?: (string | null);
+    created_at: string;
+    updated_at: string;
+    expires_at: string;
+    decided_at?: (string | null);
+    body: string;
+    candidates?: Array<UserMessageParticipant>;
+};
+
+/**
+ * Send the draft, with last edits. ``client_ref`` as for ``POST /messages``.
+ */
+export type UserMessageDraftSend = {
+    recipient_id?: (string | null);
+    title?: (string | null);
+    summary?: (string | null);
+    body?: (string | null);
+    remove_file_ids?: Array<(string)>;
+    client_ref: string;
+};
+
+export type UserMessageDraftSent = {
+    draft: UserMessageDraftPublic;
+    message: UserMessagePublic;
+};
+
+export type UserMessageDraftsPublic = {
+    data: Array<UserMessageDraftListItem>;
+    count: number;
+};
+
+/**
+ * The CLI's status read: nothing but the outcome.
+ */
+export type UserMessageDraftState = {
+    draft_id: string;
+    status: string;
+};
+
+/**
+ * The owner's edits; only while the draft is pending.
+ */
+export type UserMessageDraftUpdate = {
+    recipient_id?: (string | null);
+    title?: (string | null);
+    summary?: (string | null);
+    body?: (string | null);
+    remove_file_ids?: Array<(string)>;
+};
+
 export type UserMessageFilePublic = {
     id: string;
     name: string;
@@ -11197,6 +11330,15 @@ export type UserMessageListItem = {
     read_at?: (string | null);
     handled_at?: (string | null);
     archived?: boolean;
+    origin_session_id?: (string | null);
+    reply_to_origin_session_id?: (string | null);
+};
+
+/**
+ * Make a Backlog task for one of the caller's agents from a received message.
+ */
+export type UserMessageMakeTask = {
+    agent_id: string;
 };
 
 export type UserMessageMutePublic = {
@@ -11207,6 +11349,24 @@ export type UserMessageMutePublic = {
 export type UserMessageMutesPublic = {
     data: Array<UserMessageMutePublic>;
     count: number;
+};
+
+/**
+ * Open a received message in a chat with one of the caller's agents.
+ */
+export type UserMessageOpen = {
+    agent_id: string;
+    session_id?: (string | null);
+};
+
+/**
+ * The chat is prepared; nothing was sent. The client fills its composer.
+ */
+export type UserMessageOpened = {
+    session_id: string;
+    created: boolean;
+    prefill: string;
+    files: Array<FileUploadPublic>;
 };
 
 export type UserMessageParticipant = {
@@ -11229,6 +11389,8 @@ export type UserMessagePublic = {
     read_at?: (string | null);
     handled_at?: (string | null);
     archived?: boolean;
+    origin_session_id?: (string | null);
+    reply_to_origin_session_id?: (string | null);
     body: string;
 };
 
@@ -11236,6 +11398,7 @@ export type UserMessagesPublic = {
     data: Array<UserMessageListItem>;
     count: number;
     waiting_count: number;
+    drafts_pending_count?: number;
 };
 
 export type UserMessageThreadPublic = {
@@ -12735,6 +12898,13 @@ export type AgenticTeamsGenerateConnectionPromptData = {
 };
 
 export type AgenticTeamsGenerateConnectionPromptResponse = (GenerateConnectionPromptResponse);
+
+export type AgentMessagesAgentCreateMessageDraftData = {
+    requestBody: AgentMessageDraftCreate;
+    xAgentEnvId?: (string | null);
+};
+
+export type AgentMessagesAgentCreateMessageDraftResponse = (UserMessageDraftCreated);
 
 export type AgentsListAgentStatusesData = {
     workspaceId?: (string | null);
@@ -14368,6 +14538,32 @@ export type CliExchangeAccountTokenForDesktopTokenData = {
 };
 
 export type CliExchangeAccountTokenForDesktopTokenResponse = (AccountDesktopTokenResponse);
+
+export type CliAccountCreateMessageDraftData = {
+    formData: Body_cli_account_create_message_draft;
+};
+
+export type CliAccountCreateMessageDraftResponse = (UserMessageDraftCreated);
+
+export type CliAccountGetMessageDraftStatusData = {
+    draftId: string;
+};
+
+export type CliAccountGetMessageDraftStatusResponse = (UserMessageDraftState);
+
+export type CliAgentCliCreateMessageDraftData = {
+    agentId: string;
+    formData: Body_cli_agent_cli_create_message_draft;
+};
+
+export type CliAgentCliCreateMessageDraftResponse = (UserMessageDraftCreated);
+
+export type CliAgentCliGetMessageDraftStatusData = {
+    agentId: string;
+    draftId: string;
+};
+
+export type CliAgentCliGetMessageDraftStatusResponse = (UserMessageDraftState);
 
 export type CliGetBootstrapScriptData = {
     token: string;
@@ -16909,6 +17105,49 @@ export type UserMessagesGetUserMessageThreadData = {
 
 export type UserMessagesGetUserMessageThreadResponse = (UserMessageThreadPublic);
 
+export type UserMessagesListUserMessageDraftsData = {
+    agentMessageId?: (string | null);
+    limit?: number;
+    sessionId?: (string | null);
+    skip?: number;
+    status?: 'pending' | 'all';
+};
+
+export type UserMessagesListUserMessageDraftsResponse = (UserMessageDraftsPublic);
+
+export type UserMessagesGetUserMessageDraftData = {
+    draftId: string;
+};
+
+export type UserMessagesGetUserMessageDraftResponse = (UserMessageDraftPublic);
+
+export type UserMessagesUpdateUserMessageDraftData = {
+    draftId: string;
+    requestBody: UserMessageDraftUpdate;
+};
+
+export type UserMessagesUpdateUserMessageDraftResponse = (UserMessageDraftPublic);
+
+export type UserMessagesDownloadUserMessageDraftFileData = {
+    draftId: string;
+    fileId: string;
+};
+
+export type UserMessagesDownloadUserMessageDraftFileResponse = (unknown);
+
+export type UserMessagesSendUserMessageDraftData = {
+    draftId: string;
+    requestBody: UserMessageDraftSend;
+};
+
+export type UserMessagesSendUserMessageDraftResponse = (UserMessageDraftSent);
+
+export type UserMessagesDeclineUserMessageDraftData = {
+    draftId: string;
+};
+
+export type UserMessagesDeclineUserMessageDraftResponse = (UserMessageDraftPublic);
+
 export type UserMessagesGetUserMessageData = {
     messageId: string;
 };
@@ -16934,6 +17173,20 @@ export type UserMessagesDownloadUserMessageFileData = {
 };
 
 export type UserMessagesDownloadUserMessageFileResponse = (unknown);
+
+export type UserMessagesOpenUserMessageData = {
+    messageId: string;
+    requestBody: UserMessageOpen;
+};
+
+export type UserMessagesOpenUserMessageResponse = (UserMessageOpened);
+
+export type UserMessagesMakeTaskFromUserMessageData = {
+    messageId: string;
+    requestBody: UserMessageMakeTask;
+};
+
+export type UserMessagesMakeTaskFromUserMessageResponse = (InputTaskPublic);
 
 export type UsersReadUsersData = {
     limit?: number;

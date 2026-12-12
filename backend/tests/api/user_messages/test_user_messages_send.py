@@ -75,6 +75,8 @@ def test_message_with_files_reaches_the_recipient(
         "read_at": None,
         "handled_at": None,
         "archived": False,
+        "origin_session_id": None,
+        "reply_to_origin_session_id": None,
     }
 
     # ── Phase 2: Bob reads the same; the list leaves the body out ─────
