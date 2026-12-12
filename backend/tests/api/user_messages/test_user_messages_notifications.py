@@ -408,7 +408,7 @@ def test_discovery_announces_messages(client: TestClient) -> None:
     r = client.get("/.well-known/cinna-desktop")
 
     assert r.status_code == 200, r.text
-    assert r.json()["messages"] == 1
+    assert r.json()["messages"] == 2
 
 
 def test_bidi_controls_stay_out_of_the_subject(

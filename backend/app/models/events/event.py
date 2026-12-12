@@ -163,6 +163,11 @@ class EventType:
     # not carry content, nor tell one side what the other did.
     USER_MESSAGE_RECEIVED = "user_message_received"
     USER_MESSAGE_UPDATED = "user_message_updated"
+    # A draft waiting for the owner's approval was made / changed (edited,
+    # sent, declined, expired). Owner's room only; meta ``{draft_id,
+    # session_id, status}``, never content.
+    USER_MESSAGE_DRAFT_CREATED = "user_message_draft_created"
+    USER_MESSAGE_DRAFT_UPDATED = "user_message_draft_updated"
 
     # Catalog — ``catalog.updated`` meta ``{kind, uuid, id, revision_number,
     # head_sha?}`` (``head_sha`` for desktop agents only), sent after a new

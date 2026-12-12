@@ -9,12 +9,17 @@ Order (a refused or failed send leaves no row and no file):
 A retry is recognised before anything else is checked, so it still succeeds at
 the send limit or after the recipient was deactivated. Only a message actually
 created counts towards the limit.
+
+:meth:`UserMessageSendService.send_prepared` is the same send for files that are
+already ingested: a draft's, hard-linked into scratch. A draft send also writes
+its own rows in the same transaction (``before_commit``).
 """
 import errno
 import hashlib
 import json
 import math
 import uuid
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -57,7 +62,11 @@ from app.services.messages.user_message_storage import UserMessageStorage
 
 SEND_LIMIT_WINDOW = timedelta(hours=1)
 # A message may attach files from the agent's storage folder (D14), nothing else of app-data/.
-_ALLOWED_PREFIXES = ("app-data/storage/",)
+ALLOWED_PREFIXES = ("app-data/storage/",)
+
+# Called inside the participants' locks, right before the commit, with the new
+# message's id and the write time. Raising rolls the whole send back.
+BeforeCommit = Callable[[Session, uuid.UUID, datetime], None]
 
 
 @dataclass(frozen=True)
@@ -101,28 +110,55 @@ class UserMessageSendService:
         payload: UserMessageCreate,
         files: list[SourceFile],
     ) -> SendResult:
-        sender_id = sender.id
-        if payload.recipient_id == sender_id:
+        if payload.recipient_id == sender.id:
             raise UserMessageError(400, "recipient_self")
         # Unlocked, so it only saves reading the files; checked again below.
-        if cls._find_send(session, sender_id, payload.client_ref) is None:
-            cls._check_limit(session, sender_id, datetime.now(UTC))
+        if cls._find_send(session, sender.id, payload.client_ref) is None:
+            cls._check_limit(session, sender.id, datetime.now(UTC))
+        return cls.send_prepared(session, sender, payload, cls.ingest(files))
 
-        ingested = cls._ingest(files)
+    @classmethod
+    def send_prepared(
+        cls,
+        session: Session,
+        sender: User,
+        payload: UserMessageCreate,
+        ingested: IngestResult | None,
+        *,
+        origin_session_id: uuid.UUID | None = None,
+        before_commit: BeforeCommit | None = None,
+    ) -> SendResult:
+        """Send with files already in scratch; always discards that scratch.
+
+        ``origin_session_id`` goes on the sender's side row only. On a retry
+        (same ``client_ref``) ``before_commit`` is not called.
+        """
+        sender_id = sender.id
         try:
+            if payload.recipient_id == sender_id:
+                raise UserMessageError(400, "recipient_self")
             content_hash = _content_hash(payload, ingested.files if ingested else [])
+            store = {
+                "origin_session_id": origin_session_id,
+                "before_commit": before_commit,
+            }
             try:
-                return cls._store(session, sender_id, payload, content_hash, ingested)
+                return cls._store(
+                    session, sender_id, payload, content_hash, ingested, **store
+                )
             except IntegrityError:
                 # The unique (sender, client_ref) as a backstop: the same send
                 # landed meanwhile, so this one is now a retry.
-                return cls._store(session, sender_id, payload, content_hash, ingested)
+                return cls._store(
+                    session, sender_id, payload, content_hash, ingested, **store
+                )
         finally:
             if ingested is not None:
                 UserMessageStorage.discard_tmp(ingested.tmp_dir)
 
     @staticmethod
-    def _ingest(files: list[SourceFile]) -> IngestResult | None:
+    def ingest(files: list[SourceFile]) -> IngestResult | None:
+        """Validate the files into a fresh scratch folder (send rules); None without files."""
         if not files:
             return None
         limits = IngestLimits(
@@ -137,7 +173,7 @@ class UserMessageSendService:
                 limits=limits,
                 storage=UserMessageStorage,
                 refuse_excluded=True,
-                allowed_prefixes=_ALLOWED_PREFIXES,
+                allowed_prefixes=ALLOWED_PREFIXES,
             )
         except ArtifactIngestError as exc:
             raise UserMessageError(exc.status, exc.message) from exc
@@ -154,6 +190,9 @@ class UserMessageSendService:
         payload: UserMessageCreate,
         content_hash: str,
         ingested: IngestResult | None,
+        *,
+        origin_session_id: uuid.UUID | None,
+        before_commit: BeforeCommit | None,
     ) -> SendResult:
         message_id = uuid.uuid4()
         promoted = False
@@ -193,6 +232,7 @@ class UserMessageSendService:
                     user_id=sender_id,
                     role=UserMessageRole.SENDER,
                     updated_at=now,
+                    origin_session_id=origin_session_id,
                 )
                 session.add(own_side)
                 session.add(
@@ -233,6 +273,9 @@ class UserMessageSendService:
                         session.add(side)
                         updated.append(UserMessageRef(sender_id, original.id))
                 session.flush()
+                if before_commit is not None:
+                    before_commit(session, message_id, now)
+                    session.flush()
                 public = UserMessageService.present(session, [(message, own_side)])[0]
                 if ingested is not None:
                     UserMessageStorage.promote(ingested.tmp_dir, message_id)

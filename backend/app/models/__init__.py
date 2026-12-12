@@ -1327,6 +1327,18 @@ from .messages.user_message_mute import (
     UserMessageMutesPublic,
 )
 from .messages.user_message_send import UserMessageSend
+from .messages.user_message_draft import (
+    UserMessageDraft,
+    UserMessageDraftFile,
+    UserMessageDraftListItem,
+    UserMessageDraftPublic,
+    UserMessageDraftsPublic,
+    UserMessageDraftUpdate,
+    UserMessageDraftSend,
+    UserMessageDraftSent,
+    UserMessageDraftCreated,
+    UserMessageDraftState,
+)
 
 __all__ = [
     # Core
@@ -2393,4 +2405,14 @@ __all__ = [
     "UserMessageMutePublic",
     "UserMessageMutesPublic",
     "UserMessageSend",
+    "UserMessageDraft",
+    "UserMessageDraftFile",
+    "UserMessageDraftListItem",
+    "UserMessageDraftPublic",
+    "UserMessageDraftsPublic",
+    "UserMessageDraftUpdate",
+    "UserMessageDraftSend",
+    "UserMessageDraftSent",
+    "UserMessageDraftCreated",
+    "UserMessageDraftState",
 ]

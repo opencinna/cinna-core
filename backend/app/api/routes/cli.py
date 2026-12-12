@@ -21,6 +21,7 @@ from typing import TYPE_CHECKING, Annotated, Any, Literal, NoReturn
 
 from fastapi import (
     APIRouter,
+    BackgroundTasks,
     File,
     Form,
     HTTPException,
@@ -38,7 +39,7 @@ from fastapi.responses import (
     PlainTextResponse,
     StreamingResponse,
 )
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, ValidationError
 from sqlmodel import Session, select
 from starlette.requests import ClientDisconnect
 
@@ -68,6 +69,11 @@ from app.models.agent_api.agent_api_token import (
     ConnectAgentApiResponse,
 )
 from app.models.agents.agent import AgentPublic
+from app.models.messages.user_message_draft import (
+    UserMessageDraftCreated,
+    UserMessageDraftInput,
+    UserMessageDraftState,
+)
 from app.models.agents.agent_schedule import (
     AgentSchedulePublic,
     AgentSchedulesPublic,
@@ -169,6 +175,10 @@ from app.services.cli.workspace_files_service import (
 )
 from app.services.artifacts.artifact_link_service import ArtifactLinkService
 from app.services.artifacts.artifact_service import ArtifactService
+from app.services.artifacts.artifact_ingest import SourceFile
+from app.services.messages.user_message_draft_effects import run_draft_post_commit
+from app.services.messages.user_message_draft_service import UserMessageDraftService
+from app.services.messages.user_message_errors import user_message_errors
 from app.services.environments.use_holds import Hold, HoldKind
 from app.services.files.file_service import FileService
 from app.services.improvement.capability_request_body import (
@@ -2795,3 +2805,95 @@ async def exchange_account_token_for_desktop_token(
         body=body,
         request=request,
     )
+
+
+# ── CLI: message drafts ──────────────────────────────────────────────────────
+# The CLI prepares a message; the user approves it on the web or desktop.
+# Nothing is sent here, and the CLI reads back only the outcome. Multipart like
+# ``POST /messages``: ``payload`` is JSON ``{to, title, summary, body}``, each
+# file's name is its relative path.
+
+
+def _parse_draft_payload(payload: str) -> UserMessageDraftInput:
+    try:
+        return UserMessageDraftInput.model_validate_json(payload)
+    except ValidationError as exc:
+        # Never echo the input: it is the message.
+        raise HTTPException(
+            status_code=422,
+            detail=exc.errors(include_url=False, include_context=False, include_input=False),
+        ) from exc
+
+
+def _draft_sources(files: list[UploadFile] | None) -> list[SourceFile]:
+    uploads = files or []
+    if any(not upload.filename for upload in uploads):
+        raise HTTPException(status_code=422, detail="Every uploaded file needs a filename")
+    return [SourceFile(upload.filename or "", upload.file) for upload in uploads]
+
+
+@router.post(
+    "/account/messages/drafts", response_model=UserMessageDraftCreated, status_code=201
+)
+def account_create_message_draft(
+    *,
+    db: SessionDep,
+    account_ctx: AccountCLIContextDep,
+    background_tasks: BackgroundTasks,
+    payload: str = Form(...),
+    files: list[UploadFile] | None = File(None),
+) -> Any:
+    """Prepare a message from the account user for them to approve."""
+    data = _parse_draft_payload(payload)
+    with user_message_errors():
+        created, effects = UserMessageDraftService.create_from_cli(
+            db, owner=account_ctx.user, agent=None, data=data, files=_draft_sources(files)
+        )
+    background_tasks.add_task(run_draft_post_commit, effects)
+    return created
+
+
+@router.get("/account/messages/drafts/{draft_id}", response_model=UserMessageDraftState)
+def account_get_message_draft_status(
+    db: SessionDep, account_ctx: AccountCLIContextDep, draft_id: uuid.UUID
+) -> Any:
+    """The outcome of a draft this account token's CLI prepared."""
+    with user_message_errors():
+        return UserMessageDraftService.cli_status(db, account_ctx.user.id, draft_id, None)
+
+
+@router.post(
+    "/agents/{agent_id}/messages/drafts",
+    response_model=UserMessageDraftCreated,
+    status_code=201,
+)
+def agent_cli_create_message_draft(
+    *,
+    agent_id: uuid.UUID,
+    db: SessionDep,
+    cli_ctx: CLIContextDep,
+    background_tasks: BackgroundTasks,
+    payload: str = Form(...),
+    files: list[UploadFile] | None = File(None),
+) -> Any:
+    """Prepare a message from the agent's owner, on behalf of this agent's CLI."""
+    _verify_cli_agent_scope(cli_ctx, agent_id)
+    data = _parse_draft_payload(payload)
+    with user_message_errors():
+        created, effects = UserMessageDraftService.create_from_cli(
+            db, owner=cli_ctx.user, agent=cli_ctx.agent, data=data, files=_draft_sources(files)
+        )
+    background_tasks.add_task(run_draft_post_commit, effects)
+    return created
+
+
+@router.get(
+    "/agents/{agent_id}/messages/drafts/{draft_id}", response_model=UserMessageDraftState
+)
+def agent_cli_get_message_draft_status(
+    agent_id: uuid.UUID, draft_id: uuid.UUID, db: SessionDep, cli_ctx: CLIContextDep
+) -> Any:
+    """The outcome of a draft this agent's CLI prepared."""
+    _verify_cli_agent_scope(cli_ctx, agent_id)
+    with user_message_errors():
+        return UserMessageDraftService.cli_status(db, cli_ctx.user.id, draft_id, agent_id)

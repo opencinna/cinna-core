@@ -612,6 +612,17 @@ def _build_session_context(
     # tools; env-core reads this from the signed context.
     if session_db.dashboard_id:
         context["dashboard_id"] = str(session_db.dashboard_id)
+    # The ``messages`` toolset: only for the owner's own conversation turns
+    # (the lease part of the rule is checked again when the tool is called).
+    if session_db.mode == "conversation":
+        from app.services.messages.user_message_draft_service import (
+            UserMessageDraftService,
+        )
+
+        if UserMessageDraftService.may_draft(db, agent, session_db, live=False) is None:
+            context["messages_send"] = True
+    if session_db.opened_message_id:
+        context["opened_message_id"] = str(session_db.opened_message_id)
 
     # Fetch email subject from the initiating EmailMessage (avoid data duplication)
     if session_db.integration_type == "email":

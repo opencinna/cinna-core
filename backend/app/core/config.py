@@ -1206,6 +1206,7 @@ class Settings(BaseSettings):
     # User messages — files one person sends another (services/messages).
     #   <USER_MESSAGE_STORAGE_DIR>/<message_id>/<relative paths>
     #   <USER_MESSAGE_STORAGE_DIR>/.tmp/<uuid>/   ingest scratch
+    #   <USER_MESSAGE_STORAGE_DIR>/.drafts/<draft_id>/<relative paths>   draft files
     # MUST be a persisted mount (see the backend volume in docker-compose.yml).
     USER_MESSAGE_STORAGE_DIR: str = "/app/data/messages"
     USER_MESSAGE_MAX_FILES: int = 20
@@ -1214,6 +1215,12 @@ class Settings(BaseSettings):
     USER_MESSAGE_MAX_TOTAL_BYTES: int = 50 * 1024 * 1024
     USER_MESSAGE_MAX_BODY_BYTES: int = 200 * 1024
     USER_MESSAGE_SENDS_PER_HOUR: int = 30
+    # Drafts an agent or the CLI prepared (.drafts/<draft_id>/ under the same
+    # mount): how long one waits for approval, how many may wait per owner, and
+    # how long a decided draft is kept.
+    USER_MESSAGE_DRAFT_TTL_SECONDS: int = 7 * 24 * 60 * 60
+    USER_MESSAGE_MAX_PENDING_DRAFTS: int = 50
+    USER_MESSAGE_DRAFT_RETENTION_DAYS: int = 30
 
     # Artifacts — published sites / file sets, immutable per revision.
     #   <ARTIFACT_STORAGE_DIR>/<artifact_id>/<revision_id>/<relative paths>

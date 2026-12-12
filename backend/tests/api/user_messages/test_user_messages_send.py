@@ -85,6 +85,7 @@ def test_message_with_files_reaches_the_recipient(
         "data": [expected],
         "count": 1,
         "waiting_count": 1,
+        "drafts_pending_count": 0,
     }
 
     # ── Phase 3: Alice has it in "sent", and nothing waiting ──────────
@@ -92,6 +93,7 @@ def test_message_with_files_reaches_the_recipient(
         "data": [expected],
         "count": 1,
         "waiting_count": 0,
+        "drafts_pending_count": 0,
     }
     assert box_ids(client, alice) == {"inbox": [], "sent": [sent["id"]], "archived": []}
 

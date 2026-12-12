@@ -10,7 +10,7 @@ from typing import Any
 from datetime import datetime, UTC
 from sqlmodel import Field, SQLModel, Column
 from pydantic import field_validator
-from sqlalchemy import JSON, Index, text
+from sqlalchemy import JSON, DateTime, Index, text
 from sqlalchemy.dialects.postgresql import JSONB
 
 from app.models.files.file_upload import FileUploadPublic
@@ -168,6 +168,16 @@ class InputTask(InputTaskBase, table=True):
     session_owned: bool = Field(
         default=False, nullable=False, sa_column_kwargs={"server_default": "false"}
     )
+    # Made from another person's message ("Make a task"): it runs only after
+    # the owner confirmed it (``outside_approved_at``), never by itself.
+    outside_origin: bool = Field(
+        default=False, nullable=False, sa_column_kwargs={"server_default": "false"}
+    )
+    outside_approved_at: datetime | None = Field(
+        default=None, sa_type=DateTime(timezone=True), nullable=True
+    )
+    # The user message this task was made from. No FK: it may be purged.
+    source_user_message_id: uuid.UUID | None = Field(default=None, nullable=True)
 
 
 class ExternalExecutorFields(SQLModel):

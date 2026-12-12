@@ -118,8 +118,9 @@ def cinna_desktop_discovery(session: SessionDep) -> dict:
         # Details button only when this flag is present.
         "agent_details": 1,
         # User messages API version; a client hides its messages tools and UI
-        # when this flag is absent.
-        "messages": 1,
+        # when this flag is absent. 2 = drafts (cloud agents and the CLI
+        # prepare, the user approves), open with agent / make a task, origin.
+        "messages": 2,
         # Canonical web origin, taken from FRONTEND_HOST (may differ from the
         # backend origin above). A share link copied from another origin that
         # serves the same SPA (alias domain, misconfigured/default
@@ -218,6 +219,10 @@ from app.services.environments.bundle_auto_update_scheduler import (
 from app.services.tasks.task_trigger_scheduler import (
     start_scheduler as start_task_trigger_scheduler,
     shutdown_scheduler as shutdown_task_trigger_scheduler
+)
+from app.services.messages.user_message_draft_scheduler import (
+    start_scheduler as start_message_draft_scheduler,
+    shutdown_scheduler as shutdown_message_draft_scheduler,
 )
 from app.services.agents.agent_schedule_scheduler import (
     start_scheduler as start_agent_schedule_scheduler,
@@ -328,6 +333,7 @@ async def lifespan(app: FastAPI):
         start_suspension_scheduler()
         start_bundle_auto_update_scheduler()
         start_task_trigger_scheduler()
+        start_message_draft_scheduler()
         start_agent_schedule_scheduler()
         start_email_sending_scheduler()
         start_channel_pending_scheduler()
@@ -596,6 +602,7 @@ async def lifespan(app: FastAPI):
         shutdown_suspension_scheduler()
         shutdown_bundle_auto_update_scheduler()
         shutdown_task_trigger_scheduler()
+        shutdown_message_draft_scheduler()
         shutdown_agent_schedule_scheduler()
         shutdown_email_sending_scheduler()
         shutdown_channel_pending_scheduler()

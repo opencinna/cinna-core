@@ -262,6 +262,11 @@ def is_someone_else_running(agent_id: uuid.UUID) -> bool:
     return _is_live(_outsider_runs, agent_id)
 
 
+def is_owner_running(agent_id: uuid.UUID) -> bool:
+    """Whether a run made only of the owner's messages is live in this process."""
+    return _is_live(_owner_runs, agent_id)
+
+
 def allow_again(db: DbSession, agent: Agent) -> bool:
     """Forget that somebody else used the agent. The caller has checked the owner.
 

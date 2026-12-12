@@ -95,6 +95,15 @@ class Session(SQLModel, table=True):
     identity_binding_assignment_id: uuid.UUID | None = Field(
         default=None, foreign_key="identity_binding_assignment.id", ondelete="SET NULL"
     )
+    # The user message last opened in this chat ("Open with agent"; latest
+    # wins). No FK: the message may be purged. An agent's reply draft must
+    # name it as ``reply_to``.
+    opened_message_id: uuid.UUID | None = Field(default=None, nullable=True)
+    # The chat carries another person's words (an opened message, an outside
+    # task): nothing the agent creates here starts by itself.
+    outside_origin: bool = Field(
+        default=False, nullable=False, sa_column_kwargs={"server_default": "false"}
+    )
     created_at: datetime = Field(default_factory=lambda: datetime.now(UTC))
     updated_at: datetime = Field(default_factory=lambda: datetime.now(UTC))
     last_message_at: datetime | None = None

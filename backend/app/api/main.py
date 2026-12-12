@@ -70,6 +70,7 @@ from app.api.routes import (
     mfa,
     messages,
     user_messages,
+    user_message_agent_tools,
     notification_settings,
     oauth,
     oauth_apps,
@@ -170,6 +171,8 @@ api_router.include_router(dashboard_tiles.router)
 api_router.include_router(agent_dashboards.router)
 # The agent's tile tools (``/agent/dashboards/*``, agent-env token).
 api_router.include_router(agent_dashboard_tools.router)
+# The agent's messages_send tool (``/agent/messages/drafts``, agent-env token).
+api_router.include_router(user_message_agent_tools.router)
 # The producer's capability-request tools (``/agent/api-requests/*``, agent-env token).
 api_router.include_router(agent_api_request_tools.router)
 api_router.include_router(capabilities_agent_tools.router)  # /agent/capabilities (env tools)

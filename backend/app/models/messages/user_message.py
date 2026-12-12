@@ -118,6 +118,11 @@ class UserMessageSide(SQLModel, table=True):
     archived_at: datetime | None = Field(
         default=None, sa_type=DateTime(timezone=True), nullable=True
     )
+    # The chat whose agent drafted this message (sender's row only). Never on
+    # the recipient's row: the recipient must not learn the sender's session.
+    origin_session_id: uuid.UUID | None = Field(
+        default=None, foreign_key="session.id", nullable=True, ondelete="SET NULL"
+    )
 
 
 # ── API schemas ─────────────────────────────────────────────────────
@@ -169,6 +174,8 @@ class UserMessagesPublic(SQLModel):
     count: int
     # Inbox messages not handled yet, the same for every box.
     waiting_count: int
+    # The caller's drafts waiting for approval ("To approve"), past expiry excluded.
+    drafts_pending_count: int = 0
 
 
 class UserMessageThreadPublic(SQLModel):
@@ -205,27 +212,38 @@ def _within_body_limit(value: str) -> str:
     return value
 
 
-class UserMessageCreate(BaseModel):
-    client_ref: Annotated[
-        str,
-        StringConstraints(min_length=1, max_length=CLIENT_REF_MAX_LENGTH),
-        AfterValidator(_no_nul),
-    ]
+MessageTitle = Annotated[
+    str,
+    BeforeValidator(_one_line),
+    StringConstraints(min_length=1, max_length=TITLE_MAX_LENGTH),
+    AfterValidator(_no_nul),
+]
+MessageSummary = Annotated[
+    str,
+    StringConstraints(
+        strip_whitespace=True, min_length=1, max_length=SUMMARY_MAX_LENGTH
+    ),
+    AfterValidator(_no_nul),
+]
+MessageBody = Annotated[
+    str, AfterValidator(_within_body_limit), AfterValidator(_no_nul)
+]
+ClientRef = Annotated[
+    str,
+    StringConstraints(min_length=1, max_length=CLIENT_REF_MAX_LENGTH),
+    AfterValidator(_no_nul),
+]
+
+
+class UserMessageContent(BaseModel):
+    """What a message says; shared by a send and a draft."""
+
+    title: MessageTitle
+    summary: MessageSummary
+    body: MessageBody
+
+
+class UserMessageCreate(UserMessageContent):
+    client_ref: ClientRef
     recipient_id: uuid.UUID
-    title: Annotated[
-        str,
-        BeforeValidator(_one_line),
-        StringConstraints(min_length=1, max_length=TITLE_MAX_LENGTH),
-        AfterValidator(_no_nul),
-    ]
-    summary: Annotated[
-        str,
-        StringConstraints(
-            strip_whitespace=True, min_length=1, max_length=SUMMARY_MAX_LENGTH
-        ),
-        AfterValidator(_no_nul),
-    ]
-    body: Annotated[
-        str, AfterValidator(_within_body_limit), AfterValidator(_no_nul)
-    ]
     reply_to: uuid.UUID | None = None

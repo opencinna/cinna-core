@@ -59,7 +59,6 @@ from app.models.events.event import EventType
 from app.models.plugins.llm_plugin import AgentPluginLink, AgentPluginLinkCreate
 from app.models.server_config.server_config import ServerConfig
 from app.models.sessions.session import Session as ChatSession
-from app.models.sessions.session import SessionMessage
 from app.models.users.user import User
 from app.services.addons.addon_directory_service import AddonDirectoryService
 from app.services.addons.addon_install_service import AddonInstallService
@@ -73,6 +72,10 @@ from app.services.addons.capability_search_service import (
 from app.services.agents import run_gate
 from app.services.events.event_service import event_service
 from app.services.server_config.server_config_service import ServerConfigService
+from app.services.sessions.session_continuation import (
+    post_cinna_notice,
+    streaming_message_id,
+)
 from app.utils import create_task_with_error_logging
 
 logger = logging.getLogger(__name__)
@@ -106,7 +109,6 @@ _AGENT_ACTION_BY_SUB_KIND = {
 }
 #: The ``signin[].type`` of an MCP server connected with OAuth.
 MCP_OAUTH_SIGNIN = "mcp_oauth"
-CONTINUATION_PREFIX = "[Cinna] "
 
 _REFUSAL_MESSAGES = {
     "not_found": "No capability with that ref is available to this agent.",
@@ -310,7 +312,7 @@ class CapabilityProposalService:
         source, _, _ = body.ref.partition(":")
         proposal = CapabilityProposal(
             session_id=chat.id,
-            message_id=cls._streaming_message_id(db, chat.id),
+            message_id=streaming_message_id(db, chat.id),
             agent_id=agent.id,
             user_id=owner.id,
             ref=body.ref,
@@ -543,21 +545,6 @@ class CapabilityProposalService:
             )
         ).first()
         return row is not None
-
-    @staticmethod
-    def _streaming_message_id(db: Session, session_id: uuid.UUID) -> uuid.UUID | None:
-        """The newest agent row still streaming: the message this tool call is in."""
-        rows = db.exec(
-            select(SessionMessage)
-            .where(SessionMessage.session_id == session_id)
-            .where(SessionMessage.role == "agent")
-            .order_by(col(SessionMessage.sequence_number).desc())
-            .limit(3)
-        ).all()
-        for row in rows:
-            if (row.message_metadata or {}).get("streaming_in_progress") is True:
-                return row.id
-        return None
 
     # ── User routes ────────────────────────────────────────────────────
 
@@ -1805,52 +1792,22 @@ class CapabilityProposalService:
         The caller commits it together with ``continuation_message_id``, so a
         crash between the two cannot post twice.
         """
-        from app.services.sessions.message_service import MessageService
-
-        chat = db.get(ChatSession, proposal.session_id)
-        if chat is None:
-            return
         item = CapabilityItem.model_validate(proposal.item) if proposal.item else None
-        title = item.title if item else "the capability"
-        message = MessageService.create_message(
-            session=db,
-            session_id=proposal.session_id,
-            role="user",
-            content=CONTINUATION_PREFIX
-            + CapabilityProposalService.continuation_text(proposal, item),
-            message_metadata={
-                "system_notice": {
-                    "kind": "capability_proposal",
-                    "proposal_id": str(proposal.id),
-                    "state": proposal.state,
-                    "action": proposal.action,
-                    "title": title,
-                    "item_kind": item.kind if item else None,
-                }
+        message = post_cinna_notice(
+            db,
+            proposal.session_id,
+            CapabilityProposalService.continuation_text(proposal, item),
+            {
+                "kind": "capability_proposal",
+                "proposal_id": str(proposal.id),
+                "state": proposal.state,
+                "action": proposal.action,
+                "title": item.title if item else "the capability",
+                "item_kind": item.kind if item else None,
             },
-            sent_to_agent_status="pending",
-            acting_user_id=CapabilityProposalService._continuation_stamp(db, chat),
-            commit=False,
         )
-        proposal.continuation_message_id = message.id
-
-    @staticmethod
-    def _continuation_stamp(db: Session, chat: ChatSession) -> uuid.UUID | None:
-        """The owner's id if the conversation's last user message was theirs.
-
-        The continuation carries on that message's turn, so it counts as the
-        same person's (see ``run_gate``).
-        """
-        agent = db.get(Agent, chat.agent_id) if chat.agent_id else None
-        last = db.exec(
-            select(SessionMessage)
-            .where(SessionMessage.session_id == chat.id, SessionMessage.role == "user")
-            .order_by(col(SessionMessage.sequence_number).desc())
-            .limit(1)
-        ).first()
-        if last is None or not run_gate.is_owner_batch([last], agent):
-            return None
-        return last.acting_user_id
+        if message is not None:
+            proposal.continuation_message_id = message.id
 
     @staticmethod
     def continuation_text(

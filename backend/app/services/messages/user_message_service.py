@@ -19,6 +19,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import defer
 from sqlmodel import Session, col, delete, select
 
+from app.core.config import settings
 from app.models.messages.user_message import (
     UserMessage,
     UserMessageBox,
@@ -32,6 +33,10 @@ from app.models.messages.user_message import (
     UserMessagesPublic,
     UserMessageThreadPublic,
     UserMessageUpdate,
+)
+from app.models.messages.user_message_draft import (
+    UserMessageDraft,
+    UserMessageDraftStatus,
 )
 from app.models.messages.user_message_mute import (
     UserMessageMute,
@@ -245,6 +250,15 @@ class UserMessageService:
                 col(UserMessageSide.handled_at).is_(None),
             )
         ).one()
+        drafts_pending_count = session.exec(
+            select(func.count())
+            .select_from(UserMessageDraft)
+            .where(
+                col(UserMessageDraft.owner_id) == user_id,
+                col(UserMessageDraft.status) == UserMessageDraftStatus.PENDING,
+                col(UserMessageDraft.expires_at) > datetime.now(UTC),
+            )
+        ).one()
         return UserMessagesPublic(
             data=[
                 UserMessageListItem(**fields)
@@ -252,6 +266,7 @@ class UserMessageService:
             ],
             count=count,
             waiting_count=waiting_count,
+            drafts_pending_count=drafts_pending_count,
         )
 
     # ── The caller's own side ──────────────────────────────────────
@@ -467,6 +482,19 @@ class UserMessageService:
                 ),
             )
         )
+        # Decided drafts are kept a while for the owner's history, then go.
+        decided_before = datetime.now(UTC) - timedelta(
+            days=settings.USER_MESSAGE_DRAFT_RETENTION_DAYS
+        )
+        session.exec(
+            delete(UserMessageDraft).where(
+                col(UserMessageDraft.status) != UserMessageDraftStatus.PENDING,
+                func.coalesce(
+                    col(UserMessageDraft.decided_at), col(UserMessageDraft.updated_at)
+                )
+                < decided_before,
+            )
+        )
         session.commit()
 
         UserMessageStorage.sweep_stale_tmp()
@@ -476,3 +504,10 @@ class UserMessageService:
             ).first()
             if found is None:
                 UserMessageStorage.remove_message(message_id)
+        # A draft's folder outlives it only by a crash: missing or decided.
+        for draft_id in UserMessageStorage.stale_draft_dirs():
+            status = session.exec(
+                select(UserMessageDraft.status).where(UserMessageDraft.id == draft_id)
+            ).first()
+            if status != UserMessageDraftStatus.PENDING:
+                UserMessageStorage.remove_draft(draft_id)

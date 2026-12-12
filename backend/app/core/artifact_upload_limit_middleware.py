@@ -9,7 +9,9 @@ This wrapper refuses, for those paths, any body larger than
 ``HTTPException`` from ``receive``, which FastAPI re-raises out of form parsing).
 
 Sending a user message (``POST /api/v1/messages``, that path only) is capped the
-same way, at ``USER_MESSAGE_MAX_TOTAL_BYTES`` plus the same overhead.
+same way, at ``USER_MESSAGE_MAX_TOTAL_BYTES`` plus the same overhead, and so
+are the CLI's message drafts (``POST /api/v1/cli/account/messages/drafts`` and
+``POST /api/v1/cli/agents/<id>/messages/drafts``).
 """
 import json
 import re
@@ -20,7 +22,10 @@ from starlette.types import ASGIApp, Message, Receive, Scope, Send
 from app.core.config import settings
 
 _UPLOAD_PATH = re.compile(rf"^{re.escape(settings.API_V1_STR)}/(cli/account/)?artifacts(/|$)")
-_MESSAGE_PATH = re.compile(rf"^{re.escape(settings.API_V1_STR)}/messages/?\Z")
+_MESSAGE_PATH = re.compile(
+    rf"^{re.escape(settings.API_V1_STR)}/(messages/?"
+    r"|cli/(account|agents/[^/]+)/messages/drafts)\Z"
+)
 _METHODS = frozenset({"POST", "PUT", "PATCH"})
 
 

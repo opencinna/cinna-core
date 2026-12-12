@@ -79,8 +79,6 @@ STAMPS = {
     ("services/a2a/a2a_request_handler.py", "*", "send_session_message", "self._acting_user_id()"),
     ("services/addons/capability_proposal_service.py", "*", "execute_task",
      "run_gate.agent_stamp(db, proposal.session_id, target)"),
-    ("services/addons/capability_proposal_service.py", "*", "create_message",
-     "CapabilityProposalService._continuation_stamp(db, chat)"),
     ("services/agents/agent_schedule_scheduler.py", "_execute_static_prompt",
      "ingest_inbound_message", "agent.owner_id"),
     ("services/agents/agent_schedule_scheduler.py", "_execute_script_trigger",
@@ -89,6 +87,8 @@ STAMPS = {
      "run_gate.agent_stamp(session, source_session_id, target_agent)"),
     ("services/external/external_a2a_request_handler.py",
      "ExternalA2ARequestHandler._resolve_agent_context", "TargetContext", "user.id"),
+    ("services/sessions/session_continuation.py", "post_cinna_notice", "create_message",
+     "continuation_stamp(db, chat)"),
     ("services/tasks/input_task_service.py", "InputTaskService.create_task_from_agent",
      "execute_task", "run_gate.agent_stamp(db_session, source_session_id, "
      "db_session.get(Agent, task.selected_agent_id), sender_agent_id=sender_agent_id)"),

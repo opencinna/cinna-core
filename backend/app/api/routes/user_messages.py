@@ -4,6 +4,7 @@ Every handler is a plain ``def`` on purpose: writes wait on a database lock
 (``user_message_locks``), which would stall the event loop.
 """
 import uuid
+from collections.abc import Callable
 from datetime import datetime
 from typing import Any
 
@@ -18,7 +19,8 @@ from fastapi import (
     UploadFile,
 )
 from pydantic import ValidationError
-from starlette.responses import FileResponse
+from starlette.background import BackgroundTask
+from starlette.responses import FileResponse, JSONResponse
 
 from app.api.deps import CurrentUser, SessionDep
 from app.models import Message
@@ -30,9 +32,28 @@ from app.models.messages.user_message import (
     UserMessageThreadPublic,
     UserMessageUpdate,
 )
+from app.models.messages.user_message_draft import (
+    UserMessageDraftPublic,
+    UserMessageDraftSend,
+    UserMessageDraftSent,
+    UserMessageDraftsPublic,
+    UserMessageDraftStatusFilter,
+    UserMessageDraftUpdate,
+)
 from app.models.messages.user_message_mute import UserMessageMutesPublic
 from app.services.artifacts.artifact_ingest import SourceFile
-from app.services.messages.user_message_errors import user_message_errors
+from app.services.messages.user_message_draft_effects import (
+    DraftEffects,
+    run_draft_post_commit,
+)
+from app.services.messages.user_message_draft_service import (
+    DraftExpired,
+    UserMessageDraftService,
+)
+from app.services.messages.user_message_errors import (
+    UserMessageError,
+    user_message_errors,
+)
 from app.services.messages.user_message_post_commit import run_post_commit
 from app.services.messages.user_message_send_service import UserMessageSendService
 from app.services.messages.user_message_service import UserMessageService
@@ -124,7 +145,7 @@ def list_user_messages(
         )
 
 
-# ``/mutes`` and ``/threads`` stay above ``/{message_id}``.
+# ``/mutes``, ``/threads`` and ``/drafts`` stay above ``/{message_id}``.
 
 
 @router.get("/mutes", response_model=UserMessageMutesPublic)
@@ -155,6 +176,152 @@ def get_user_message_thread(
     """The thread's messages the caller still has, oldest first."""
     with user_message_errors():
         return UserMessageService.get_thread(session, current_user.id, thread_id)
+
+
+# ── Drafts (an agent or the CLI prepared them; only the owner sends) ──
+
+
+def _draft_write[T](
+    background_tasks: BackgroundTasks, call: Callable[[], tuple[T, DraftEffects]]
+) -> T | JSONResponse:
+    """Run a draft write and schedule its effects after the response.
+
+    A write to a draft found past its expiry first expires it (committed, with
+    its continuation), then answers 409 ``draft_expired``: those effects must
+    run too, so that answer is a response of its own, not an exception.
+    """
+    try:
+        result, effects = call()
+    except DraftExpired as exc:
+        return JSONResponse(
+            status_code=409,
+            content={"detail": exc.detail},
+            background=BackgroundTask(run_draft_post_commit, exc.effects),
+        )
+    except UserMessageError as exc:
+        raise HTTPException(
+            status_code=exc.status, detail=exc.detail, headers=exc.headers
+        ) from exc
+    background_tasks.add_task(run_draft_post_commit, effects)
+    return result
+
+
+@router.get("/drafts", response_model=UserMessageDraftsPublic)
+def list_user_message_drafts(
+    *,
+    session: SessionDep,
+    current_user: CurrentUser,
+    status: UserMessageDraftStatusFilter = "pending",
+    session_id: uuid.UUID | None = None,
+    agent_message_id: uuid.UUID | None = None,
+    skip: int = Query(0, ge=0, le=2**31 - 1),
+    limit: int = Query(50, ge=1, le=100),
+) -> Any:
+    """The caller's drafts, newest first. ``pending`` leaves out expired ones."""
+    return UserMessageDraftService.list_drafts(
+        session,
+        current_user.id,
+        status=status,
+        session_id=session_id,
+        agent_message_id=agent_message_id,
+        skip=skip,
+        limit=limit,
+    )
+
+
+@router.get("/drafts/{draft_id}", response_model=UserMessageDraftPublic)
+def get_user_message_draft(
+    session: SessionDep, current_user: CurrentUser, draft_id: uuid.UUID
+) -> Any:
+    """One draft, with its body and, while pending, the people matching ``to``."""
+    with user_message_errors():
+        return UserMessageDraftService.get(session, current_user.id, draft_id)
+
+
+@router.get("/drafts/{draft_id}/files/{file_id}", response_class=FileResponse)
+def download_user_message_draft_file(
+    session: SessionDep,
+    current_user: CurrentUser,
+    draft_id: uuid.UUID,
+    file_id: uuid.UUID,
+) -> Any:
+    """A draft's file, always as a download."""
+    with user_message_errors():
+        path, filename = UserMessageDraftService.get_file(
+            session, current_user.id, draft_id, file_id
+        )
+    return FileResponse(
+        path,
+        media_type="application/octet-stream",
+        filename=filename,
+        content_disposition_type="attachment",
+        headers={
+            "X-Content-Type-Options": "nosniff",
+            "Cache-Control": "private, no-store",
+        },
+    )
+
+
+@router.patch("/drafts/{draft_id}", response_model=UserMessageDraftPublic)
+def update_user_message_draft(
+    *,
+    session: SessionDep,
+    current_user: CurrentUser,
+    background_tasks: BackgroundTasks,
+    draft_id: uuid.UUID,
+    body: UserMessageDraftUpdate,
+) -> Any:
+    """Edit a pending draft: recipient, title, summary, body; drop files."""
+    return _draft_write(
+        background_tasks,
+        lambda: UserMessageDraftService.update(session, current_user.id, draft_id, body),
+    )
+
+
+@router.post(
+    "/drafts/{draft_id}/send",
+    response_model=UserMessageDraftSent,
+    status_code=201,
+    responses={200: {"model": UserMessageDraftSent, "description": "Already sent"}},
+)
+def send_user_message_draft(
+    *,
+    session: SessionDep,
+    current_user: CurrentUser,
+    background_tasks: BackgroundTasks,
+    response: Response,
+    draft_id: uuid.UUID,
+    body: UserMessageDraftSend,
+) -> Any:
+    """Send a pending draft, with last edits, as ``POST /messages`` would.
+
+    Sending again with the same ``client_ref`` returns the same result (200).
+    """
+
+    def call() -> tuple[UserMessageDraftSent, DraftEffects]:
+        sent, created, effects = UserMessageDraftService.send(
+            session, current_user, draft_id, body
+        )
+        if not created:
+            response.status_code = 200
+        return sent, effects
+
+    return _draft_write(background_tasks, call)
+
+
+@router.post("/drafts/{draft_id}/decline", response_model=UserMessageDraftPublic)
+def decline_user_message_draft(
+    *,
+    session: SessionDep,
+    current_user: CurrentUser,
+    background_tasks: BackgroundTasks,
+    draft_id: uuid.UUID,
+) -> Any:
+    """Decline a pending draft; nothing is sent. Declining again changes nothing."""
+    return _draft_write(
+        background_tasks,
+        lambda: UserMessageDraftService.decline(session, current_user.id, draft_id),
+    )
 
 
 @router.get("/{message_id}", response_model=UserMessagePublic)

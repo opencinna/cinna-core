@@ -239,6 +239,7 @@ def test_cursor_delivers_changes_in_order(
         "data": [],
         "count": 0,
         "waiting_count": 3,
+        "drafts_pending_count": 0,
     }
 
     # ── Phase 2: a change comes back last; a no-op does not ───────────

@@ -42,6 +42,25 @@ class UserMessageNotifier:
         )
 
     @staticmethod
+    async def emit_draft(
+        event_type: str,
+        owner_id: uuid.UUID,
+        draft_id: uuid.UUID,
+        session_id: uuid.UUID | None,
+        status: str,
+    ) -> None:
+        """A draft's event, to its owner only; no content (I4)."""
+        await event_service.emit_event(
+            event_type,
+            meta={
+                "draft_id": str(draft_id),
+                "session_id": str(session_id) if session_id else None,
+                "status": status,
+            },
+            user_id=owner_id,
+        )
+
+    @staticmethod
     async def email_received(user_id: uuid.UUID, message_id: uuid.UUID) -> None:
         # The queries and the render run in a worker thread so that neither
         # the load nor a muted sender's early exit shows on the event loop.
