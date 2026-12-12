@@ -149,7 +149,7 @@ Code: `AgentApiConsumerConnectionService` in `backend/app/services/agent_api/age
 
 ### Backend — Services (Phase 3 additions)
 
-- `messages` is a denied path of the same policy: `cinna api` cannot send or read [User Messages](../user_messages/user_messages.md).
+- `messages` is a denied path of the same policy: `cinna api` cannot send or read [User Messages](../user_messages/user_messages.md). The CLI prepares message drafts through its own routes instead: `POST /api/v1/cli/account/messages/drafts` (account token) and `GET /api/v1/cli/account/messages/drafts/{id}` (status only); the agent-token equivalents are in [Cinna CLI Integration](cinna_cli_integration_tech.md).
 - `backend/app/services/cli/account_api_proxy_policy.py` — Pure, dependency-free exclusion chokepoint (mirrors `assert_url_allowed` egress guard pattern):
   - `ApiProxyDenied(reason, message)` — `reason ∈ {"excluded_path", "excluded_method", "malformed_path"}`.
   - `assert_api_proxy_allowed(method: str, normalized_path: str) -> None` — the ONE gate for the escape hatch. Called once per proxy request; never called from any other site. Raises `ApiProxyDenied` for excluded targets.

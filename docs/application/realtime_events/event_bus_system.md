@@ -63,7 +63,7 @@ Frontend Components                    Backend Services
 **Todo Progress**: `todo_list_updated`, `task_todo_updated`
 **Catalog**: `catalog.updated` (meta `kind`, `uuid`, `id`, `revision_number`, `head_sha`) and `catalog.granted` (meta `kind`, `uuid`) go to each reader's own `user_{id}` room, never broadcast; they are refresh hints for Cinna Desktop. See [Desktop Agents in the Catalog](../catalog/desktop_agents.md).
 **Brand theme**: `brand_theme.updated` (meta `published`, `revision`), broadcast after a publish or unpublish. See [Brand Themes](../brand_themes/brand_themes.md).
-**User messages**: `user_message_received`, `user_message_updated` go to the holder's own `user_{id}` room with `meta {message_id}` only. See [User Messages](../user_messages/user_messages_tech.md#events-email-discovery).
+**User messages**: `user_message_received`, `user_message_updated` go to the holder's own `user_{id}` room with `meta {message_id}` only; `user_message_draft_created`, `user_message_draft_updated` go to the draft owner's room with `meta {draft_id, session_id, status}`, never content. See [User Messages](../user_messages/user_messages_tech.md#events-email-discovery).
 **Generic**: `notification`
 
 ### Desktop task subscriptions

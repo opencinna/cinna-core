@@ -41,6 +41,7 @@
 | `knowledge_query.py` | `query_integration_knowledge` | RAG-based knowledge source query tool |
 | `cinna_tasks_protocol.py` | — | The Cinna Task Protocol's `cinna` tools, engine-agnostic: `load_tool_specs()` reads names, descriptions and input schemas from `/app/core/protocols/tasks.schema.json`; `CinnaTasksClient` forwards each call to `/api/v1/agent/tasks/protocol/*` — see [Cinna Task Tools](cinna_tasks_tools.md) |
 | `cinna_tasks_claude.py` | `tasks_targets` … `tasks_reply` | `build_cinna_server()` — the in-process SDK server `cinna`, one tool per schema entry; toolset `dashboards` adds the two tile tools |
+| `cinna_messages_protocol.py` | `messages_send` | Prepares a message draft for the owner to approve: spec from `/app/core/protocols/messages.schema.json`, client POSTs `{session_id, ...}` to `/api/v1/agent/messages/drafts`; see [User Messages](../../application/user_messages/user_messages_tech.md) |
 | `cinna_dashboards_protocol.py` | — | Dashboard tile tools, engine-agnostic: specs from `/app/core/protocols/dashboards-tools.schema.json`, client POSTs `{session_id, ...}` to `/api/v1/agent/dashboards/*`, `verified_session_context` / `verified_dashboard_id` (HMAC) |
 
 **Schema convention**: Hand-written SDK tools use explicit JSON Schema dicts (`{"type": "object", "properties": {...}, "required": [...]}`) rather than simple `{name: type}` dicts. This ensures the `claude_agent_sdk`'s `create_sdk_mcp_server()` correctly marks optional parameters as non-required in the generated MCP tool schema.

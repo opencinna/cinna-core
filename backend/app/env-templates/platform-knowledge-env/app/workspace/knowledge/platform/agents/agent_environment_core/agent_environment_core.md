@@ -49,6 +49,7 @@ Which custom toolsets each engine serves per mode (CC = Claude Code, OC = OpenCo
 | cinna `artifacts` | yes | yes | yes | yes |
 | cinna `tasks` | no | yes | yes | yes |
 | cinna `dashboards` | no | dashboard chats | no | yes (listed; answers `no_dashboard` outside a dashboard chat) |
+| cinna `messages` | no | yes, when the backend offers it for the turn (`messages_send`; owner runs only) | no | yes (listed in every conversation chat, without `reply_to`; the backend refuses where not allowed) |
 | cinna `api_requests` | if `agent_api/` exists | no | if `agent_api/` exists | no |
 | cinna `capabilities` | yes | no | yes | no |
 

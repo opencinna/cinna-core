@@ -101,7 +101,7 @@
 
 ### GarbageCollectionService - `backend/app/services/files/garbage_collection_service.py`
 
-- `collect_garbage()` - Delete files marked for deletion >24h ago
+- `collect_garbage()` - Delete files marked for deletion >24h ago. Temporary files older than 24 hours are removed too, unless linked to a task (`InputTaskFile`; a file made from a user message for a task)
 
 ### FileCleanupScheduler - `backend/app/services/files/file_cleanup_scheduler.py`
 

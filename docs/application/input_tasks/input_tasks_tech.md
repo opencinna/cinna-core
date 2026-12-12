@@ -98,6 +98,7 @@ Core fields (existing):
 - `user_workspace_id` (UUID FK → user_workspace.id, nullable)
 - `agent_initiated` (bool)
 - `auto_execute` (bool)
+- `outside_origin` (bool), `outside_approved_at`, `source_user_message_id`: a task made from a received user message; runs only after the owner confirms
 - `source_session_id` (UUID FK → session.id, nullable)
 - `session_owned` (bool, default false) — the conversation running the task owns it; set by `InputTaskService.bind_session_owned`, cleared by `link_session` / `reset_task_if_no_sessions`; not in `InputTaskPublic`. Migration `d26d5d827d17_input_task_session_owned.py`
 - `chain_depth` (int, nullable) — depth in an agent task chain, recorded by `tasks_create` for tasks without `delegation_metadata`; NULL on older rows (see `InputTaskService.chain_depth`)
@@ -251,7 +252,7 @@ Both delegation routes answer **404** for a non-owner or a task with no `delegat
 
 **Task Actions:**
 - `POST /api/v1/tasks/{id}/refine` — AI-assisted refinement
-- `POST /api/v1/tasks/{id}/execute` — execute task (creates session)
+- `POST /api/v1/tasks/{id}/execute` — execute task (creates session). `ExecuteTaskRequest.approve_outside_content` (bool, default false): a task with `outside_origin` (made from another person's message, see [User Messages](../user_messages/user_messages.md)) answers 409 `outside_content_unapproved` until a call with `true` records `outside_approved_at`; every other start path (auto-execute, triggers, the task protocol, `tasks_report` attach) skips an unconfirmed outside task. `outside_origin`, `outside_approved_at` and `source_user_message_id` are columns of `input_task` and fields of `InputTaskPublic`; no client sets them on create. Agent-created tasks and subtasks in an outside chat or under an outside parent inherit `outside_origin` and wait in Backlog
 - `POST /api/v1/tasks/{id}/status` — set status as the calling user (`InputTaskStatusUpdate` → `InputTaskPublic`); `async def`; delegates to `InputTaskService.update_task_status_from_user`. Allowed targets: `open`, `in_progress`, `blocked`, `completed`, `error`, `cancelled`. `400` for a disallowed target, an invalid transition, or a task owned by someone else; `404` only for a task that does not exist. No session side effects. No web UI calls it — the desktop client is its only consumer today
 - `POST /api/v1/tasks/{id}/archive` — archive task
 - `GET /api/v1/tasks/{id}/sessions` — list all sessions for a task

@@ -58,7 +58,7 @@ Enables users to upload files to agent chat sessions, view workspace files in th
 
 ### File Lifecycle States
 
-- **temporary** - Uploaded but not attached to a message; can be deleted by the user
+- **temporary** - Uploaded but not attached to a message (files linked to a task are kept); can be deleted by the user
 - **attached** - Associated with a sent message; permanent (cannot be deleted by user)
 - **marked_for_deletion** - Soft deleted; garbage collected after 24 hours
 
