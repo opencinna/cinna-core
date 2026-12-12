@@ -88,6 +88,11 @@ CREATE_SESSION_TARGETS_BASE = [
     # Sending a user message reads it back for the recipient's email, in a
     # background task with a session of its own.
     "app.services.messages.user_message_notifier.create_session",
+    # Message drafts: the draft service (lazy expiry, send, decline) and its
+    # after-commit effects (notices, events, the continuation turn) open
+    # sessions of their own. BASE because tests/api/user_messages/ runs under it.
+    "app.services.messages.user_message_draft_service.create_session",
+    "app.services.messages.user_message_draft_effects.create_session",
 ]
 
 CREATE_SESSION_TARGETS_AGENT = CREATE_SESSION_TARGETS_BASE + [
@@ -177,6 +182,9 @@ BACKGROUND_TASK_TARGETS_BASE = [
     # mailcatcher or was cancelled with that loop, outside any drain the test
     # controls, and was never closed by ``cleanup()``.
     "app.services.notifications.notification_service.create_task_with_error_logging",
+    # A sent draft schedules the agent's continuation turn. BASE so the
+    # user_messages domain (which runs under BASE) collects it for drain_tasks().
+    "app.services.messages.user_message_draft_effects.create_task_with_error_logging",
 ]
 
 BACKGROUND_TASK_TARGETS_FULL = BACKGROUND_TASK_TARGETS_BASE + [
