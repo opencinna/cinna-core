@@ -1,7 +1,8 @@
-"""Local Agent Kit message tool (contract 1.42.0) - pure unit tests.
+"""Local Agent Kit message tool (contract 1.42.0, drafts 1.44.0) - pure unit tests.
 
 `protocols/messages.schema.json` is what Cinna Desktop builds `messages_send`
-from. Cloud agents must not receive it.
+from, and since 1.44.0 what cloud agents serve it from: there a call prepares a
+draft for the owner to approve and returns `pending` (`x-hosts`).
 
 Reads `$LOCAL_AGENT_KIT_DIR`, the repo checkout, then the synced snapshot
 (`docs/` is not mounted in the backend container).
@@ -102,10 +103,27 @@ def test_the_input_accepts_a_message_and_refuses_one_over_its_limits() -> None:
 
 def test_the_result_says_what_happened_in_a_sentence() -> None:
     schema = _tool()["result"]
-    for status in ("sent", "declined", "failed"):
+    for status in ("sent", "declined", "failed", "pending"):
         assert _accepts(schema, {"status": status, "message": "Sent to Anna."})
         assert not _accepts(schema, {"status": status})
-    assert not _accepts(schema, {"status": "pending", "message": "Waiting."})
+    assert _accepts(schema, {"status": "pending", "message": "Prepared.", "draft_id": "d-1"})
+    assert not _accepts(schema, {"status": "queued", "message": "Waiting."})
+    assert "draft_id" not in schema["required"]
+
+
+def test_x_hosts_say_who_blocks_and_which_results_each_returns() -> None:
+    doc = _load(SCHEMA_PATH)
+    assert doc["x-hosts"] == {
+        "desktop": {"blocking": True, "results": ["sent", "declined", "failed"]},
+        "cloud": {"blocking": False, "results": ["pending", "failed"]},
+        "cli": {"blocking": False, "results": ["pending", "failed"]},
+    }
+    enum = set(_tool()["result"]["properties"]["status"]["enum"])
+    for host in doc["x-hosts"].values():
+        assert set(host["results"]) <= enum
+    # Additive only: desktop's registered tool still matches.
+    assert "Cinna Desktop only" not in doc["description"]
+    assert "Message id:" in doc["x-conditional-properties"]["reply_to"]["description"]
 
 
 def test_reply_to_is_offered_only_conditionally() -> None:
@@ -126,8 +144,8 @@ def test_the_kit_registers_and_publishes_the_schema() -> None:
     assert LocalAgentKitService._is_contract_member(SCHEMA_PATH)
 
 
-def test_cloud_agents_do_not_receive_it() -> None:
-    assert SCHEMA_PATH not in PROTOCOL_FILES
+def test_cloud_agents_receive_it() -> None:
+    assert SCHEMA_PATH in PROTOCOL_FILES
 
 
 def test_the_synced_snapshot_equals_its_source() -> None:

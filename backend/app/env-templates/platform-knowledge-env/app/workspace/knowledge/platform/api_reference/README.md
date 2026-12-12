@@ -34,6 +34,7 @@ Routes marked *Not available via `cinna api`* are refused by the account CLI esc
 | Agent Git | [agent_git.md](./agent_git.md) | 11 |
 | Agent Github | [agent_github.md](./agent_github.md) | 1 |
 | Agent Hooks | [agent_hooks.md](./agent_hooks.md) | 1 |
+| Agent Messages | [agent_messages.md](./agent_messages.md) | 1 |
 | Agent Tasks | [agent_tasks.md](./agent_tasks.md) | 20 |
 | Agent Webhooks | [agent_webhooks.md](./agent_webhooks.md) | 9 |
 | Agentic Teams | [agentic_teams.md](./agentic_teams.md) | 18 |
@@ -47,7 +48,7 @@ Routes marked *Not available via `cinna api`* are refused by the account CLI esc
 | Bundles | [bundles.md](./bundles.md) | 9 |
 | Capabilities | [capabilities.md](./capabilities.md) | 15 |
 | Catalog | [catalog.md](./catalog.md) | 15 |
-| Cli | [cli.md](./cli.md) | 78 |
+| Cli | [cli.md](./cli.md) | 82 |
 | Credentials | [credentials.md](./credentials.md) | 28 |
 | Desktop Auth | [desktop_auth.md](./desktop_auth.md) | 9 |
 | Desktop Download | [desktop_download.md](./desktop_download.md) | 1 |
@@ -85,7 +86,7 @@ Routes marked *Not available via `cinna api`* are refused by the account CLI esc
 | Tasks | [tasks.md](./tasks.md) | 29 |
 | User Channels | [user_channels.md](./user_channels.md) | 3 |
 | User Groups | [user_groups.md](./user_groups.md) | 1 |
-| User Messages | [user_messages.md](./user_messages.md) | 10 |
+| User Messages | [user_messages.md](./user_messages.md) | 18 |
 | User Workspaces | [user_workspaces.md](./user_workspaces.md) | 5 |
 | Users | [users.md](./users.md) | 27 |
 | Voice Transcription | [voice_transcription.md](./voice_transcription.md) | 4 |

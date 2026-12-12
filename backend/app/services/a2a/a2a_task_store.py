@@ -314,7 +314,17 @@ class DatabaseTaskStore:
             messages,
             session_id,
             proposals_by_message=self._proposals_by_message(db, messages),
+            drafts_by_message=self._drafts_by_message(db, messages),
         )
+
+    @staticmethod
+    def _drafts_by_message(
+        db: DbSession, messages: list[SessionMessage]
+    ) -> dict[UUID, list]:
+        """Message drafts of the agent rows with their current status, in one query (§8)."""
+        from app.services.a2a.a2a_message_drafts import drafts_by_agent_message
+
+        return drafts_by_agent_message(db, (m.id for m in messages if m.role == "agent"))
 
     @staticmethod
     def _proposals_by_message(
@@ -359,6 +369,7 @@ class DatabaseTaskStore:
                     session.id,
                     live_stream=live_stream,
                     proposals_by_message=self._proposals_by_message(db, messages),
+                    drafts_by_message=self._drafts_by_message(db, messages),
                 )
 
                 # Get state via service layer

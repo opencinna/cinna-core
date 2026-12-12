@@ -85,8 +85,8 @@ from app.services.sessions.session_continuation import (
 from app.services.users.user_service import UserService
 
 # Integration types whose chat gets a turn for a send or decline: someone is
-# there. Others (schedule, task, webhook, channel) read the notice next turn.
-_TURN_INTEGRATIONS = (None, "a2a")
+# there (the owner's own A2A and desktop/mobile "external" chats). Others (schedule, task, webhook, channel) read the notice next turn.
+_TURN_INTEGRATIONS = (None, "a2a", "external")
 _EXPIRE_BATCH = 200
 _CANDIDATES = 5
 _FINAL_NOTE = (
@@ -336,6 +336,7 @@ class UserMessageDraftService:
                     recipient_state=resolution.state,
                     reply_to=reply_to,
                     title=data.title,
+                    call_title=" ".join(data.title.split()),
                     summary=data.summary,
                     body=data.body,
                     created_at=now,
@@ -485,6 +486,7 @@ class UserMessageDraftService:
                 "recipient_state": d.recipient_state,
                 "reply_to": d.reply_to,
                 "title": d.title,
+                "call_title": d.call_title,
                 "summary": d.summary,
                 "files": files.get(d.id, []),
                 "edited": d.edited,

@@ -20,6 +20,8 @@ them with no second hand-edited copy in ``app_core_base``:
   /app/core/skills/cinna-dashboards/      — its skill (incl. scripts/check_component.py,
                                             imported by env-core's /dashboards/components)
   /app/core/protocols/api-requests-tools.schema.json — the producer's capability-request tools
+  /app/core/protocols/messages.schema.json — the `cinna` server's messages_send (drafts
+                                            for the owner to approve)
 
 Paths are relative to the environment's core directory and mirrored by
 ``core/server/tools/cinna_tasks_protocol.py`` (SCHEMA_RELATIVE_PATH /
@@ -47,6 +49,7 @@ PROTOCOL_FILES: tuple[str, ...] = (
     "skills/cinna-dashboards",
     "protocols/api-requests-tools.schema.json",
     "protocols/capabilities.schema.json",
+    "protocols/messages.schema.json",
 )
 
 #: Kit directory holding the platform skills (``skills/<name>``).

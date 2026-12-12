@@ -159,6 +159,18 @@ CINNA_CAPABILITY_TOOL_NAMES_OPENCODE: tuple[str, ...] = tuple(
     f"{CINNA_TASKS_SERVER}_{name}" for name in CINNA_CAPABILITY_TOOLS
 )
 
+# The message tool on the same "cinna" server (core/protocols/
+# messages.schema.json). Conversation mode only: Claude Code registers it when
+# the verified session context carries messages_send, OpenCode lists it in every
+# conversation chat. A call only prepares a draft the owner approves.
+CINNA_MESSAGE_TOOLS: tuple[str, ...] = ("messages_send",)
+CINNA_MESSAGE_TOOL_NAMES_CLAUDE: tuple[str, ...] = tuple(
+    f"mcp__{CINNA_TASKS_SERVER}__{name}" for name in CINNA_MESSAGE_TOOLS
+)
+CINNA_MESSAGE_TOOL_NAMES_OPENCODE: tuple[str, ...] = tuple(
+    f"{CINNA_TASKS_SERVER}_{name}" for name in CINNA_MESSAGE_TOOLS
+)
+
 # ---------------------------------------------------------------------------
 # Canonical pre-approved tools (lowercase)
 #
@@ -200,6 +212,9 @@ PRE_APPROVED_TOOLS: frozenset[str] = frozenset([
     # Capability-discovery tools (server "cinna") — both forms
     *CINNA_CAPABILITY_TOOL_NAMES_CLAUDE,
     *CINNA_CAPABILITY_TOOL_NAMES_OPENCODE,
+    # Message tool (server "cinna", conversation mode) — both forms
+    *CINNA_MESSAGE_TOOL_NAMES_CLAUDE,
+    *CINNA_MESSAGE_TOOL_NAMES_OPENCODE,
     # DEPRECATED: the former "agent_task" server, replaced by "cinna" above.
     # Kept only so environments built before the change are still
     # pre-approved; drop in the release after the Cinna Task Protocol.

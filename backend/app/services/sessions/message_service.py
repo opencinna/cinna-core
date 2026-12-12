@@ -102,6 +102,10 @@ PRE_ALLOWED_TOOLS = frozenset([
     "mcp__cinna__capabilities_propose",
     "cinna_capabilities_search",
     "cinna_capabilities_propose",
+    # Cinna message tool (server "cinna", conversation mode) — both forms. A
+    # call only prepares a draft the owner approves.
+    "mcp__cinna__messages_send",
+    "cinna_messages_send",
     # Cinna Task Protocol tools — OpenCode form ({server}_{tool})
     "cinna_tasks_targets",
     "cinna_tasks_list",

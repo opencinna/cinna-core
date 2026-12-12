@@ -1003,6 +1003,60 @@ Auto-generated from OpenAPI spec. Tag: `cli`
 
 ---
 
+## POST `/api/v1/cli/account/messages/drafts`
+**Account Create Message Draft**
+
+> Not available via `cinna api` (excluded_path).
+
+**Request body** (`Body_cli-account_create_message_draft`):
+  - `payload`: string (required)
+  - `files`: array | null
+
+**Response:** `UserMessageDraftCreated`
+
+---
+
+## GET `/api/v1/cli/account/messages/drafts/{draft_id}`
+**Account Get Message Draft Status**
+
+> Not available via `cinna api` (excluded_path).
+
+**Path parameters:**
+- `draft_id`: uuid
+
+**Response:** `UserMessageDraftState`
+
+---
+
+## POST `/api/v1/cli/agents/{agent_id}/messages/drafts`
+**Agent Cli Create Message Draft**
+
+> Not available via `cinna api` (excluded_path).
+
+**Path parameters:**
+- `agent_id`: uuid
+
+**Request body** (`Body_cli-agent_cli_create_message_draft`):
+  - `payload`: string (required)
+  - `files`: array | null
+
+**Response:** `UserMessageDraftCreated`
+
+---
+
+## GET `/api/v1/cli/agents/{agent_id}/messages/drafts/{draft_id}`
+**Agent Cli Get Message Draft Status**
+
+> Not available via `cinna api` (excluded_path).
+
+**Path parameters:**
+- `agent_id`: uuid
+- `draft_id`: uuid
+
+**Response:** `UserMessageDraftState`
+
+---
+
 ## GET `/api/cli-setup/{token}`
 **Get Bootstrap Script**
 

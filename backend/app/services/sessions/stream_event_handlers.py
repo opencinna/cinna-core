@@ -267,6 +267,10 @@ class A2AStreamEventHandler:
         self._started_at = datetime.now(UTC)
         self._saw_propose: bool = False
         self._proposals_emitted: bool = False
+        # Message drafts (user messages §8): a turn that called
+        # ``messages_send`` gets its ``message_draft`` parts before the final.
+        self._saw_messages_send: bool = False
+        self._drafts_emitted: bool = False
 
     @property
     def event_mapper(self):
@@ -289,13 +293,19 @@ class A2AStreamEventHandler:
         pass  # Initial "working" status is sent by the A2A handler before process()
 
     async def on_event(self, event: dict) -> None:
-        from app.services.a2a.a2a_event_mapper import is_capability_propose_tool
+        from app.services.a2a.a2a_event_mapper import (
+            is_capability_propose_tool,
+            is_messages_send_tool,
+        )
 
         event_type = event.get("type")
         if event_type == "tool" and is_capability_propose_tool(event.get("tool_name")):
             self._saw_propose = True
+        elif event_type == "tool" and is_messages_send_tool(event.get("tool_name")):
+            self._saw_messages_send = True
         elif event_type in _TURN_END_EVENTS:
             await self._emit_proposal_parts()
+            await self._emit_draft_parts()
         a2a_event = self.event_mapper.map_stream_event(
             event, self.task_id, self.context_id
         )
@@ -348,6 +358,42 @@ class A2AStreamEventHandler:
                 )
         except Exception:  # noqa: BLE001 - parts are best effort
             logger.exception("A2A: could not load capability proposals")
+            return []
+
+    async def _emit_draft_parts(self) -> None:
+        """Once per turn, after a ``messages_send`` tool event: a non-final
+        ``working`` status-update carrying the turn's ``message_draft`` parts."""
+        if not self._saw_messages_send or self._drafts_emitted:
+            return
+        self._drafts_emitted = True
+        from a2a.types import TaskState
+
+        parts = await asyncio.to_thread(self._load_draft_parts)
+        if not parts:
+            return
+        event = self.event_mapper.create_parts_status_update(
+            task_id=self.task_id,
+            context_id=self.context_id,
+            state=TaskState.working,
+            final=False,
+            parts=parts,
+        )
+        self._emit(self.format_sse_event(self.request_id, event))
+
+    def _load_draft_parts(self) -> list[Any]:
+        """Parts for the session's message drafts made since this handler started."""
+        from app.core.db import create_session
+        from app.services.a2a.a2a_event_mapper import message_draft_parts
+        from app.services.a2a.a2a_message_drafts import drafts_created_since
+
+        try:
+            session_id = UUID(str(self.task_id))
+            with create_session() as db:
+                return message_draft_parts(
+                    drafts_created_since(db, session_id, self._started_at)
+                )
+        except Exception:  # noqa: BLE001 - parts are best effort
+            logger.exception("A2A: could not load message drafts")
             return []
 
     async def emit_final_state(self, state: Any) -> None:

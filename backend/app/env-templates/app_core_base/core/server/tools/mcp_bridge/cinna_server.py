@@ -25,6 +25,12 @@ building mode only. OpenCode runs one bridge process per mode, so leaving them
 out of the conversation-mode process is exact. Like the dashboard tools, a
 call resolves the calling OpenCode session's backend session id.
 
+``messages_send`` (``messages.schema.json``) is served in conversation mode
+only, and like the tile tools it is listed in every conversation chat (Q5),
+always without ``reply_to``; the backend refuses a run that may not prepare
+messages. A call resolves the calling OpenCode session's backend session id
+and always returns a normal result (``pending`` or ``failed``).
+
 Session context (backend_session_id, dashboard_id) is read at call time from
 the file the OpenCode adapter writes before each message
 (``CINNA_SESSION_CONTEXT_PATH``); the mode from ``CINNA_OPENCODE_MODE``. That
@@ -70,6 +76,7 @@ from cinna_capabilities_protocol import (  # noqa: E402
     load_capability_specs,
 )
 from cinna_dashboards_protocol import CinnaDashboardsClient, load_dashboard_specs  # noqa: E402
+from cinna_messages_protocol import CinnaMessagesClient, load_message_specs  # noqa: E402
 from cinna_tasks_protocol import SERVER_NAME, CinnaTasksClient, load_tool_specs  # noqa: E402
 
 logger = logging.getLogger(__name__)
@@ -196,6 +203,27 @@ def _capability_specs_if_installed() -> dict[str, dict[str, Any]]:
         return {}
 
 
+def _messages_offered() -> bool:
+    """Conversation mode (Q5: OpenCode caches the list, so every conversation chat).
+
+    An adapter that predates ``CINNA_OPENCODE_MODE`` sets no mode; then the
+    current chat's verified ``messages_send`` flag decides.
+    """
+    mode = os.getenv("CINNA_OPENCODE_MODE")
+    if mode:
+        return mode == "conversation"
+    return _read_session_context().get("messages_send") is True
+
+
+def _message_specs_if_installed() -> dict[str, dict[str, Any]]:
+    """``messages_send``'s spec, never with ``reply_to``; none when an older core lacks the schema."""
+    try:
+        return load_message_specs()
+    except FileNotFoundError as exc:
+        logger.warning("messages.schema.json not installed; no messages tool: %s", exc)
+        return {}
+
+
 def build_server(
     specs: dict[str, dict[str, Any]] | None = None,
     client: CinnaTasksClient | None = None,
@@ -207,6 +235,8 @@ def build_server(
     api_requests_client: CinnaApiRequestsClient | None = None,
     capability_specs: dict[str, dict[str, Any]] | None = None,
     capabilities_client: CinnaCapabilitiesClient | None = None,
+    message_specs: dict[str, dict[str, Any]] | None = None,
+    messages_client: CinnaMessagesClient | None = None,
 ) -> Server:
     task_specs = specs if specs is not None else load_tool_specs()
     artifact_specs = artifact_specs if artifact_specs is not None else _artifact_specs_if_installed()
@@ -224,6 +254,9 @@ def build_server(
     capabilities_client = capabilities_client or CinnaCapabilitiesClient(
         tool_names=frozenset(capability_specs)
     )
+    if message_specs is None:
+        message_specs = _message_specs_if_installed() if _messages_offered() else {}
+    messages_client = messages_client or CinnaMessagesClient()
     specs = {**task_specs, **artifact_specs}
     server = Server(SERVER_NAME)
 
@@ -235,6 +268,8 @@ def build_server(
             offered.update(api_request_specs)
         if capability_specs:
             offered.update(capability_specs)
+        if message_specs:
+            offered.update(message_specs)
         return offered
 
     @server.list_tools()
@@ -290,6 +325,13 @@ def build_server(
                 structuredContent=capability_result.structured,
                 isError=capability_result.is_error,
             )
+        if name in message_specs:
+            # Always a normal result (pending / failed), never raised.
+            text, _is_error = await asyncio.to_thread(
+                messages_client.call, name, arguments,
+                _backend_session_id_for(opencode_session_id),
+            )
+            return [types.TextContent(type="text", text=text)]
         target = artifacts_client if name in artifact_specs else task_client
         text, is_error = await asyncio.to_thread(
             target.call, name, arguments, _read_backend_session_id(),

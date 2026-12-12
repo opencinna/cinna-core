@@ -154,6 +154,7 @@ Auto-generated from OpenAPI spec. Tag: `tasks`
 
 **Request body** (`ExecuteTaskRequest`):
   - `mode`: string
+  - `approve_outside_content`: boolean
 
 **Response:** `ExecuteTaskResponse`
 

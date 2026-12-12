@@ -5,11 +5,13 @@ Registers one SDK tool per entry in the protocol schemas it is asked for —
 ``tasks.schema.json`` (toolset ``"tasks"``), ``artifacts.schema.json``
 (toolset ``"artifacts"``), ``dashboards-tools.schema.json`` (toolset
 ``"dashboards"``), ``api-requests-tools.schema.json`` (toolset
-``"api_requests"``) and ``capabilities.schema.json`` (toolset
-``"capabilities"``) — with the schema's own description and input schema, each
-forwarding to its client (``CinnaTasksClient`` / ``CinnaArtifactsClient`` /
-``CinnaDashboardsClient`` / ``CinnaApiRequestsClient`` /
-``CinnaCapabilitiesClient``). The OpenCode binding (``mcp_bridge/cinna_server.py``)
+``"api_requests"``), ``capabilities.schema.json`` (toolset
+``"capabilities"``) and ``messages.schema.json`` (toolset ``"messages"``) — with
+the schema's own description and input schema, each forwarding to its client
+(``CinnaTasksClient`` / ``CinnaArtifactsClient`` / ``CinnaDashboardsClient`` /
+``CinnaApiRequestsClient`` / ``CinnaCapabilitiesClient`` /
+``CinnaMessagesClient``). ``messages_send`` gains ``reply_to`` only when the
+verified session context names an ``opened_message_id``. The OpenCode binding (``mcp_bridge/cinna_server.py``)
 serves the same specs.
 
 The SDK's tool result carries ``content`` and ``is_error`` only (no
@@ -29,11 +31,12 @@ from .cinna_api_requests_protocol import CinnaApiRequestsClient, load_api_reques
 from .cinna_artifacts_protocol import CinnaArtifactsClient, load_artifact_specs
 from .cinna_capabilities_protocol import CinnaCapabilitiesClient, load_capability_specs
 from .cinna_dashboards_protocol import CinnaDashboardsClient, load_dashboard_specs
+from .cinna_messages_protocol import CinnaMessagesClient, load_message_specs
 from .cinna_tasks_protocol import SERVER_NAME, CinnaTasksClient, load_tool_specs
 
 logger = logging.getLogger(__name__)
 
-TOOLSETS = ("tasks", "artifacts", "dashboards", "api_requests", "capabilities")
+TOOLSETS = ("tasks", "artifacts", "dashboards", "api_requests", "capabilities", "messages")
 
 
 class _Client(Protocol):
@@ -53,8 +56,13 @@ def _handler(client: _Client, name: str):
     return handle
 
 
-def _load(toolsets: Iterable[str]) -> list[tuple[str, dict[str, Any], _Client]]:
-    """``(name, spec, client)`` per tool, toolsets in the order given."""
+def _load(
+    toolsets: Iterable[str], session_context: dict | None = None,
+) -> list[tuple[str, dict[str, Any], _Client]]:
+    """``(name, spec, client)`` per tool, toolsets in the order given.
+
+    ``session_context`` is the HMAC-verified one (None when unverified).
+    """
     entries: list[tuple[str, dict[str, Any], _Client]] = []
     for toolset in toolsets:
         if toolset == "tasks":
@@ -91,6 +99,15 @@ def _load(toolsets: Iterable[str]) -> list[tuple[str, dict[str, Any], _Client]]:
                 logger.warning("capabilities.schema.json not installed; no capabilities tools: %s", exc)
                 continue
             client = CinnaCapabilitiesClient(tool_names=frozenset(specs))
+        elif toolset == "messages":
+            opened = bool((session_context or {}).get("opened_message_id"))
+            try:
+                specs = load_message_specs(with_reply_to=opened)
+            except FileNotFoundError as exc:
+                # A core whose kit snapshot predates messages: no messages_send.
+                logger.warning("messages.schema.json not installed; no messages tool: %s", exc)
+                continue
+            client = CinnaMessagesClient()
         else:
             raise ValueError(f"Unknown cinna toolset: {toolset!r}")
         entries.extend((name, spec, client) for name, spec in specs.items())
@@ -120,8 +137,14 @@ def _sdk_tools(entries: list[tuple[str, dict[str, Any], _Client]]) -> list[Any]:
     ]
 
 
-def build_cinna_server(toolsets: Iterable[str] = ("tasks",)) -> tuple[Any, list[str]]:
-    """``(sdk server, engine-visible tool names to allow)`` for the given toolsets."""
-    entries = _load(tuple(toolsets))
+def build_cinna_server(
+    toolsets: Iterable[str] = ("tasks",), session_context: dict | None = None,
+) -> tuple[Any, list[str]]:
+    """``(sdk server, engine-visible tool names to allow)`` for the given toolsets.
+
+    ``session_context`` must be the HMAC-verified one: it decides whether
+    ``messages_send`` offers ``reply_to``.
+    """
+    entries = _load(tuple(toolsets), session_context)
     server = create_sdk_mcp_server(name=SERVER_NAME, version="1.0.0", tools=_sdk_tools(entries))
     return server, [f"mcp__{SERVER_NAME}__{name}" for name, _spec, _client in entries]

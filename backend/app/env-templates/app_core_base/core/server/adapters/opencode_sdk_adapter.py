@@ -76,6 +76,7 @@ from .tool_name_registry import (
     CINNA_ARTIFACT_TOOL_NAMES_CLAUDE,
     CINNA_CAPABILITY_TOOL_NAMES_CLAUDE,
     CINNA_DASHBOARD_TOOL_NAMES_CLAUDE,
+    CINNA_MESSAGE_TOOL_NAMES_CLAUDE,
     CINNA_TASK_TOOL_NAMES_CLAUDE,
     OPENCODE_BUILTIN_TOOLS,
 )
@@ -91,7 +92,12 @@ from ..active_session_manager import active_session_manager
 from ..agent_env_service import AgentEnvService
 from ..tools.cinna_api_requests_protocol import api_requests_schema_path, serves_agent_api
 from ..tools.cinna_capabilities_protocol import capabilities_schema_path
-from ..tools.cinna_dashboards_protocol import dashboards_schema_path, verified_dashboard_id
+from ..tools.cinna_dashboards_protocol import (
+    dashboards_schema_path,
+    verified_dashboard_id,
+    verified_session_context,
+)
+from ..tools.cinna_messages_protocol import messages_schema_path
 
 logger = logging.getLogger(__name__)
 
@@ -934,12 +940,16 @@ class OpenCodeAdapter(BaseSDKAdapter):
         current backend_session_id without needing to be passed it at startup.
         ``dashboard_id`` is the chat's dashboard from the HMAC-verified session
         context ("" when unverified or absent); the backend re-checks it on
-        every dashboard tool call.
+        every dashboard tool call. ``messages_send`` is that context's flag
+        (False when unverified); the bridge reads it only when it runs without
+        ``CINNA_OPENCODE_MODE``, and the backend re-checks every call.
         """
+        verified = verified_session_context(session_state) or {}
         context = {
             "opencode_session_id": opencode_session_id,
             "backend_session_id": backend_session_id or "",
             "dashboard_id": verified_dashboard_id(session_state) or "",
+            "messages_send": verified.get("messages_send") is True,
         }
         context_path = self._runtime_dir / "session_context.json"
         self._runtime_dir.mkdir(parents=True, exist_ok=True)
@@ -1409,6 +1419,9 @@ class OpenCodeAdapter(BaseSDKAdapter):
         # serves none.
         if mode == "conversation" and dashboards_schema_path().is_file():
             tools.extend(CINNA_DASHBOARD_TOOL_NAMES_CLAUDE)
+        # messages_send too (Q5); the backend refuses where it isn't allowed.
+        if mode == "conversation" and messages_schema_path().is_file():
+            tools.extend(CINNA_MESSAGE_TOOL_NAMES_CLAUDE)
         if mode == "building" and serves_agent_api() and api_requests_schema_path().is_file():
             tools.extend(CINNA_API_REQUEST_TOOL_NAMES_CLAUDE)
         if mode == "building" and capabilities_schema_path().is_file():

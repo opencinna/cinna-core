@@ -149,7 +149,7 @@ def test_mode_availability_building_and_conversation():
     toolsets_for = namespace["cinna_toolsets_for_mode"]
     assert toolsets_for("building") == ("artifacts", "capabilities")
     assert toolsets_for("conversation") == ("tasks", "artifacts")
-    assert "build_cinna_server(cinna_toolsets)" in source
+    assert "build_cinna_server(\n                            cinna_toolsets, session_context=verified_context," in source
 
 
 def test_claude_handler_reports_a_missing_path(fake_claude_sdk, monkeypatch):

@@ -13,6 +13,16 @@ PLATFORM_TASKS_SKILL_VERSION = "1"
 
 # The platform-owned dashboards skill; its presence turns on the Dashboards section.
 PLATFORM_DASHBOARDS_SKILL = "cinna-dashboards"
+
+# The prompt line beside `messages_send` (feature D11, "Wording to ship"), shared
+# with Cinna Desktop. Measured against real models: change it only with a re-run.
+MESSAGES_SEND_PROMPT_LINE = (
+    "When the user explicitly asks you to send, share or forward something to a person, "
+    "use Cinna's `messages_send` tool; if it isn't listed, search for `messages_send`. "
+    "Only a request to send, share, forward, message or email counts: a request to "
+    "prepare something, get someone up to speed or make sure they have what they need "
+    "does not. Never call it on your own initiative."
+)
 #: Directory of the platform skills inside the Local Agent Kit (and under /app/core).
 PLATFORM_SKILL_KIT_DIR = "skills"
 
@@ -791,6 +801,18 @@ class PromptGenerator:
             "else, do not offer to change or highlight tiles.\n"
         )
 
+    @staticmethod
+    def _get_messages_section(session_context: dict | None) -> str | None:
+        """The ``messages_send`` line (D11), only where the backend offers the tool.
+
+        ``session_context["messages_send"]`` is the backend's per-turn flag
+        (conversation mode). The wording is the one measured against real
+        models: changing a word means measuring it again.
+        """
+        if not (session_context or {}).get("messages_send"):
+            return None
+        return f"\n\n---\n\n## Messages\n\n{MESSAGES_SEND_PROMPT_LINE}\n"
+
     def _get_environment_context(self) -> str:
         """
         Get environment context section for both building and conversation modes.
@@ -1045,6 +1067,10 @@ class PromptGenerator:
         dashboards_section = self._get_dashboards_section(session_context)
         if dashboards_section:
             conversation_prompt_parts.append(dashboards_section)
+
+        messages_section = self._get_messages_section(session_context)
+        if messages_section:
+            conversation_prompt_parts.append(messages_section)
 
         # Append task context if this session is linked to a task
         task_context_section = self.build_task_context_section(session_context)

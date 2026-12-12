@@ -6,14 +6,14 @@ This module provides utilities for mapping internal streaming events
 Each emitted TextPart carries vendor-namespaced metadata identifying
 its content kind — agent-generated (``text``, ``thinking``, ``tool``,
 ``tool_result``) or platform-generated (``notice``, ``command_result``,
-``capability_proposal``).
+``capability_proposal``, ``message_draft``).
 
 All A2A protocol mapping logic is centralized here.
 """
 import logging
 from collections.abc import Iterable
 from datetime import UTC, datetime
-from typing import Any
+from typing import Any, NamedTuple
 from uuid import UUID, uuid4
 
 from a2a.types import (
@@ -80,6 +80,20 @@ PROPOSAL_ID_KEY = "cinna.proposal_id"
 SYSTEM_NOTICE_KEY = "cinna.system_notice"
 # Tool names ending in this are the agent's ``capabilities_propose`` call.
 CAPABILITY_PROPOSE_TOOL_SUFFIX = "capabilities_propose"
+# A message the agent prepared for the owner to approve (``messages_send``): a
+# TextPart ("Message to approve: <title>") whose ``cinna.message_draft`` is
+# ``{draft_id, status, to, title}``; fetch the draft with the user token.
+CONTENT_KIND_MESSAGE_DRAFT = "message_draft"
+MESSAGE_DRAFT_KEY = "cinna.message_draft"
+# The agent's ``messages_send`` call: exact names only, so a third-party MCP
+# tool that happens to end in ``messages_send`` is not taken for it.
+MESSAGES_SEND_TOOL_NAMES = frozenset({"mcp__cinna__messages_send", "cinna_messages_send"})
+_MESSAGE_DRAFT_TEXT = {
+    "pending": "Message to approve",
+    "sent": "Message sent",
+    "declined": "Message declined",
+    "expired": "Message expired",
+}
 
 # Metadata keys carried on an attachment FilePart (vendor-namespaced), so A2A
 # clients can render the file without parsing the surrounding narration.
@@ -304,6 +318,99 @@ def _with_proposal_parts(
         placed.append(part)
         placed.extend(after.get(i, []))
     return placed + tail
+
+
+class MessageDraftView(NamedTuple):
+    """What a ``message_draft`` part shows of one draft (no body, no files)."""
+
+    draft_id: UUID
+    # The current status: pending | sent | declined | expired.
+    status: str
+    # The recipient's name (or email) when resolved, else the agent's ``to``.
+    to: str
+    title: str
+    # The title the agent gave, never edited: the call-matching key.
+    call_title: str
+
+
+def is_messages_send_tool(tool_name: str | None) -> bool:
+    """True for the agent's ``messages_send`` tool (Claude Code or OpenCode name)."""
+    return tool_name in MESSAGES_SEND_TOOL_NAMES
+
+
+def normalize_draft_title(title: str) -> str:
+    """The draft-time title normalisation: trimmed, inner whitespace collapsed."""
+    return " ".join(title.split())
+
+
+def build_message_draft_part(draft: MessageDraftView) -> Part:
+    """The A2A part of one message draft (§8)."""
+    prefix = _MESSAGE_DRAFT_TEXT.get(draft.status, _MESSAGE_DRAFT_TEXT["pending"])
+    return Part(
+        root=TextPart(
+            text=f"{prefix}: {draft.title}",
+            metadata={
+                CONTENT_KIND_KEY: CONTENT_KIND_MESSAGE_DRAFT,
+                MESSAGE_DRAFT_KEY: {
+                    "draft_id": str(draft.draft_id),
+                    "status": draft.status,
+                    "to": draft.to,
+                    "title": draft.title,
+                },
+            },
+        )
+    )
+
+
+def message_draft_parts(drafts: Iterable[MessageDraftView]) -> list[Part]:
+    """One part per draft, in the order given."""
+    return [build_message_draft_part(d) for d in drafts]
+
+
+def _messages_send_title(part: Part) -> str | None:
+    """The normalised ``title`` of a ``messages_send`` tool part, else None."""
+    root = part.root
+    if not isinstance(root, TextPart):
+        return None
+    metadata = root.metadata or {}
+    if metadata.get(CONTENT_KIND_KEY) != CONTENT_KIND_TOOL:
+        return None
+    if not is_messages_send_tool(metadata.get(TOOL_NAME_KEY)):
+        return None
+    tool_input = metadata.get(TOOL_INPUT_KEY)
+    title = tool_input.get("title") if isinstance(tool_input, dict) else None
+    return normalize_draft_title(title) if isinstance(title, str) else ""
+
+
+def _with_message_draft_parts(
+    parts: list[Part], drafts: list[MessageDraftView]
+) -> list[Part]:
+    """Drafts placed by the tool call ↔ draft matching rule (plan §3.4).
+
+    ``drafts`` are one agent row's, oldest first. Pass 1: each ``messages_send``
+    tool part, in order, takes the first unmatched draft whose ``call_title``
+    equals the call's normalised input ``title``. Pass 2: each call still
+    without a draft takes the oldest remaining one. A draft's part goes right
+    after its call; drafts left over are appended to the end of the row.
+    """
+    calls = [(i, _messages_send_title(part)) for i, part in enumerate(parts)]
+    calls = [(i, title) for i, title in calls if title is not None]
+    unmatched = list(drafts)
+    matched: dict[int, MessageDraftView] = {}
+    for i, title in calls:
+        match = next((d for d in unmatched if d.call_title == title), None)
+        if match is not None:
+            unmatched.remove(match)
+            matched[i] = match
+    for i, _title in calls:
+        if i not in matched and unmatched:
+            matched[i] = unmatched.pop(0)
+    placed: list[Part] = []
+    for i, part in enumerate(parts):
+        placed.append(part)
+        if i in matched:
+            placed.append(build_message_draft_part(matched[i]))
+    return placed + message_draft_parts(unmatched)
 
 
 def _question_events(streaming_events: list[dict]) -> list[dict]:
@@ -759,6 +866,7 @@ class A2AEventMapper:
         session_id: UUID,
         live_stream: dict | None = None,
         proposals_by_message: dict[UUID, list[CapabilityProposal]] | None = None,
+        drafts_by_message: dict[UUID, list[MessageDraftView]] | None = None,
     ) -> list[Message]:
         """
         Convert a list of SessionMessage objects to A2A Message format.
@@ -783,6 +891,10 @@ class A2AEventMapper:
             proposals_by_message: Capability proposals by the agent row
                 (``message_id``) they were made in, oldest first; each adds a
                 ``capability_proposal`` part to that row.
+            drafts_by_message: Message drafts by the agent row
+                (``agent_message_id``) they were prepared in, oldest first;
+                each adds a ``message_draft`` part with its current status,
+                placed by the tool call ↔ draft matching rule.
 
         Returns:
             List of A2A Message objects
@@ -812,6 +924,9 @@ class A2AEventMapper:
             proposals = (proposals_by_message or {}).get(msg.id)
             if msg.role == "agent" and proposals:
                 parts = _with_proposal_parts(parts, proposals)
+            drafts = (drafts_by_message or {}).get(msg.id)
+            if msg.role == "agent" and drafts:
+                parts = _with_message_draft_parts(parts, drafts)
 
             message_metadata: dict[str, Any] = {}
             if msg.role == "agent":

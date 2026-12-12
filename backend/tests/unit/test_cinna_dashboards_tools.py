@@ -215,7 +215,9 @@ def test_building_never_gets_dashboards(toolsets_for):
 
 def test_adapter_feeds_the_verified_context_only():
     source = (_CORE_SERVER / "adapters" / "claude_code_sdk_adapter.py").read_text(encoding="utf-8")
-    assert "cinna_toolsets_for_mode(\n                    mode, verified_session_context(session_state)," in source
+    assert "verified_context = verified_session_context(session_state)" in source
+    assert "cinna_toolsets_for_mode(\n                    mode, verified_context," in source
+    assert "build_cinna_server(\n                            cinna_toolsets, session_context=verified_context," in source
 
 
 def test_verified_dashboard_id_with_a_good_signature():
@@ -283,7 +285,11 @@ def _list_tool_names(bridge) -> list[str]:
 def test_bridge_lists_dashboard_tools_in_conversation_mode(monkeypatch, schema):
     monkeypatch.setenv("CINNA_OPENCODE_MODE", "conversation")
     names = _list_tool_names(_load_bridge())
-    assert names == _tool_names(_TASKS_SCHEMA) + _tool_names(_ARTIFACTS_SCHEMA) + list(schema["tools"])
+    # messages_send follows (test_cinna_messages_parity.py).
+    assert names == (
+        _tool_names(_TASKS_SCHEMA) + _tool_names(_ARTIFACTS_SCHEMA) + list(schema["tools"])
+        + ["messages_send"]
+    )
 
 
 def test_bridge_hides_dashboard_tools_in_building_mode(monkeypatch, schema):

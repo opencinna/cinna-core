@@ -47939,6 +47939,10 @@ export const UserMessageDraftListItemSchema = {
             type: 'string',
             title: 'Title'
         },
+        call_title: {
+            type: 'string',
+            title: 'Call Title'
+        },
         summary: {
             type: 'string',
             title: 'Summary'
@@ -48008,7 +48012,7 @@ export const UserMessageDraftListItemSchema = {
         }
     },
     type: 'object',
-    required: ['id', 'status', 'source', 'source_label', 'to', 'recipient_state', 'title', 'summary', 'edited', 'created_at', 'updated_at', 'expires_at'],
+    required: ['id', 'status', 'source', 'source_label', 'to', 'recipient_state', 'title', 'call_title', 'summary', 'edited', 'created_at', 'updated_at', 'expires_at'],
     title: 'UserMessageDraftListItem'
 } as const;
 
@@ -48086,6 +48090,10 @@ export const UserMessageDraftPublicSchema = {
         title: {
             type: 'string',
             title: 'Title'
+        },
+        call_title: {
+            type: 'string',
+            title: 'Call Title'
         },
         summary: {
             type: 'string',
@@ -48168,7 +48176,7 @@ export const UserMessageDraftPublicSchema = {
         }
     },
     type: 'object',
-    required: ['id', 'status', 'source', 'source_label', 'to', 'recipient_state', 'title', 'summary', 'edited', 'created_at', 'updated_at', 'expires_at', 'body'],
+    required: ['id', 'status', 'source', 'source_label', 'to', 'recipient_state', 'title', 'call_title', 'summary', 'edited', 'created_at', 'updated_at', 'expires_at', 'body'],
     title: 'UserMessageDraftPublic'
 } as const;
 

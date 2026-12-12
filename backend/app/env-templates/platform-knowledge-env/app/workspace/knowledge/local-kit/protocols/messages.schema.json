@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://cinna.dev/protocols/messages/v1/messages.schema.json",
   "title": "Cinna Messages — MCP binding",
-  "description": "The message tool Cinna Desktop registers on the MCP server named `cinna`, beside the task tools of `tasks.schema.json`. Cinna Desktop only: agents in the cloud don't have it. The host loads this file and asserts its registered tool matches it. Engine-visible names are derived by the host: Claude Code `mcp__cinna__<tool>`, Codex `mcp.cinna.<tool>`, OpenCode `cinna_<tool>`; Antigravity calls its built-in `call_mcp_tool` with `ServerName: \"cinna\"` and `ToolName: \"<tool>\"`. Every call waits for the user's approval inside the tool, whatever the engine's permission mode, and no setting turns that off. No list or read tool exists: an agent sees a message only when the user opens it in that agent's chat. `declined` and `failed` are normal results (`isError: false`).",
+  "description": "The message tool Cinna Desktop registers on the MCP server named `cinna`, beside the task tools of `tasks.schema.json`. Cinna Desktop waits for the user's approval inside the tool. Cinna cloud agents and the Cinna CLI prepare a draft for the user to approve and return `pending` at once; the outcome arrives later as a `[Cinna]` message (cloud only). The host loads this file and asserts its registered tool matches it. Engine-visible names are derived by the host: Claude Code `mcp__cinna__<tool>`, Codex `mcp.cinna.<tool>`, OpenCode `cinna_<tool>`; Antigravity calls its built-in `call_mcp_tool` with `ServerName: \"cinna\"` and `ToolName: \"<tool>\"`. On Desktop every call waits for that approval, whatever the engine's permission mode, and no setting turns that off. No list or read tool exists: an agent sees a message only when the user opens it in that agent's chat. `declined`, `failed` and `pending` are normal results (`isError: false`).",
   "protocol_version": 1,
   "server": "cinna",
   "cinna_protocol": "messages/1",
@@ -65,14 +65,19 @@
             "enum": [
               "sent",
               "declined",
-              "failed"
+              "failed",
+              "pending"
             ],
-            "description": "`sent`: the message was delivered. `declined`: the user refused it; don't send it again unless they ask. `failed`: nothing was sent."
+            "description": "`sent`: the message was delivered. `declined`: the user refused it; don't send it again unless they ask. `failed`: nothing was sent. `pending`: prepared for the user to approve; nothing sent yet; don't call again."
           },
           "message": {
             "type": "string",
             "minLength": 1,
             "description": "A sentence you can act on: who received it, or why it wasn't sent and what to do next."
+          },
+          "draft_id": {
+            "type": "string",
+            "description": "The draft's id, with `pending` only."
           }
         }
       }
@@ -80,13 +85,37 @@
   },
   "x-conditional-properties": {
     "reply_to": {
-      "description": "Added to `messages_send`'s `inputSchema.properties` only in a chat where a message was opened; never required. Elsewhere it must be absent: models fill it with an id of something else.",
+      "description": "Added to `messages_send`'s `inputSchema.properties` only in a chat where a message was opened; never required. Elsewhere it must be absent: models fill it with an id of something else. The id is on the `Message id:` line of `message.md`.",
       "tool": "messages_send",
       "schema": {
         "type": "string",
         "minLength": 1,
         "description": "The id of the message opened in this chat, when you answer its sender. `to` is then that sender. Omit it for a new message."
       }
+    }
+  },
+  "x-hosts": {
+    "desktop": {
+      "blocking": true,
+      "results": [
+        "sent",
+        "declined",
+        "failed"
+      ]
+    },
+    "cloud": {
+      "blocking": false,
+      "results": [
+        "pending",
+        "failed"
+      ]
+    },
+    "cli": {
+      "blocking": false,
+      "results": [
+        "pending",
+        "failed"
+      ]
     }
   }
 }

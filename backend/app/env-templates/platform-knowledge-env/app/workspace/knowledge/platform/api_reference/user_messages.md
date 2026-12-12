@@ -76,6 +76,96 @@ Auto-generated from OpenAPI spec. Tag: `user-messages`
 
 ---
 
+## GET `/api/v1/messages/drafts`
+**List User Message Drafts**
+
+> Not available via `cinna api` (excluded_path).
+
+**Query parameters:**
+- `status`: "pending" | "all", default: `pending`
+- `session_id`: string | null
+- `agent_message_id`: string | null
+- `skip`: integer, default: `0`
+- `limit`: integer, default: `50`
+
+**Response:** `UserMessageDraftsPublic`
+
+---
+
+## GET `/api/v1/messages/drafts/{draft_id}`
+**Get User Message Draft**
+
+> Not available via `cinna api` (excluded_path).
+
+**Path parameters:**
+- `draft_id`: uuid
+
+**Response:** `UserMessageDraftPublic`
+
+---
+
+## PATCH `/api/v1/messages/drafts/{draft_id}`
+**Update User Message Draft**
+
+> Not available via `cinna api` (excluded_path).
+
+**Path parameters:**
+- `draft_id`: uuid
+
+**Request body** (`UserMessageDraftUpdate`):
+  - `recipient_id`: string | null
+  - `title`: string | null
+  - `summary`: string | null
+  - `body`: string | null
+  - `remove_file_ids`: uuid[]
+
+**Response:** `UserMessageDraftPublic`
+
+---
+
+## GET `/api/v1/messages/drafts/{draft_id}/files/{file_id}`
+**Download User Message Draft File**
+
+> Not available via `cinna api` (excluded_path).
+
+**Path parameters:**
+- `draft_id`: uuid
+- `file_id`: uuid
+
+---
+
+## POST `/api/v1/messages/drafts/{draft_id}/send`
+**Send User Message Draft**
+
+> Not available via `cinna api` (excluded_path).
+
+**Path parameters:**
+- `draft_id`: uuid
+
+**Request body** (`UserMessageDraftSend`):
+  - `recipient_id`: string | null
+  - `title`: string | null
+  - `summary`: string | null
+  - `body`: string | null
+  - `remove_file_ids`: uuid[]
+  - `client_ref`: string (required)
+
+**Response:** `UserMessageDraftSent`
+
+---
+
+## POST `/api/v1/messages/drafts/{draft_id}/decline`
+**Decline User Message Draft**
+
+> Not available via `cinna api` (excluded_path).
+
+**Path parameters:**
+- `draft_id`: uuid
+
+**Response:** `UserMessageDraftPublic`
+
+---
+
 ## GET `/api/v1/messages/{message_id}`
 **Get User Message**
 
@@ -125,5 +215,36 @@ Auto-generated from OpenAPI spec. Tag: `user-messages`
 **Path parameters:**
 - `message_id`: uuid
 - `file_id`: uuid
+
+---
+
+## POST `/api/v1/messages/{message_id}/open`
+**Open User Message**
+
+> Not available via `cinna api` (excluded_path).
+
+**Path parameters:**
+- `message_id`: uuid
+
+**Request body** (`UserMessageOpen`):
+  - `agent_id`: uuid (required)
+  - `session_id`: string | null
+
+**Response:** `UserMessageOpened`
+
+---
+
+## POST `/api/v1/messages/{message_id}/task`
+**Make Task From User Message**
+
+> Not available via `cinna api` (excluded_path).
+
+**Path parameters:**
+- `message_id`: uuid
+
+**Request body** (`UserMessageMakeTask`):
+  - `agent_id`: uuid (required)
+
+**Response:** `InputTaskPublic`
 
 ---

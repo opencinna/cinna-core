@@ -99,15 +99,20 @@ def cinna_toolsets_for_mode(
 
     ``session_context`` must be the HMAC-verified one (None when unverified):
     a conversation whose context names a ``dashboard_id`` (a chat opened from
-    a dashboard) also gets the dashboard tile tools. Building mode serves the
+    a dashboard) also gets the dashboard tile tools, and one whose context
+    carries ``messages_send: true`` (the backend allows this turn to prepare
+    messages) gets ``messages_send``. Building mode serves the
     artifact and capability-discovery tools, plus the capability-request tools
     when the workspace serves a REST API (``has_agent_api``: the caller checks
     ``agent_api/`` exists). Pure, so tests can lift it.
     """
     if mode == "conversation":
+        toolsets: tuple[str, ...] = ("tasks", "artifacts")
         if session_context and session_context.get("dashboard_id"):
-            return ("tasks", "artifacts", "dashboards")
-        return ("tasks", "artifacts")
+            toolsets += ("dashboards",)
+        if session_context and session_context.get("messages_send") is True:
+            toolsets += ("messages",)
+        return toolsets
     if mode == "building":
         if has_agent_api:
             return ("artifacts", "capabilities", "api_requests")
@@ -411,15 +416,19 @@ class ClaudeCodeAdapter(BaseSDKAdapter):
                 # A conversation opened from a dashboard (verified
                 # session_context.dashboard_id) adds the tile tools; building
                 # mode in an agent that serves a REST API adds api_requests_*.
+                # A conversation the backend lets prepare messages (verified
+                # session_context.messages_send) adds messages_send.
+                verified_context = verified_session_context(session_state)
                 cinna_toolsets = cinna_toolsets_for_mode(
-                    mode, verified_session_context(session_state),
-                    has_agent_api=serves_agent_api(),
+                    mode, verified_context, has_agent_api=serves_agent_api(),
                 )
                 if cinna_toolsets:
                     try:
                         from ..tools.cinna_tasks_claude import build_cinna_server
 
-                        cinna_server, cinna_tool_names = build_cinna_server(cinna_toolsets)
+                        cinna_server, cinna_tool_names = build_cinna_server(
+                            cinna_toolsets, session_context=verified_context,
+                        )
                         if options.mcp_servers:
                             options.mcp_servers["cinna"] = cinna_server
                         else:

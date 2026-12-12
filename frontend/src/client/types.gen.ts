@@ -11229,6 +11229,7 @@ export type UserMessageDraftListItem = {
     recipient_state: string;
     reply_to?: (string | null);
     title: string;
+    call_title: string;
     summary: string;
     files?: Array<UserMessageFilePublic>;
     edited: boolean;
@@ -11252,6 +11253,7 @@ export type UserMessageDraftPublic = {
     recipient_state: string;
     reply_to?: (string | null);
     title: string;
+    call_title: string;
     summary: string;
     files?: Array<UserMessageFilePublic>;
     edited: boolean;

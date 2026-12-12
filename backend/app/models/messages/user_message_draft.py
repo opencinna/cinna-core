@@ -103,6 +103,9 @@ class UserMessageDraft(SQLModel, table=True):
     # No FK, like ``UserMessage.reply_to``.
     reply_to: uuid.UUID | None = Field(default=None, nullable=True)
     title: str = Field(max_length=TITLE_MAX_LENGTH)
+    # The title the agent or CLI gave (normalised), set once and never edited:
+    # the key that ties a ``messages_send`` call to its draft.
+    call_title: str = Field(max_length=TITLE_MAX_LENGTH)
     summary: str = Field(max_length=SUMMARY_MAX_LENGTH)
     body: str = Field(sa_column=Column(Text, nullable=False))
     status: str = Field(default=UserMessageDraftStatus.PENDING, max_length=16)
@@ -173,6 +176,8 @@ class UserMessageDraftListItem(SQLModel):
     recipient_state: str
     reply_to: uuid.UUID | None = None
     title: str
+    # The title as the agent gave it; never changes when the owner edits ``title``.
+    call_title: str
     summary: str
     files: list[UserMessageFilePublic] = []
     edited: bool
