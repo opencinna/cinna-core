@@ -61,7 +61,7 @@ Nothing leaves before approval. Only the owner's send on the web turns a draft i
 
   An agent that outsiders ran before may still draft: every draft is approved anyway.
 - **Recipient.** The agent's `to` is resolved at draft time: an exact email of an active user, else a people search (one hit, or exactly one hit whose name equals `to`); several matches are `ambiguous`, none `unknown`, and the owner picks the person when sending (`recipient_required` 422 otherwise). `to` naming the owner is refused (`recipient_self`). A reply draft (`reply_to`) is allowed only for the message opened in that chat, goes to its sender, and `to` must name them.
-- **The agent's answer** is only `{status: "pending", draft_id, message}`; the sentence says nothing was sent and that a `[Cinna]` message will follow, and not to call the tool again. Agents still cannot read messages.
+- **The agent's answer** is only `{status: "pending", draft_id, message}`; for a chat draft the sentence says nothing was sent and that a `[Cinna]` message will follow, and not to call the tool again (the CLI's differs, below). Agents still cannot read messages.
 - **Owner's choices.** Send (optionally with edits), edit text, recipient or drop files (adding files is not offered), or decline. Edits mark the draft `edited`. A draft changed in another tab while a send is in flight answers 409 `draft_changed`; sending twice with one `client_ref` replays.
 - **Expiry.** A pending draft expires after 7 days (a job runs every 15 minutes; a write to an overdue draft expires it first, then answers 409 `draft_expired`). Decided drafts are kept 30 days for history. At most 50 pending drafts per owner (429 `too_many_drafts`).
 - **Continuation.** On send, decline and expiry a `[Cinna]` user message is posted in the drafting chat, and the web shows it as a status line (the sent line links to the message):
@@ -69,9 +69,9 @@ Nothing leaves before approval. Only the owner's send on the web turns a draft i
   - declined: `The user declined your message "<title>"; it was not sent. Don't send it again unless they ask.`
   - expired: `Your message "<title>" was not approved within 7 days and has expired; it was not sent. Prepare it again only if the user asks.`
 
-  An agent turn starts for it only on a send or decline in a chat whose `integration_type` is none (web), `a2a` or `external` (desktop and mobile): someone is there. Schedule, task, webhook and channel chats, and every expiry, just keep the notice for the agent's next turn. A deleted chat or a CLI draft gets no notice; the CLI asks for the status.
+  An agent turn starts for it only on a send or decline in a chat whose `integration_type` is none (web), `a2a` or `external` (desktop and mobile): someone is there. Schedule, task, webhook and channel chats, and every expiry, just keep the notice for the agent's next turn. A deleted chat or a CLI draft gets no notice; a CLI draft's status can be read from its status route.
 - **Where the owner approves.** A card on the `messages_send` tool call in the chat, and "To approve" on the Messages page with a count badge (source, age, expiry, link to the chat). Both offer Send, Edit, Decline and file download; an ambiguous or unknown recipient needs a pick first.
-- **The CLI** prepares drafts the same way (account token, or an agent's token), without a chat; `cinna api` still refuses `messages`.
+- **The CLI** prepares drafts the same way (account token, or an agent's token), without a chat; its answer promises no `[Cinna]` message but says the owner approves or declines in Cinna (web, desktop or mobile), the outcome is not reported back there, and not to call the tool again. `cinna api` still refuses `messages`.
 
 ## Open with agent, make a task
 

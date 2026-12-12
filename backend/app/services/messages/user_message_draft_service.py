@@ -12,7 +12,8 @@ Invariants (plan J1-J6):
 
 Who may draft from a chat is :meth:`UserMessageDraftService.may_draft`. A
 decision (send, decline, expiry) posts a ``[Cinna]`` continuation into the
-chat that drafted it, in the decision's own commit.
+chat that drafted it, in the decision's own commit. A CLI draft has no chat and
+gets none.
 """
 import uuid
 from collections.abc import Callable, Sequence
@@ -92,6 +93,12 @@ _CANDIDATES = 5
 _FINAL_NOTE = (
     "Nothing has been sent yet. You'll get a [Cinna] message when they send or "
     "decline it; don't call messages_send again for this message."
+)
+# A CLI draft has no chat, so no continuation: don't promise one.
+_CLI_FINAL_NOTE = (
+    "Nothing has been sent yet. They approve or decline it in Cinna (web, desktop "
+    "or mobile) and you won't be told the outcome here; don't call messages_send "
+    "again for this message."
 )
 
 
@@ -281,12 +288,17 @@ class UserMessageDraftService:
         ).one()
 
     @staticmethod
-    def tool_result_text(resolution: Resolution, to: str) -> str:
+    def tool_result_text(
+        resolution: Resolution, to: str, source: UserMessageDraftSource
+    ) -> str:
         """The sentence the agent (or the CLI) reads (§4.5)."""
+        final_note = (
+            _CLI_FINAL_NOTE if source == UserMessageDraftSource.CLI else _FINAL_NOTE
+        )
         if resolution.recipient is not None:
             return (
                 f"Prepared a message to {_who(resolution.recipient)} for the user to "
-                f"approve. {_FINAL_NOTE}"
+                f"approve. {final_note}"
             )
         why = (
             f'several people match "{to}"'
@@ -295,7 +307,7 @@ class UserMessageDraftService:
         )
         return (
             f"Prepared a message for the user to approve; {why}, so they will "
-            f"choose the recipient. {_FINAL_NOTE}"
+            f"choose the recipient. {final_note}"
         )
 
     @classmethod
@@ -312,7 +324,7 @@ class UserMessageDraftService:
         if cls.pending_count(db, origin.owner_id) >= settings.USER_MESSAGE_MAX_PENDING_DRAFTS:
             raise UserMessageError(429, "too_many_drafts")
         resolution = cls.resolve(db, origin.owner_id, data.to, reply_to)
-        text = cls.tool_result_text(resolution, data.to)
+        text = cls.tool_result_text(resolution, data.to, origin.source)
         ingested = ingest()
         draft_id = uuid.uuid4()
         promoted = False

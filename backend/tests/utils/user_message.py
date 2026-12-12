@@ -362,6 +362,11 @@ FINAL_NOTE = (
     "Nothing has been sent yet. You'll get a [Cinna] message when they send or "
     "decline it; don't call messages_send again for this message."
 )
+CLI_FINAL_NOTE = (
+    "Nothing has been sent yet. They approve or decline it in Cinna (web, desktop "
+    "or mobile) and you won't be told the outcome here; don't call messages_send "
+    "again for this message."
+)
 
 
 def cli_agent_drafts(agent_id: str) -> str:

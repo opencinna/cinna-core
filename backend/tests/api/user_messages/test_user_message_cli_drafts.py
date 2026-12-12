@@ -39,11 +39,12 @@ from tests.utils.fixtures import patch_asyncio_to_thread, setup_default_credenti
 from tests.utils.skill_catalog import make_agent_with_env, make_developer
 from tests.utils.user_message import (
     CLI_ACCOUNT_DRAFTS,
-    FINAL_NOTE,
+    CLI_FINAL_NOTE,
     Person,
     agent_side_patches,
     cli_agent_drafts,
     cli_draft_payload,
+    create_person,
     decline_draft,
     drafts_pending_count,
     get_draft,
@@ -54,6 +55,7 @@ from tests.utils.user_message import (
     post_cli_draft,
     read_files,
     send_draft,
+    set_full_name,
 )
 
 patch_asyncio_to_thread = patch_asyncio_to_thread
@@ -118,7 +120,7 @@ def test_account_token_prepares_a_draft_the_owner_sends_on_the_web(
     assert created == {
         "status": "pending",
         "draft_id": created["draft_id"],
-        "message": f"Prepared a message to {bob.email} for the user to approve. {FINAL_NOTE}",
+        "message": f"Prepared a message to {bob.email} for the user to approve. {CLI_FINAL_NOTE}",
     }
     draft_id = created["draft_id"]
     draft = get_draft(client, owner, draft_id)
@@ -177,6 +179,28 @@ def test_account_token_prepares_a_draft_the_owner_sends_on_the_web(
         assert (r.status_code, r.json()) == (429, {"detail": "too_many_drafts"})
     assert drafts_pending_count(client, owner) == 1
     assert list_messages(client, bob)["count"] == 1
+
+
+def test_cli_text_for_an_ambiguous_or_unknown_recipient(
+    client: TestClient, owner: Person
+) -> None:
+    """The CLI is promised no ``[Cinna]`` follow-up when the owner must choose."""
+    headers = _account_headers(client, owner)
+    tag = uuid.uuid4().hex[:8]
+    for surname in ("Smith", "Jones"):
+        set_full_name(client, create_person(client), f"Anna{tag} {surname}")
+
+    for to, why in (
+        (f"Anna{tag}", f'several people match "Anna{tag}"'),
+        (f"nobody-{tag}", f'nobody matches "nobody-{tag}"'),
+    ):
+        created = _created(post_cli_draft(
+            client, CLI_ACCOUNT_DRAFTS, headers, cli_draft_payload(to)
+        ))
+        assert created["message"] == (
+            f"Prepared a message for the user to approve; {why}, so they will "
+            f"choose the recipient. {CLI_FINAL_NOTE}"
+        )
 
 
 def test_agent_cli_token_drafts_carry_the_agent(
