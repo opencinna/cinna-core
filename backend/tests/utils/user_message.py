@@ -438,8 +438,9 @@ def agent_turn(
     session_id: str,
     *calls: dict[str, Any],
     say: str = "Send Bob the Q3 summary",
+    file_ids: list[str] | None = None,
 ) -> Any:
-    """The owner says ``say``; the agent's turn makes ``calls``. Returns the stub."""
+    """The owner says ``say`` (with ``file_ids`` attached); the turn makes ``calls``. Returns the stub."""
     from tests.stubs.agent_env_stub import ScriptedAgentEnvConnector
     from tests.utils.capabilities import drain_with_stub
 
@@ -455,7 +456,7 @@ def agent_turn(
     r = client.post(
         f"{API}/sessions/{session_id}/messages/stream",
         headers=headers,
-        json={"content": say},
+        json={"content": say, "file_ids": file_ids or []},
     )
     assert r.status_code == 200, r.text
     drain_with_stub(stub)

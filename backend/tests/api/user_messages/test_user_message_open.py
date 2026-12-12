@@ -6,8 +6,8 @@ from such a chat waits for the user (``outside_origin``).
 
 Scenarios:
   1. W4 open: refusals; a new chat gets ``message.md`` (exact) and the files;
-     nothing is sent; the message is handled; reopening reuses the copies;
-     a copy older than 20 hours is copied again; unusable chats 409.
+     nothing is sent; the message is handled; reopening copies again;
+     unusable chats 409.
   2. W4/W5 reply: the opened chat's turn carries ``opened_message_id``; its
      reply draft must name that message and its sender; sent, the reply links
      the chat for its sender only; the other side's reply back shows the
@@ -17,7 +17,9 @@ Scenarios:
      attached; a chat report doesn't bind it; execute 409
      ``outside_content_unapproved`` until approved.
   4. Garbage collection: after 24 hours unlinked temporary copies go, copies
-     linked to a task stay and are reused however old.
+     linked to a task stay.
+  5. Every open and every task copies fresh, so a send or an execute never
+     meets a copy that is already attached.
 """
 import uuid
 from collections.abc import Iterator
@@ -126,15 +128,14 @@ def _bytes(client: TestClient, person: Person, file_id: str) -> bytes:
 
 
 def test_open_prepares_a_chat_with_the_message_as_files_and_sends_nothing(
-    client: TestClient, db: Session, world: AgentWorld, alice: Person, carol: Person
+    client: TestClient, world: AgentWorld, alice: Person, carol: Person
 ) -> None:
     """
     1. Only the recipient, with an agent of their own.
     2. A new chat: ``message.md`` first (exact), the files renamed, prefill.
     3. Nothing is sent; the message is handled.
-    4. Reopened in that chat: new ``message.md``, the same file copies.
-    5. Copies older than 20 hours are copied again.
-    6. Chats that can't take it: 409 ``session_not_usable``.
+    4. Reopened in that chat: new ``message.md`` and new file copies.
+    5. Chats that can't take it: 409 ``session_not_usable``.
     """
     bob = world.owner
     message = send_message(client, alice, bob, files=FILES)
@@ -176,17 +177,11 @@ def test_open_prepares_a_chat_with_the_message_as_files_and_sends_nothing(
     # ── Phase 4: reopened in that chat ────────────────────────────────
     again = open_message(client, bob, mid, world.agent_id, session_id)
     assert (again["session_id"], again["created"]) == (session_id, False)
-    assert _file_ids(again)[0] != md_id
-    assert _file_ids(again)[1:] == copy_ids
+    assert set(_file_ids(again)).isdisjoint(_file_ids(opened))
+    assert [f["filename"] for f in again["files"]] == ["message.md", *COPY_NAMES]
     assert session_messages(client, bob, session_id) == []
 
-    # ── Phase 5: old copies are copied again ──────────────────────────
-    age_uploads(db, copy_ids, "21 hours")
-    later = open_message(client, bob, mid, world.agent_id, session_id)
-    assert set(_file_ids(later)[1:]).isdisjoint(copy_ids)
-    assert [f["filename"] for f in later["files"]] == ["message.md", *COPY_NAMES]
-
-    # ── Phase 6: chats that can't take it ─────────────────────────────
+    # ── Phase 5: chats that can't take it ─────────────────────────────
     building = create_session_via_api(client, bob.headers, world.agent_id, mode="building")
     other_agent, _ = make_agent_with_env(client, bob.headers, f"other-{uuid.uuid4().hex[:6]}")
     for chat in (building["id"], str(uuid.uuid4())):
@@ -374,28 +369,91 @@ def test_temporary_copies_linked_to_a_task_survive_the_cleanup(
     client: TestClient, db: Session, world: AgentWorld, alice: Person
 ) -> None:
     """
-    1. Bob opens a message (copies) and makes a task from it (the fresh copies
-       are reused and attached, with a second ``message.md``).
+    1. Bob opens a message (copies) and makes a task from it (fresh
+       copies are made and attached, with a second ``message.md``).
     2. A day passes: the cleanup removes the unlinked ``message.md`` and keeps
        the task's files.
-    3. Opening again reuses the task's copies, old as they are.
+    3. Opening again makes new copies; the task's stay as they are.
     """
     bob = world.owner
     message = send_message(client, alice, bob, files=FILES[:1])
     opened = open_message(client, bob, message["id"], world.agent_id)
-    md_open, copy = _file_ids(opened)
+    md_open, opened_copy = _file_ids(opened)
     task = make_task(client, bob, message["id"], world.agent_id)
-    attached = {f["id"] for f in get_task_detail(client, bob.headers, task["id"])["attached_files"]}
-    assert copy in attached and md_open not in attached
-    [md_task] = attached - {copy}
+    detail = get_task_detail(client, bob.headers, task["id"])
+    attached = {f["id"] for f in detail["attached_files"]}
+    assert len(attached) == 2 and attached.isdisjoint({md_open, opened_copy})
+    kept = sorted(attached)
 
     # ── Phase 2: a day later ──────────────────────────────────────────
-    age_uploads(db, [md_open, copy, md_task], "25 hours")
+    age_uploads(db, [md_open, opened_copy, *kept], "25 hours")
     assert run_temp_file_cleanup(db) >= 1
     assert download_upload(client, bob, md_open).status_code == 404
-    assert _bytes(client, bob, copy) == FILES[0][1]
-    assert _bytes(client, bob, md_task).startswith(b"> This is a message")
+    assert download_upload(client, bob, opened_copy).status_code == 404
+    contents = sorted(_bytes(client, bob, fid) for fid in kept)
+    assert FILES[0][1] in contents
+    assert any(c.startswith(b"> This is a message") for c in contents)
 
-    # ── Phase 3: reused however old ───────────────────────────────────
+    # ── Phase 3: opening again copies fresh ───────────────────────────────────
     again = open_message(client, bob, message["id"], world.agent_id, opened["session_id"])
-    assert _file_ids(again)[1:] == [copy]
+    assert set(_file_ids(again)).isdisjoint({md_open, opened_copy, *kept})
+    assert all(download_upload(client, bob, fid).status_code == 200 for fid in kept)
+
+
+# ── 5. Fresh copies never meet "already attached" ───────────────────
+
+
+def _send_in_chat(
+    client: TestClient, world: AgentWorld, session_id: str, file_ids: list[str]
+) -> None:
+    agent_turn(
+        client, world.owner.headers, world.env_headers, session_id,
+        say="Look at the message", file_ids=file_ids,
+    )
+
+
+def test_opening_twice_and_sending_each_time_succeeds(
+    client: TestClient, world: AgentWorld, alice: Person
+) -> None:
+    """
+    1. Bob opens a message with files and sends the composer with the copies.
+    2. He opens it again in a new chat (new copies, none attached) and sends
+       again: both sends succeed.
+    """
+    bob = world.owner
+    message = send_message(client, alice, bob, files=FILES[:2])
+    first = open_message(client, bob, message["id"], world.agent_id)
+    _send_in_chat(client, world, first["session_id"], _file_ids(first))
+    second = open_message(client, bob, message["id"], world.agent_id)
+    assert second["session_id"] != first["session_id"]
+    assert set(_file_ids(second)).isdisjoint(_file_ids(first))
+    assert all(f["status"] == "temporary" for f in second["files"])
+    _send_in_chat(client, world, second["session_id"], _file_ids(second))
+    assert len(session_messages(client, bob, second["session_id"])) >= 1
+
+
+def test_task_after_open_and_send_attaches_and_executes(
+    client: TestClient, world: AgentWorld, alice: Person
+) -> None:
+    """
+    1. Bob opens a message and sends the composer with the copies (attached).
+    2. He makes a task from the same message: its files are new.
+    3. Approve and execute: the files attach, the run starts, no error.
+    """
+    bob = world.owner
+    message = send_message(client, alice, bob, files=FILES[:2])
+    opened = open_message(client, bob, message["id"], world.agent_id)
+    _send_in_chat(client, world, opened["session_id"], _file_ids(opened))
+    task = make_task(client, bob, message["id"], world.agent_id)
+    detail = get_task_detail(client, bob.headers, task["id"])
+    assert {f["id"] for f in detail["attached_files"]}.isdisjoint(_file_ids(opened))
+    stub = StubAgentEnvConnector(response_text="Looking at it.")
+    r = client.post(
+        f"{settings.API_V1_STR}/tasks/{task['id']}/execute",
+        headers=bob.headers,
+        json={"mode": "conversation", "approve_outside_content": True},
+    )
+    assert r.status_code == 200 and r.json()["success"] is True, r.text
+    drain_with_stub(stub)
+    assert len(stub.stream_calls) == 1
+    assert get_task(client, bob.headers, task["id"])["status"] != "error"

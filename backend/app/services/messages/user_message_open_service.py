@@ -8,18 +8,17 @@ Backlog task that runs only after its owner confirmed it.
 
 Message files live on the messages mount and session/task files are
 ``FileUpload`` rows on ``UPLOAD_BASE_PATH``, a different filesystem, so each
-file is copied once per (caller, message file) and reused afterwards.
+file is copied fresh on every open and every task.
 """
 import logging
 import uuid
-from datetime import UTC, datetime, timedelta
+from datetime import datetime
 from pathlib import PurePosixPath
 
-from sqlalchemy import exists, or_
 from sqlmodel import Session, col, select
 
 from app.models.agents.agent import Agent
-from app.models.files.file_upload import FileUpload, FileUploadPublic, InputTaskFile
+from app.models.files.file_upload import FileUpload, FileUploadPublic
 from app.models.messages.user_message import (
     UserMessage,
     UserMessageFile,
@@ -47,8 +46,6 @@ logger = logging.getLogger(__name__)
 MESSAGE_MD = "message.md"
 FILE_ORIGIN = "user_message"
 # ``InputTask.original_message`` limit.
-# Older unlinked copies are re-copied: the temporary-file cleanup takes them at 24h.
-REUSE_MAX_AGE = timedelta(hours=20)
 TASK_TEXT_MAX = 10000
 TASK_TEXT_CUT_NOTE = "\n\n[…] The full message is in message.md."
 
@@ -203,11 +200,11 @@ class UserMessageOpenService:
         message: UserMessage,
         sender: UserMessageParticipant | None,
     ) -> list[FileUpload]:
-        """``message.md`` (new each time) then the message's files (copied once).
+        """``message.md`` then the message's files, all copied fresh.
 
-        A copy is reused while its row is not marked for deletion, its bytes
-        are still on disk, and it is linked to a task or young enough that
-        the temporary-file cleanup will not take it. Committed here.
+        Every call makes new temporary rows, so a copy is never already
+        attached to a message or task. Unsent copies are taken by the
+        temporary-file cleanup. Committed here.
         """
         markdown = cls._store(
             db,
@@ -232,31 +229,10 @@ class UserMessageOpenService:
                 )
                 raise UserMessageError(404, "File not found")
             sources[file.id] = source
-        fresh = datetime.now(UTC) - REUSE_MAX_AGE
-        existing: dict[str, FileUpload] = {}
-        if files:
-            key = col(FileUpload.file_metadata)["user_message_file_id"].as_string()
-            for row in db.exec(
-                select(FileUpload).where(
-                    FileUpload.user_id == user_id,
-                    col(FileUpload.status) != "marked_for_deletion",
-                    or_(
-                        col(FileUpload.uploaded_at) >= fresh,
-                        exists().where(InputTaskFile.file_id == FileUpload.id),
-                    ),
-                    key.in_([str(file.id) for file in files]),
-                )
-            ):
-                existing[str(row.file_metadata.get("user_message_file_id"))] = row
-
         copies = [markdown]
         for file, name in zip(
             files, attachment_names([file.path for file in files]), strict=True
         ):
-            reused = existing.get(str(file.id))
-            if reused is not None and FileStorageService.get_file_path(reused).is_file():
-                copies.append(reused)
-                continue
             source = sources[file.id]
             copies.append(
                 cls._store(
