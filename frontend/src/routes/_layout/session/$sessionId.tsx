@@ -18,6 +18,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import {
   AgentsService,
   EnvironmentsService,
+  type FileUploadPublic,
   MessagesService,
   OpenAPI,
   SessionsService,
@@ -51,6 +52,7 @@ import { useNavigationHistory } from "@/hooks/useNavigationHistory"
 import { useSessionStreaming } from "@/hooks/useSessionStreaming"
 import { usePageHeader } from "@/routes/_layout"
 import { EventTypes, eventService } from "@/services/eventService"
+import { takeComposerHandoff } from "@/utils/sessionLink"
 
 export const Route = createFileRoute("/_layout/session/$sessionId")({
   component: ChatInterface,
@@ -113,14 +115,26 @@ function ChatInterface() {
   // When a send fails, stash the message text here so MessageInput re-seeds it
   // and the user can retry. The nonce forces a fresh re-seed even when the same
   // text fails twice in a row (a bare string would be deduped by React state).
-  const [seed, setSeed] = useState<{ text: string; nonce: number } | undefined>(
-    undefined,
-  )
+  const [seed, setSeed] = useState<
+    { text: string; nonce: number; files?: FileUploadPublic[] } | undefined
+  >(undefined)
   const seedNonceRef = useRef(0)
   const restoreMessageText = useCallback((text: string) => {
     seedNonceRef.current += 1
     setSeed({ text, nonce: seedNonceRef.current })
   }, [])
+  // A message opened with this chat's agent (Open with agent) arrives as
+  // composer text and attached files, unsent.
+  useEffect(() => {
+    const handoff = takeComposerHandoff(sessionId)
+    if (!handoff) return
+    seedNonceRef.current += 1
+    setSeed({
+      text: handoff.text,
+      files: handoff.files,
+      nonce: seedNonceRef.current,
+    })
+  }, [sessionId])
   const usageIntentSent = useRef(false)
   const [resolvedEnvId, setResolvedEnvId] = useState<string | null>(null)
   const [showSubTasks, setShowSubTasks] = useState(false)

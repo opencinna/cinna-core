@@ -5,7 +5,7 @@ import { useCallback, useEffect, useState } from "react"
 import { MessagesList } from "@/components/Messages/MessagesList"
 import { MutedPeopleSheet } from "@/components/Messages/MutedPeopleSheet"
 import {
-  type MessageBox,
+  type MessageView,
   useWaitingMessageCount,
 } from "@/components/Messages/messageQueries"
 import { Button } from "@/components/ui/button"
@@ -14,7 +14,7 @@ import { APP_NAME } from "@/utils"
 
 interface MessagesSearch {
   /** Absent = the inbox. */
-  box?: "sent" | "archived"
+  box?: "approve" | "sent" | "archived"
   /** 1-based; absent = the first page. */
   page?: number
 }
@@ -25,7 +25,9 @@ export const Route = createFileRoute("/_layout/messages")({
     const page = Number(search.page)
     return {
       box:
-        search.box === "sent" || search.box === "archived"
+        search.box === "approve" ||
+        search.box === "sent" ||
+        search.box === "archived"
           ? search.box
           : undefined,
       page: Number.isInteger(page) && page > 1 ? page : undefined,
@@ -63,7 +65,7 @@ function Messages() {
 
   // Replaced, so Back leaves the list instead of stepping through its boxes.
   const goTo = useCallback(
-    (nextBox: MessageBox, nextPage: number) => {
+    (nextBox: MessageView, nextPage: number) => {
       void navigate({
         search: {
           box: nextBox === "inbox" ? undefined : nextBox,

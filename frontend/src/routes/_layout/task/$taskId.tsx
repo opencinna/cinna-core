@@ -80,6 +80,12 @@ import useCustomToast from "@/hooks/useCustomToast"
 import { useMultiEventSubscription, EventTypes } from "@/hooks/useEventBus"
 import { downloadAuthenticatedFile } from "@/utils"
 import { getColorPreset } from "@/utils/colorPresets"
+import {
+  isOutsideUnapproved,
+  needsOutsideApproval,
+  OUTSIDE_TASK_NOTE,
+  OutsideTaskConfirm,
+} from "@/components/Tasks/OutsideTaskConfirm"
 import { getTaskExternalExecution } from "@/utils/taskExternalExecutor"
 import { getWorkspaceIcon } from "@/config/workspaceIcons"
 import {
@@ -479,8 +485,16 @@ function TaskDetailPage() {
     onError: (err) => showErrorToast((err as Error).message || "Failed to update task"),
   })
 
+  const [confirmOutside, setConfirmOutside] = useState(false)
   const executeMutation = useMutation({
-    mutationFn: () => TasksService.executeTask({ id: task!.id, requestBody: { mode: "conversation" } }),
+    mutationFn: (approveOutside: boolean) =>
+      TasksService.executeTask({
+        id: task!.id,
+        requestBody: {
+          mode: "conversation",
+          ...(approveOutside ? { approve_outside_content: true } : {}),
+        },
+      }),
     onSuccess: (result) => {
       queryClient.invalidateQueries({ queryKey: ["task-detail", taskId] })
       if (result.success) {
@@ -488,7 +502,15 @@ function TaskDetailPage() {
         showSuccessToast("Task execution started")
       } else showErrorToast(result.error || "Failed to execute task")
     },
-    onError: (err) => showErrorToast((err as Error).message || "Failed to execute task"),
+    onError: (err) => {
+      // Stale task data: it does need the confirmation. Ask, no error toast.
+      if (isOutsideUnapproved(err)) {
+        queryClient.invalidateQueries({ queryKey: ["task-detail", taskId] })
+        setConfirmOutside(true)
+        return
+      }
+      showErrorToast((err as Error).message || "Failed to execute task")
+    },
   })
 
   const deleteMutation = useMutation({
@@ -553,6 +575,7 @@ function TaskDetailPage() {
   const selectedAgent = agents.find((a) => a.id === task?.selected_agent_id)
   const agentColorPreset = selectedAgent ? getColorPreset(selectedAgent.ui_color_preset) : null
   const externalExecution = getTaskExternalExecution(task)
+  const outsideUnapproved = !!task && needsOutsideApproval(task)
   const canExecute = task?.selected_agent_id && !externalExecution && !["in_progress", "running", "archived"].includes(task?.status || "")
 
   // ---------------------------------------------------------------------------
@@ -1123,15 +1146,33 @@ function TaskDetailPage() {
 
           {/* Execute at bottom of panel */}
           <div className="px-5 py-4 border-t space-y-2 flex-shrink-0">
-            <Button className="w-full" onClick={() => executeMutation.mutate()} disabled={!canExecute || executeMutation.isPending} aria-describedby={externalExecution ? "external-execution-reason" : undefined}>
+            <Button
+              className="w-full"
+              onClick={() =>
+                outsideUnapproved
+                  ? setConfirmOutside(true)
+                  : executeMutation.mutate(false)
+              }
+              disabled={!canExecute || executeMutation.isPending}
+              aria-describedby={
+                externalExecution || outsideUnapproved
+                  ? "external-execution-reason"
+                  : undefined
+              }
+            >
               {executeMutation.isPending ? <Loader2 className="h-4 w-4 mr-1.5 animate-spin" /> : <Play className="h-4 w-4 mr-1.5" />}
               {sessions.length > 0 ? "Run Again" : "Execute Task"}
             </Button>
-            {externalExecution && (
+            {(externalExecution || outsideUnapproved) && (
               <p id="external-execution-reason" className="text-xs text-muted-foreground break-words">
-                {externalExecution.reason}
+                {externalExecution ? externalExecution.reason : OUTSIDE_TASK_NOTE}
               </p>
             )}
+            <OutsideTaskConfirm
+              open={confirmOutside}
+              onOpenChange={setConfirmOutside}
+              onConfirm={() => executeMutation.mutate(true)}
+            />
           </div>
         </div>
       </div>

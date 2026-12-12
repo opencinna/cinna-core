@@ -1,4 +1,4 @@
-import { Check, Loader2, Reply } from "lucide-react"
+import { Bot, Check, Loader2, Reply } from "lucide-react"
 import { useRef } from "react"
 
 import type { UserMessagePublic } from "@/client"
@@ -20,6 +20,8 @@ interface MessagePageHeaderProps {
   onReply: () => void
   onDelete: () => void
   onArchived: () => void
+  onOpenWithAgent: () => void
+  onMakeTask: () => void
 }
 
 export function MessagePageHeader({
@@ -28,6 +30,8 @@ export function MessagePageHeader({
   onReply,
   onDelete,
   onArchived,
+  onOpenWithAgent,
+  onMakeTask,
 }: MessagePageHeaderProps) {
   const headingRef = useRef<HTMLHeadingElement>(null)
   const sent = isSentBy(message, currentUserId)
@@ -81,6 +85,25 @@ export function MessagePageHeader({
             Reply
           </Button>
         )}
+        {/* Received only, also from a deleted sender: the content is the user's. */}
+        {!sent && (
+          <Tooltip>
+            <TooltipTrigger asChild>
+              <Button
+                variant="outline"
+                size="sm"
+                aria-label="Open with agent"
+                onClick={onOpenWithAgent}
+              >
+                <Bot />
+                <span className="hidden lg:inline">Open with agent</span>
+              </Button>
+            </TooltipTrigger>
+            <TooltipContent className="text-xs lg:hidden">
+              Open with agent
+            </TooltipContent>
+          </Tooltip>
+        )}
         {canMarkDone && (
           <Tooltip>
             <TooltipTrigger asChild>
@@ -109,6 +132,7 @@ export function MessagePageHeader({
           currentUserId={currentUserId}
           onDelete={onDelete}
           onArchived={onArchived}
+          onMakeTask={sent ? undefined : onMakeTask}
         />
       </div>
     </>

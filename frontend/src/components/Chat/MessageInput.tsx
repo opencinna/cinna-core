@@ -45,7 +45,7 @@ interface MessageInputProps {
    * only repopulated when it is currently empty, so it never clobbers text the
    * user is actively typing.
    */
-  seed?: { text: string; nonce: number }
+  seed?: { text: string; nonce: number; files?: FileUploadPublic[] }
   /**
    * For a narrow docked panel (the dashboard chat): tighter padding, 40 px
    * Add and Send buttons, and no rotating hints row — so the textarea keeps room for its placeholder at
@@ -90,6 +90,14 @@ export const MessageInput = forwardRef<HTMLTextAreaElement, MessageInputProps>(
     useEffect(() => {
       if (seed?.text) {
         setMessage((current) => (current.trim() ? current : seed.text))
+      }
+      // Already-uploaded files to attach (Open with agent), unsent.
+      const seedFiles = seed?.files
+      if (seedFiles?.length) {
+        setAttachedFiles((current) => [
+          ...current,
+          ...seedFiles.filter((f) => !current.some((c) => c.id === f.id)),
+        ])
       }
       // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [seed?.nonce])

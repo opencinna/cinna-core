@@ -17,6 +17,8 @@ import { WebFetchToolBlock } from "./WebFetchToolBlock"
 import { WebSearchToolBlock } from "./WebSearchToolBlock"
 import { WriteToolBlock } from "./WriteToolBlock"
 import { isCapabilityProposeTool } from "@/utils/capabilities"
+import { isMessagesSendTool } from "@/utils/messageDrafts"
+import { MessageDraftBlock } from "./MessageDraftBlock"
 
 interface ToolCallBlockProps {
   toolName: string
@@ -28,6 +30,8 @@ interface ToolCallBlockProps {
   occurrence?: number
   /** The message is still streaming. */
   isLive?: boolean
+  /** For a `messages_send` call: its position and every such call's title. */
+  draftCall?: { position: number; titles: (string | undefined)[] }
 }
 
 const CREATE_TASK_TOOLS = new Set([
@@ -49,6 +53,7 @@ export function ToolCallBlock({
   messageId,
   occurrence = 0,
   isLive = false,
+  draftCall,
 }: ToolCallBlockProps) {
   const isCompact = conversationModeUi === "compact"
   const toolNameLower = toolName.toLowerCase()
@@ -61,6 +66,23 @@ export function ToolCallBlock({
         messageId={messageId}
         occurrence={occurrence}
         toolInput={toolInput}
+        isLive={isLive}
+      />
+    )
+  }
+
+  // A message the agent prepared for the user to approve: the card, in both
+  // modes. The generic block is never the fallback (it renders tool-input
+  // strings as markdown).
+  if (isMessagesSendTool(toolName)) {
+    return (
+      <MessageDraftBlock
+        messageId={messageId}
+        position={draftCall?.position ?? 0}
+        callTitles={
+          draftCall?.titles ??
+          [typeof toolInput?.title === "string" ? toolInput.title : undefined]
+        }
         isLive={isLive}
       />
     )

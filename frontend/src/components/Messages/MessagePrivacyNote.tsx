@@ -6,3 +6,12 @@ export function MessagePrivacyNote() {
     </p>
   )
 }
+
+/** Where a draft's content is kept, on every surface that sends one (D15). */
+export function DraftPrivacyNote({ className }: { className?: string }) {
+  return (
+    <p className={className ?? "text-xs text-muted-foreground"}>
+      Messages are stored on your Cinna server and readable by it.
+    </p>
+  )
+}

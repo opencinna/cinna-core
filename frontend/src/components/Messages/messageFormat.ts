@@ -4,8 +4,8 @@ import type {
   UserMessagePublic,
 } from "@/client"
 
-const TITLE_MAX = 200
-const SUMMARY_MAX = 500
+export const TITLE_MAX = 200
+export const SUMMARY_MAX = 500
 /** The server's limit on a body, in UTF-8 bytes. */
 export const BODY_MAX_BYTES = 200 * 1024
 

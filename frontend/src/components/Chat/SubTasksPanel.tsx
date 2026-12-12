@@ -11,6 +11,11 @@ import { QueryErrorAlert } from "@/components/Common/QueryErrorAlert"
 import { TaskExternalExecutorFlag } from "@/components/Tasks/TaskExternalExecutor"
 import { getTaskExternalExecution } from "@/utils/taskExternalExecutor"
 import useCustomToast from "@/hooks/useCustomToast"
+import {
+  isOutsideUnapproved,
+  needsOutsideApproval,
+  OutsideTaskConfirm,
+} from "@/components/Tasks/OutsideTaskConfirm"
 
 interface SubTasksPanelProps {
   sessionId: string
@@ -67,6 +72,8 @@ export function SubTasksPanel({ sessionId, onClose }: SubTasksPanelProps) {
   const navigate = useNavigate()
   const { showErrorToast } = useCustomToast()
   const [executingTaskIds, setExecutingTaskIds] = useState<Set<string>>(new Set())
+  // The task whose run waits on the outside-content confirmation (S13).
+  const [confirmTarget, setConfirmTarget] = useState<string | null>(null)
 
   const { data: tasksResponse, isLoading, isError, error, refetch } = useQuery({
     queryKey: ["subTasks", sessionId],
@@ -83,9 +90,12 @@ export function SubTasksPanel({ sessionId, onClose }: SubTasksPanelProps) {
   )
 
   const executeMutation = useMutation({
-    mutationFn: (taskId: string) =>
-      TasksService.executeTask({ id: taskId, requestBody: {} }),
-    onMutate: (taskId) => {
+    mutationFn: ({ taskId, approve }: { taskId: string; approve: boolean }) =>
+      TasksService.executeTask({
+        id: taskId,
+        requestBody: approve ? { approve_outside_content: true } : {},
+      }),
+    onMutate: ({ taskId }) => {
       setExecutingTaskIds((current) => new Set(current).add(taskId))
     },
     onSuccess: (data) => {
@@ -104,8 +114,16 @@ export function SubTasksPanel({ sessionId, onClose }: SubTasksPanelProps) {
         })
       }
     },
-    onError: (error) => showErrorToast(error.message || "Failed to execute task"),
-    onSettled: (_data, _error, taskId) => {
+    onError: (error, { taskId }) => {
+      // Stale task data: it does need the confirmation. Ask, no error toast.
+      if (isOutsideUnapproved(error)) {
+        queryClient.invalidateQueries({ queryKey: ["subTasks", sessionId] })
+        setConfirmTarget(taskId)
+        return
+      }
+      showErrorToast(error.message || "Failed to execute task")
+    },
+    onSettled: (_data, _error, { taskId }) => {
       setExecutingTaskIds((current) => {
         const next = new Set(current)
         next.delete(taskId)
@@ -184,7 +202,11 @@ export function SubTasksPanel({ sessionId, onClose }: SubTasksPanelProps) {
                             aria-describedby={externalExecution ? `external-execution-${task.id}` : undefined}
                             onClick={(e) => {
                               e.stopPropagation()
-                              executeMutation.mutate(task.id)
+                              if (needsOutsideApproval(task)) {
+                                setConfirmTarget(task.id)
+                              } else {
+                                executeMutation.mutate({ taskId: task.id, approve: false })
+                              }
                             }}
                           >
                             {isExecuting ? (
@@ -223,6 +245,16 @@ export function SubTasksPanel({ sessionId, onClose }: SubTasksPanelProps) {
           })
         )}
       </div>
+      <OutsideTaskConfirm
+        open={confirmTarget !== null}
+        onOpenChange={(open) => !open && setConfirmTarget(null)}
+        onConfirm={() => {
+          if (confirmTarget) {
+            executeMutation.mutate({ taskId: confirmTarget, approve: true })
+          }
+          setConfirmTarget(null)
+        }}
+      />
     </div>
   )
 }

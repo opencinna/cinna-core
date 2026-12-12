@@ -16,21 +16,36 @@ import { formatBytes } from "@/utils/format"
 
 const PREVIEW = 5
 
+/** Fetches one file to the user's disk. */
+export type DownloadFile = (file: UserMessageFilePublic) => Promise<unknown>
+
+/**
+ * A download from a files route (`…/{id}/files/{file_id}`). Not the generated
+ * client, which reads a binary file as text.
+ */
+export function filesRouteDownload(base: string): DownloadFile {
+  return (file) =>
+    downloadAuthenticatedFile(
+      `${base}/files/${file.id}`,
+      file.name.split("/").pop() || file.name,
+    )
+}
+
+/** A sent or received message's files. */
+export function messageFileDownload(messageId: string): DownloadFile {
+  return filesRouteDownload(`/api/v1/messages/${messageId}`)
+}
+
 function FileRow({
-  messageId,
   file,
+  download: fetchFile,
 }: {
-  messageId: string
   file: UserMessageFilePublic
+  download: DownloadFile
 }) {
   const { showErrorToast } = useCustomToast()
   const download = useMutation({
-    // Not the generated client, which reads a binary file as text.
-    mutationFn: () =>
-      downloadAuthenticatedFile(
-        `/api/v1/messages/${messageId}/files/${file.id}`,
-        file.name.split("/").pop() || file.name,
-      ),
+    mutationFn: () => fetchFile(file),
     onError: () => showErrorToast(`Couldn't download ${file.name}.`),
   })
 
@@ -81,11 +96,11 @@ function FileRow({
 }
 
 export function MessageFiles({
-  messageId,
   files,
+  download,
 }: {
-  messageId: string
   files: UserMessageFilePublic[]
+  download: DownloadFile
 }) {
   const [showAll, setShowAll] = useState(false)
   const ref = useRef<HTMLElement>(null)
@@ -97,7 +112,7 @@ export function MessageFiles({
       <h2 className="text-sm font-medium">Files ({files.length})</h2>
       <ListRowGroup>
         {shown.map((file) => (
-          <FileRow key={file.id} messageId={messageId} file={file} />
+          <FileRow key={file.id} file={file} download={download} />
         ))}
       </ListRowGroup>
       {shown.length < files.length && (

@@ -9,6 +9,9 @@ import {
 
 export type MessageBox = "inbox" | "sent" | "archived"
 
+/** What the Messages page shows: a box of messages, or the drafts to approve. */
+export type MessageView = MessageBox | "approve"
+
 export const MESSAGES_PAGE_SIZE = 30
 
 /** Everything sits under one root, so a socket event refreshes it all. */
@@ -53,15 +56,34 @@ export function isMessageGone(error: unknown): boolean {
   return error instanceof ApiError && [404, 422].includes(error.status)
 }
 
-/** How many inbox messages wait for the user; 0 while unknown. */
-export function useWaitingMessageCount(): number {
+export interface MessageCounts {
+  /** Inbox messages waiting for the user. */
+  waiting: number
+  /** Drafts waiting for the user's approval ("To approve"). */
+  drafts: number
+}
+
+/**
+ * The two numbers the sidebar, the page header and the "To approve" segment
+ * show, from one fetch; 0 while unknown.
+ */
+export function useMessageCounts(): MessageCounts {
   const { data, isError } = useQuery({
     queryKey: messageKeys.waiting,
     queryFn: () =>
       UserMessagesService.listUserMessages({ box: "inbox", limit: 1 }),
     refetchInterval: 60_000,
   })
-  return isError ? 0 : (data?.waiting_count ?? 0)
+  if (isError || !data) return { waiting: 0, drafts: 0 }
+  return {
+    waiting: data.waiting_count,
+    drafts: data.drafts_pending_count ?? 0,
+  }
+}
+
+/** How many inbox messages wait for the user; 0 while unknown. */
+export function useWaitingMessageCount(): number {
+  return useMessageCounts().waiting
 }
 
 export function useMutedPeople(enabled = true) {

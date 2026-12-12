@@ -15,12 +15,15 @@ import useAuth from "@/hooks/useAuth"
 import { usePageHeader } from "@/routes/_layout"
 import { ConversationRows } from "./ConversationRows"
 import { DeleteMessageDialog } from "./DeleteMessageDialog"
+import { MakeTaskDialog } from "./MakeTaskDialog"
 import { MessageComposer } from "./MessageComposer"
-import { MessageFiles } from "./MessageFiles"
+import { MessageFiles, messageFileDownload } from "./MessageFiles"
 import { MessageMarkdown } from "./MessageMarkdown"
 import { MessagePageHeader } from "./MessagePageHeader"
 import { isUnread, otherPerson, summaryRepeatsBody } from "./messageFormat"
 import { isMessageGone, messageKeys, storeUserMessage } from "./messageQueries"
+import { OpenWithAgentDialog } from "./OpenWithAgentDialog"
+import { OriginLine } from "./OriginLine"
 import { usePendingMessageAction } from "./useMessageAction"
 
 /** Opening a received message marks it read, once. A failure is silent. */
@@ -63,6 +66,7 @@ export function MessagePage({ messageId }: { messageId: string }) {
   const [replyTo, setReplyTo] = useState<UserMessageParticipant | null>(null)
   const replying = replyTo !== null
   const [deleteOpen, setDeleteOpen] = useState(false)
+  const [handOff, setHandOff] = useState<"agent" | "task" | null>(null)
   const [deleted, setDeleted] = useState(false)
   const textareaRef = useRef<HTMLTextAreaElement>(null)
   const contentRef = useRef<HTMLDivElement>(null)
@@ -104,6 +108,9 @@ export function MessagePage({ messageId }: { messageId: string }) {
     textareaRef.current?.focus()
   }, [person])
   const openDelete = useCallback(() => setDeleteOpen(true), [])
+  const openWithAgent = useCallback(() => setHandOff("agent"), [])
+  const openMakeTask = useCallback(() => setHandOff("task"), [])
+  const closeHandOff = useCallback(() => setHandOff(null), [])
 
   // After a delete: to the list at once, where an open reply first asks about
   // its text, and again when that reply is let go of.
@@ -132,6 +139,8 @@ export function MessagePage({ messageId }: { messageId: string }) {
           onReply={openReply}
           onDelete={openDelete}
           onArchived={toList}
+          onOpenWithAgent={openWithAgent}
+          onMakeTask={openMakeTask}
         />,
       )
     } else {
@@ -147,6 +156,8 @@ export function MessagePage({ messageId }: { messageId: string }) {
     detail.isError,
     openReply,
     openDelete,
+    openWithAgent,
+    openMakeTask,
     toList,
     setHeaderContent,
   ])
@@ -195,14 +206,15 @@ export function MessagePage({ messageId }: { messageId: string }) {
                 messages={earlier}
                 currentUserId={userId}
               />
+              <OriginLine message={message} />
               {!summaryRepeatsBody(message) && (
                 <p className="text-sm break-words whitespace-pre-wrap">
                   {message.summary}
                 </p>
               )}
               <MessageFiles
-                messageId={message.id}
                 files={message.files ?? []}
+                download={messageFileDownload(message.id)}
               />
               {message.body.trim() && (
                 <MessageMarkdown
@@ -239,6 +251,13 @@ export function MessagePage({ messageId }: { messageId: string }) {
             contentRef.current?.focus()
           }}
         />
+      )}
+
+      {handOff === "agent" && message && (
+        <OpenWithAgentDialog message={message} onClose={closeHandOff} />
+      )}
+      {handOff === "task" && message && (
+        <MakeTaskDialog messageId={message.id} onClose={closeHandOff} />
       )}
 
       <DeleteMessageDialog

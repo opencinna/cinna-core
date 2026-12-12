@@ -28,7 +28,8 @@ import { SidebarDashboardSwitcher } from "./SidebarDashboardMenu"
 import { ActivitiesService } from "@/client"
 import {
   invalidateUserMessages,
-  useWaitingMessageCount,
+  type MessageCounts,
+  useMessageCounts,
 } from "@/components/Messages/messageQueries"
 import { cn } from "@/lib/utils"
 import { useMultiEventSubscription, useConnectionStatus, EventTypes } from "@/hooks/useEventBus"
@@ -58,27 +59,46 @@ const menuItems: Item[] = [
  * from `AppSidebar` itself: on mobile the sidebar's children are mounted only
  * while it is open.
  */
-function useLiveUserMessages(): number {
+function useLiveUserMessages(): MessageCounts {
   const queryClient = useQueryClient()
-  const waiting = useWaitingMessageCount()
+  const counts = useMessageCounts()
 
   useMultiEventSubscription(
-    [EventTypes.USER_MESSAGE_RECEIVED, EventTypes.USER_MESSAGE_UPDATED],
+    [
+      EventTypes.USER_MESSAGE_RECEIVED,
+      EventTypes.USER_MESSAGE_UPDATED,
+      EventTypes.USER_MESSAGE_DRAFT_CREATED,
+      EventTypes.USER_MESSAGE_DRAFT_UPDATED,
+    ],
     () => {
       void invalidateUserMessages(queryClient)
     },
   )
 
-  return waiting
+  return counts
 }
 
-/** The menu items, with Messages' waiting count on its entry. */
-function MainMenu({ waiting }: { waiting: number }) {
+/** "3 waiting, 1 to approve", either part left out at 0. */
+function countsLabel({ waiting, drafts }: MessageCounts): string {
+  return [
+    waiting > 0 && `${waiting} waiting`,
+    drafts > 0 && `${drafts} to approve`,
+  ]
+    .filter(Boolean)
+    .join(", ")
+}
+
+/**
+ * The menu items, with Messages' number on its entry: messages waiting plus
+ * drafts to approve, both of which wait on the user.
+ */
+function MainMenu({ counts }: { counts: MessageCounts }) {
+  const count = counts.waiting + counts.drafts
   return (
     <Main
       items={menuItems.map((item) =>
         item.path === "/messages"
-          ? { ...item, badge: { count: waiting, label: `${waiting} waiting` } }
+          ? { ...item, badge: { count, label: countsLabel(counts) } }
           : item,
       )}
     />
@@ -186,7 +206,7 @@ export function AppSidebar() {
   const { user: currentUser } = useAuth()
   const { isDeveloper } = useRole()
   const { workspacesEnabled } = useWorkspace()
-  const waitingMessages = useLiveUserMessages()
+  const messageCounts = useLiveUserMessages()
 
   // Workspace switcher visibility follows the user's `workspacesEnabled`
   // preference (Settings → Interface). Dashboard / agentic-teams switchers
@@ -209,7 +229,7 @@ export function AppSidebar() {
             <SidebarSeparator />
           </>
         )}
-        <MainMenu waiting={waitingMessages} />
+        <MainMenu counts={messageCounts} />
       </SidebarContent>
       <SidebarFooter>
         <SidebarGroup className="p-0">

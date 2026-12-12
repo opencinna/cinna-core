@@ -3,26 +3,40 @@ import { useNavigate } from "@tanstack/react-router"
 import { useCallback, useMemo, useState } from "react"
 
 import { type UserMessageListItem, UserMessagesService } from "@/client"
-import { ArtifactSegments } from "@/components/Artifacts/ArtifactSegments"
+import {
+  ArtifactSegments,
+  type Segment,
+} from "@/components/Artifacts/ArtifactSegments"
 import { DataTable } from "@/components/Common/DataTable"
 import { QueryErrorAlert } from "@/components/Common/QueryErrorAlert"
-import { Skeleton } from "@/components/ui/skeleton"
 import useAuth from "@/hooks/useAuth"
 import { DeleteMessageDialog } from "./DeleteMessageDialog"
+import { DraftsTable } from "./DraftsTable"
 import { MessagePrivacyNote } from "./MessagePrivacyNote"
 import { getMessageColumns } from "./messageColumns"
 import {
   MESSAGES_PAGE_SIZE,
   type MessageBox,
+  type MessageView,
   messageKeys,
+  useMessageCounts,
 } from "./messageQueries"
+import { PendingMessages } from "./PendingMessages"
 import { messageActionKey } from "./useMessageAction"
 
-const SEGMENTS: { value: MessageBox; label: string }[] = [
-  { value: "inbox", label: "Inbox" },
-  { value: "sent", label: "Sent" },
-  { value: "archived", label: "Archived" },
-]
+/** "To approve" is the one segment with a count: its count is its content. */
+function segments(drafts: number): Segment<MessageView>[] {
+  return [
+    { value: "inbox", label: "Inbox" },
+    {
+      value: "approve",
+      label: "To approve",
+      count: drafts > 0 ? drafts : undefined,
+    },
+    { value: "sent", label: "Sent" },
+    { value: "archived", label: "Archived" },
+  ]
+}
 
 const EMPTY: Record<MessageBox, string> = {
   inbox: "Messages people send you appear here.",
@@ -31,29 +45,50 @@ const EMPTY: Record<MessageBox, string> = {
     "Messages you archive, and those from people you muted, appear here.",
 }
 
-function PendingMessages() {
+interface MessagesListProps {
+  box: MessageView
+  /** 1-based, as in the URL. */
+  page: number
+  /** Must be stable. */
+  onNavigate: (box: MessageView, page: number) => void
+}
+
+/** The Messages page body: the box control and the chosen box's table. */
+export function MessagesList({ box, page, onNavigate }: MessagesListProps) {
+  const { drafts } = useMessageCounts()
+
   return (
-    <div className="divide-y">
-      {Array.from({ length: 6 }).map((_, index) => (
-        <div key={index} className="space-y-2 px-4 py-3">
-          <Skeleton className="h-4 w-64 max-w-full" />
-          <Skeleton className="h-3 w-full max-w-lg" />
-        </div>
-      ))}
+    <div className="space-y-4">
+      <div className="space-y-2">
+        <ArtifactSegments
+          label="Message box"
+          segments={segments(drafts)}
+          value={box}
+          onChange={(next) => onNavigate(next, 1)}
+        />
+        <MessagePrivacyNote />
+      </div>
+      {box === "approve" ? (
+        <DraftsTable
+          page={page}
+          onPageChange={(next) => onNavigate("approve", next)}
+        />
+      ) : (
+        <MessagesTable box={box} page={page} onNavigate={onNavigate} />
+      )}
     </div>
   )
 }
 
-interface MessagesListProps {
+function MessagesTable({
+  box,
+  page,
+  onNavigate,
+}: {
   box: MessageBox
-  /** 1-based, as in the URL. */
   page: number
-  /** Must be stable. */
   onNavigate: (box: MessageBox, page: number) => void
-}
-
-/** The Messages list: the box control and one server-paged table. */
-export function MessagesList({ box, page, onNavigate }: MessagesListProps) {
+}) {
   const { user } = useAuth()
   const navigate = useNavigate()
   const queryClient = useQueryClient()
@@ -91,17 +126,7 @@ export function MessagesList({ box, page, onNavigate }: MessagesListProps) {
   )
 
   return (
-    <div className="space-y-4">
-      <div className="space-y-2">
-        <ArtifactSegments
-          label="Message box"
-          segments={SEGMENTS}
-          value={box}
-          onChange={(next) => onNavigate(next, 1)}
-        />
-        <MessagePrivacyNote />
-      </div>
-
+    <>
       {messages.isError && data === undefined ? (
         <QueryErrorAlert
           error={messages.error}
@@ -156,6 +181,6 @@ export function MessagesList({ box, page, onNavigate }: MessagesListProps) {
         message={deleteTarget}
         onClose={() => setDeleteTarget(null)}
       />
-    </div>
+    </>
   )
 }

@@ -3,6 +3,7 @@ import {
   ArchiveRestore,
   Bell,
   BellOff,
+  ListTodo,
   Loader2,
   Trash2,
 } from "lucide-react"
@@ -40,6 +41,8 @@ interface MessageActionsMenuProps {
   onDelete: () => void
   /** After an archive lands (the page goes back to the list). */
   onArchived?: () => void
+  /** On the message page of a received message only (S11). */
+  onMakeTask?: () => void
 }
 
 /** The `⋯` of a message, in the list and on its page. */
@@ -48,6 +51,7 @@ export function MessageActionsMenu({
   currentUserId,
   onDelete,
   onArchived,
+  onMakeTask,
 }: MessageActionsMenuProps) {
   const person = otherPerson(message, currentUserId)
   const mutable = person !== null && !isSentBy(message, currentUserId)
@@ -80,6 +84,12 @@ export function MessageActionsMenu({
 
   return (
     <RowActionsMenu label={`the message ${message.title}`}>
+      {onMakeTask && (
+        <DropdownMenuItem onSelect={onMakeTask}>
+          <ListTodo />
+          Make a task…
+        </DropdownMenuItem>
+      )}
       {message.archived ? (
         <DropdownMenuItem onSelect={() => action.mutate("unarchive")}>
           <ArchiveRestore />

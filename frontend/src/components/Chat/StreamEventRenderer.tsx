@@ -5,6 +5,7 @@ import { WebappActionBlock } from "./WebappActionBlock"
 import { AttachmentBlock } from "./AttachmentBlock"
 import type { StreamEvent } from "@/hooks/useSessionStreaming"
 import { isCapabilityProposeTool } from "@/utils/capabilities"
+import { isMessagesSendTool } from "@/utils/messageDrafts"
 
 interface StreamEventRendererProps {
   events: StreamEvent[]
@@ -34,11 +35,28 @@ function proposalOccurrences(events: StreamEvent[]): Map<number, number> {
   return byIndex
 }
 
+/**
+ * The message's `messages_send` calls (plan §3.4): each call's position, and
+ * the input titles of all of them, which the draft match walks in order.
+ */
+function draftCalls(events: StreamEvent[]) {
+  const titles: (string | undefined)[] = []
+  const positions = new Map<number, number>()
+  events.forEach((event, idx) => {
+    if (event.type !== "tool" || !isMessagesSendTool(event.tool_name)) return
+    const title = event.metadata?.tool_input?.title
+    positions.set(idx, titles.length)
+    titles.push(typeof title === "string" ? title : undefined)
+  })
+  return { titles, positions }
+}
+
 export function StreamEventRenderer({ events, conversationModeUi = "detailed", refCards = true, messageId, isLive = false }: StreamEventRendererProps) {
   if (!events || events.length === 0) {
     return null
   }
   const occurrences = proposalOccurrences(events)
+  const drafts = draftCalls(events)
 
   return (
     <div className="space-y-3">
@@ -55,6 +73,11 @@ export function StreamEventRenderer({ events, conversationModeUi = "detailed", r
               messageId={messageId}
               occurrence={occurrences.get(idx)}
               isLive={isLive}
+              draftCall={
+                drafts.positions.has(idx)
+                  ? { position: drafts.positions.get(idx) ?? 0, titles: drafts.titles }
+                  : undefined
+              }
             />
           )
         } else if (event.type === "assistant" && event.content.trim()) {

@@ -117,6 +117,12 @@ export const EventTypes = {
   USER_MESSAGE_RECEIVED: "user_message_received",
   USER_MESSAGE_UPDATED: "user_message_updated",
 
+  // A message draft an agent or the CLI prepared for the owner's approval was
+  // created or changed (edited, sent, declined, expired). Meta carries
+  // `{draft_id, session_id, status}`, never content.
+  USER_MESSAGE_DRAFT_CREATED: "user_message_draft_created",
+  USER_MESSAGE_DRAFT_UPDATED: "user_message_draft_updated",
+
   // Generic notification
   NOTIFICATION: "notification",
 } as const

@@ -17,6 +17,8 @@ import { RecoverSessionModal } from "./RecoverSessionModal"
 import { ChannelThreadContextMessage } from "./ChannelThreadContextMessage"
 import { CapabilityNoticeLine } from "./CapabilityNoticeLine"
 import { capabilityNotice } from "@/utils/capabilities"
+import { messageDraftNotice } from "@/utils/messageDrafts"
+import { MessageDraftNoticeLine } from "./MessageDraftNoticeLine"
 
 interface MessageBubbleProps {
   message: MessagePublic
@@ -96,6 +98,10 @@ export function MessageBubble({ message, onSendAnswer, onSendMessage, conversati
   const proposalNotice = isUser ? capabilityNotice(message.message_metadata) : null
   if (proposalNotice) {
     return <CapabilityNoticeLine notice={proposalNotice} content={message.content || ""} />
+  }
+  const draftNotice = isUser ? messageDraftNotice(message.message_metadata) : null
+  if (draftNotice) {
+    return <MessageDraftNoticeLine notice={draftNotice} content={message.content || ""} />
   }
 
   if (isTaskFeedback) {

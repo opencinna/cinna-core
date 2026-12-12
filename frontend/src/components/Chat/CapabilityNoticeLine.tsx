@@ -1,16 +1,13 @@
 import {
   CheckCircle2,
   CircleSlash,
-  Info,
   type LucideIcon,
   Undo2,
   XCircle,
 } from "lucide-react"
 
-import { RowInfo } from "@/components/Common/ListRow"
 import type { CapabilitySystemNotice } from "@/utils/capabilities"
-
-const CINNA_PREFIX = "[Cinna] "
+import { NoticeLine, withoutCinnaPrefix } from "./NoticeLine"
 
 const NOTICE: Record<
   string,
@@ -67,7 +64,6 @@ export function CapabilityNoticeLine({
 }) {
   const known = notice.state ? NOTICE[notice.state] : undefined
   const title = notice.title || "the item"
-  const Icon = known?.icon ?? Info
   // An MCP row also stores action "connect", but its continuation keeps the
   // v1 install wording; the per-action connect lines apply to agent rows only.
   // Older rows carry no item_kind and fall back to v1 for "connect".
@@ -79,25 +75,14 @@ export function CapabilityNoticeLine({
       : undefined
   const sentence = known
     ? (byAction ?? known.sentence)(title)
-    : content.startsWith(CINNA_PREFIX)
-      ? content.slice(CINNA_PREFIX.length)
-      : content
+    : withoutCinnaPrefix(content)
 
   return (
-    <div className="my-4 flex justify-center">
-      <div className="max-w-2xl min-w-0">
-        <div className="flex min-w-0 items-center gap-2 rounded-lg bg-muted/60 px-4 py-2 text-sm text-muted-foreground">
-          <Icon
-            className={`h-4 w-4 shrink-0 ${known?.tone ?? "text-muted-foreground"}`}
-          />
-          <span className="min-w-0 truncate">{sentence}</span>
-          {known && content && (
-            <span className="flex shrink-0">
-              <RowInfo facts={[`Sent to the agent: ${content}`]} />
-            </span>
-          )}
-        </div>
-      </div>
-    </div>
+    <NoticeLine
+      icon={known?.icon}
+      tone={known?.tone}
+      sentence={sentence}
+      content={known ? content : undefined}
+    />
   )
 }
