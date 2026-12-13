@@ -43,7 +43,7 @@ import json
 import logging
 import re
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import replace
 from datetime import datetime
 from typing import Any, ClassVar, Literal
@@ -73,6 +73,7 @@ from app.services.server_channels.adapters.base import (
     ChannelConfigError,
     ChannelError,
     ChannelInboundMessage,
+    ChannelLinkButton,
     ChannelMessageRef,
     ChannelReplaceResult,
     ChannelReplyTarget,
@@ -110,6 +111,11 @@ _DEFAULT_TOKEN_URI = "https://oauth2.googleapis.com/token"
 
 # Chat's hard per-message limit is 4096 characters.
 _MAX_MESSAGE_CHARS = 4096
+# File link buttons: label is the filename clamped to this many characters,
+# and the follow-up "Attached: …" text is clamped to leave room for the
+# asker's mention and the widgets within one message.
+_MAX_BUTTON_LABEL_CHARS = 40
+_MAX_FOLLOW_UP_TEXT_CHARS = 1000
 
 # ``config.markup_syntax``: how outbound text is rendered and which
 # ``markupSyntax`` every create and patch carries. Missing or ``None`` means
@@ -200,6 +206,9 @@ class GoogleChatAdapter(ChannelAdapter):
             # sender chose. Everything that bounds it is in §4.2 of the plan
             # and restated on that method.
             supports_inbound_attachments=True,
+            # Agent-attached files go out as ``openLink`` buttons in an
+            # ``accessoryWidgets`` patch on the reply (app auth only).
+            supports_link_buttons=True,
         )
 
     # ------------------------------------------------------------------
@@ -558,7 +567,11 @@ class GoogleChatAdapter(ChannelAdapter):
             snapshot = metadata.get("quotedMessageSnapshot")
             if not isinstance(snapshot, dict):
                 return None, None
-            if metadata.get("quoteType") not in (None, "QUOTE_TYPE_UNSPECIFIED", "REPLY"):
+            if metadata.get("quoteType") not in (
+                None,
+                "QUOTE_TYPE_UNSPECIFIED",
+                "REPLY",
+            ):
                 return None, None
             raw_text = snapshot.get("text")
             if not isinstance(raw_text, str) or not raw_text.strip():
@@ -1214,6 +1227,32 @@ class GoogleChatAdapter(ChannelAdapter):
         translation a second time over its own output.
         """
         syntax = self.markup_syntax(channel)
+        target = self._resolve_target(thread_key)
+        url = self._create_url(target, thread_key)
+        last_id: str | None = None
+
+        async with httpx.AsyncClient(timeout=30.0) as client:
+            access_token = await self._mint_access_token(
+                channel, self._load_credentials(channel)
+            )
+            for chunk in chunks:
+                payload, params = self._create_payload(target, chunk, syntax)
+                created = await self._create_message(
+                    client=client,
+                    url=url,
+                    payload=payload,
+                    params=params,
+                    access_token=access_token,
+                    channel=channel,
+                )
+                last_id = created.get("name") or last_id
+
+        return last_id
+
+    def _resolve_target(
+        self, thread_key: str | ChannelReplyTarget
+    ) -> ChannelReplyTarget:
+        """Normalise a bare thread key or a reply target into a target."""
         target = (
             thread_key
             if isinstance(thread_key, ChannelReplyTarget)
@@ -1232,73 +1271,175 @@ class GoogleChatAdapter(ChannelAdapter):
                 thread_key=target.transport_hint,
                 mode="thread_reply",
             )
+        return target
+
+    @staticmethod
+    def _create_url(
+        target: ChannelReplyTarget, thread_key: str | ChannelReplyTarget
+    ) -> str:
+        """``spaces.messages.create`` URL for ``target``'s space, validated."""
         space = target.conversation_key
         if not re.fullmatch(r"spaces/[A-Za-z0-9_-]+", space):
             raise ChannelSendError(
                 f"Cannot derive space from thread_key {thread_key!r}"
             )
+        return assert_url_allowed(f"{_CHAT_API_BASE}/{space}/messages")
 
-        url = assert_url_allowed(f"{_CHAT_API_BASE}/{space}/messages")
-        last_id: str | None = None
+    def _create_payload(
+        self,
+        target: ChannelReplyTarget,
+        text: str,
+        syntax: MarkupSyntax,
+        *,
+        address_asker: bool = True,
+    ) -> tuple[dict[str, Any], dict[str, Any]]:
+        """Body and query params of one ``spaces.messages.create``.
 
+        The one builder for every create: reply chunks and the file-links
+        follow-up. ``text`` is already rendered; the asker's mention is added
+        here unless it already opens the text, or ``address_asker`` is off (the
+        file-links follow-up lands right after a reply that already pinged).
+        """
+        payload: dict[str, Any] = {
+            "text": self._address_asker(text, target, syntax) if address_asker else text,
+            "markupSyntax": _MARKUP_SYNTAX_FIELD[syntax],
+        }
+        params: dict[str, Any] = {}
+        if target.mode == "thread_reply" and target.thread_key:
+            payload["thread"] = {"name": target.thread_key}
+            params["messageReplyOption"] = "REPLY_MESSAGE_FALLBACK_TO_NEW_THREAD"
+        elif (
+            target.mode == "quote_reply"
+            and target.reply_to_message_id
+            and target.reply_to_last_update_time
+        ):
+            payload["quotedMessageMetadata"] = {
+                "name": target.reply_to_message_id,
+                "lastUpdateTime": target.reply_to_last_update_time,
+            }
+        return payload, params
+
+    async def _create_message(
+        self,
+        *,
+        client: httpx.AsyncClient,
+        url: str,
+        payload: dict[str, Any],
+        params: dict[str, Any],
+        access_token: str,
+        channel: ServerChannel,
+    ) -> dict[str, Any]:
+        """POST one create; retry once without the quote if Chat rejects it."""
+        try:
+            return await self._request_with_retries(
+                client=client,
+                method="POST",
+                url=url,
+                params=params,
+                payload=payload,
+                access_token=access_token,
+                channel=channel,
+            )
+        except ChannelSendError as exc:
+            # Quotes require the current edit timestamp and may become
+            # unavailable after the event. Keep delivery useful when
+            # Chat rejects just the quote, never retry uncertain sends.
+            cause = exc.__cause__
+            if (
+                "quotedMessageMetadata" not in payload
+                or not isinstance(cause, httpx.HTTPStatusError)
+                or cause.response.status_code not in (400, 403, 404)
+            ):
+                raise
+            payload.pop("quotedMessageMetadata")
+            return await self._request_with_retries(
+                client=client,
+                method="POST",
+                url=url,
+                params=params,
+                payload=payload,
+                access_token=access_token,
+                channel=channel,
+            )
+
+    @staticmethod
+    def _accessory_widgets(
+        buttons: Sequence[ChannelLinkButton],
+    ) -> list[dict[str, Any]]:
+        """One ``buttonList`` accessory widget holding a button per link."""
+        return [
+            {
+                "buttonList": {
+                    "buttons": [
+                        {
+                            "text": _clamp_with_ellipsis(
+                                button.label, _MAX_BUTTON_LABEL_CHARS
+                            ),
+                            "icon": {"materialIcon": {"name": "download"}},
+                            "onClick": {"openLink": {"url": button.url}},
+                        }
+                        for button in buttons
+                    ]
+                }
+            }
+        ]
+
+    async def attach_link_buttons(
+        self,
+        channel: ServerChannel,
+        external_message_id: str,
+        buttons: Sequence[ChannelLinkButton],
+    ) -> None:
+        """``spaces.messages.patch`` with ``updateMask=accessoryWidgets``.
+
+        The body is only ``accessoryWidgets``: text is untouched, so no
+        ``markupSyntax`` (which must never be in the mask anyway). Requires
+        app authentication, which is the only auth this channel uses.
+        """
+        url = self._message_url(external_message_id)
         async with httpx.AsyncClient(timeout=30.0) as client:
             access_token = await self._mint_access_token(
                 channel, self._load_credentials(channel)
             )
-            for chunk in chunks:
-                payload: dict[str, Any] = {
-                    "text": self._address_asker(chunk, target, syntax),
-                    "markupSyntax": _MARKUP_SYNTAX_FIELD[syntax],
-                }
-                params: dict[str, Any] = {}
-                if target.mode == "thread_reply" and target.thread_key:
-                    payload["thread"] = {"name": target.thread_key}
-                    params["messageReplyOption"] = (
-                        "REPLY_MESSAGE_FALLBACK_TO_NEW_THREAD"
-                    )
-                elif (
-                    target.mode == "quote_reply"
-                    and target.reply_to_message_id
-                    and target.reply_to_last_update_time
-                ):
-                    payload["quotedMessageMetadata"] = {
-                        "name": target.reply_to_message_id,
-                        "lastUpdateTime": target.reply_to_last_update_time,
-                    }
-                try:
-                    created = await self._request_with_retries(
-                        client=client,
-                        method="POST",
-                        url=url,
-                        params=params,
-                        payload=payload,
-                        access_token=access_token,
-                        channel=channel,
-                    )
-                except ChannelSendError as exc:
-                    # Quotes require the current edit timestamp and may become
-                    # unavailable after the event. Keep delivery useful when
-                    # Chat rejects just the quote, never retry uncertain sends.
-                    cause = exc.__cause__
-                    if (
-                        "quotedMessageMetadata" not in payload
-                        or not isinstance(cause, httpx.HTTPStatusError)
-                        or cause.response.status_code not in (400, 403, 404)
-                    ):
-                        raise
-                    payload.pop("quotedMessageMetadata")
-                    created = await self._request_with_retries(
-                        client=client,
-                        method="POST",
-                        url=url,
-                        params=params,
-                        payload=payload,
-                        access_token=access_token,
-                        channel=channel,
-                    )
-                last_id = created.get("name") or last_id
+            await self._request_with_retries(
+                client=client,
+                method="PATCH",
+                url=url,
+                params={"updateMask": "accessoryWidgets"},
+                payload={"accessoryWidgets": self._accessory_widgets(buttons)},
+                access_token=access_token,
+                channel=channel,
+            )
 
-        return last_id
+    async def send_link_buttons(
+        self,
+        channel: ServerChannel,
+        thread_key: str | ChannelReplyTarget,
+        text: str,
+        buttons: Sequence[ChannelLinkButton],
+    ) -> str | None:
+        """One ``create`` carrying ``text`` (CommonMark) and the buttons."""
+        syntax = self.markup_syntax(channel)
+        target = self._resolve_target(thread_key)
+        url = self._create_url(target, thread_key)
+        rendered = self._render_text(syntax, text)
+        payload, params = self._create_payload(
+            target, rendered[:_MAX_FOLLOW_UP_TEXT_CHARS], syntax, address_asker=False
+        )
+        payload["accessoryWidgets"] = self._accessory_widgets(buttons)
+        async with httpx.AsyncClient(timeout=30.0) as client:
+            access_token = await self._mint_access_token(
+                channel, self._load_credentials(channel)
+            )
+            created = await self._create_message(
+                client=client,
+                url=url,
+                payload=payload,
+                params=params,
+                access_token=access_token,
+                channel=channel,
+            )
+        return created.get("name") or None
 
     def _addressed_chunks(
         self, text: str, target: str | ChannelReplyTarget, syntax: MarkupSyntax

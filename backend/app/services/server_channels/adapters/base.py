@@ -44,9 +44,9 @@ from __future__ import annotations
 
 import uuid
 from abc import ABC, abstractmethod
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
-from collections.abc import Callable
 from typing import Any, ClassVar, Literal
 
 from fastapi import Request
@@ -413,6 +413,18 @@ class ChannelReplaceResult:
 
 
 @dataclass(frozen=True)
+class ChannelLinkButton:
+    """One outbound link button: a short label opening ``url`` in a browser.
+
+    Used for agent-attached files (``ChannelOutboundService``): the URL is the
+    SPA's ``/files/{id}`` page, which carries no token and asks for sign-in.
+    """
+
+    label: str
+    url: str
+
+
+@dataclass(frozen=True)
 class ChannelCapabilities:
     """What a transport can do, so the pipeline can degrade instead of fail.
 
@@ -494,6 +506,13 @@ class ChannelCapabilities:
     #: This is also what bounds the feature in place of an admin switch —
     #: a fact about the transport, not a preference about the deployment.
     supports_inbound_attachments: bool = False
+
+    #: Whether this transport can carry link buttons on outbound messages
+    #: (:meth:`ChannelAdapter.attach_link_buttons` /
+    #: :meth:`ChannelAdapter.send_link_buttons`). Used to hand the asker the
+    #: files an agent attached to its reply. Default False: no buttons, no
+    #: follow-up message, the text reply is delivered exactly as without it.
+    supports_link_buttons: bool = False
 
     @property
     def supports_status_notice(self) -> bool:
@@ -774,6 +793,35 @@ class ChannelAdapter(ABC):
         was handed by :meth:`send_message`.
         """
         return None
+
+    async def attach_link_buttons(
+        self,
+        channel: ServerChannel,
+        external_message_id: str,
+        buttons: Sequence[ChannelLinkButton],
+    ) -> None:
+        """Attach ``buttons`` to a message this app already posted.
+
+        The message's text is left untouched. Only called when
+        ``capabilities.supports_link_buttons`` is True; raises
+        :class:`ChannelError` on failure so the caller can fall back to
+        :meth:`send_link_buttons`.
+        """
+        raise ChannelCapabilityUnsupported("link_buttons_unavailable")
+
+    async def send_link_buttons(
+        self,
+        channel: ServerChannel,
+        thread_key: str,
+        text: str,
+        buttons: Sequence[ChannelLinkButton],
+    ) -> str | None:
+        """Post one new message carrying ``text`` and ``buttons``.
+
+        Returns the posted message id, or None when the transport gave none.
+        Only called when ``capabilities.supports_link_buttons`` is True.
+        """
+        raise ChannelCapabilityUnsupported("link_buttons_unavailable")
 
     async def fetch_attachment(
         self, channel: ServerChannel, ref: ChannelAttachmentRef

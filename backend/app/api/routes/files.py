@@ -4,7 +4,7 @@ from typing import Any
 from fastapi import APIRouter, HTTPException, File, Query, Request, UploadFile
 from fastapi.responses import StreamingResponse
 
-from app.api.deps import CurrentUserOrGuest, GuestShareContext, SessionDep
+from app.api.deps import CurrentUser, CurrentUserOrGuest, GuestShareContext, SessionDep
 from app.models.files.file_upload import FileUploadPublic, FileUpload
 from app.models import User
 from app.services.files.file_service import FileService
@@ -127,6 +127,29 @@ def delete_file(
     return {"message": "File marked for deletion"}
 
 
+@router.get("/{file_id}", response_model=FileUploadPublic)
+def get_file(
+    *,
+    session: SessionDep,
+    current_user: CurrentUser,
+    file_id: uuid.UUID,
+) -> Any:
+    """
+    Get a file's metadata (name, type, size) for the file link page.
+
+    Authorization: the same rule as the download endpoint's JWT path
+    (``FileService.check_download_permission``), signed-in users only.
+    A missing file and a file the caller may not open both answer 404, so
+    the endpoint does not reveal which ids exist.
+    """
+    file_record = session.get(FileUpload, file_id)
+    if not file_record or not FileService.check_download_permission(
+        file_record, current_user, session
+    ):
+        raise HTTPException(status_code=404, detail="File not found")
+    return FileService.get_file_public(session=session, file=file_record)
+
+
 @router.get("/{file_id}/download")
 def download_file(
     *,
@@ -178,14 +201,20 @@ def download_file(
     # 2. Fall back to session-JWT auth (owner / participant / guest).
     if not authorized:
         caller = _resolve_caller_or_403(request, session)
-        if isinstance(caller, GuestShareContext):
+        is_guest = isinstance(caller, GuestShareContext)
+        if is_guest:
             effective_user = session.get(User, caller.owner_id)
             if not effective_user:
                 raise HTTPException(status_code=403, detail="Not authorized")
         else:
             effective_user = caller
+        # A guest acts as the share owner but must not inherit the owner's
+        # channel-asker rights over other users' identity-routed threads.
         if not FileService.check_download_permission(
-            file_record, effective_user, session
+            file_record,
+            effective_user,
+            session,
+            include_channel_asker=not is_guest,
         ):
             raise HTTPException(
                 status_code=403, detail="Not authorized to download this file"

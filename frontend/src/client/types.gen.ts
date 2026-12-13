@@ -15337,6 +15337,12 @@ export type FilesDeleteFileData = {
 
 export type FilesDeleteFileResponse = (unknown);
 
+export type FilesGetFileData = {
+    fileId: string;
+};
+
+export type FilesGetFileResponse = (FileUploadPublic);
+
 export type FilesDownloadFileData = {
     /**
      * Set to 'inline' to render the file in-place (preview); defaults to 'attachment' (download).

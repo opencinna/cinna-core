@@ -57,6 +57,7 @@ import { Route as LayoutSessionSessionIdRouteImport } from './routes/_layout/ses
 import { Route as LayoutMessageMessageIdRouteImport } from './routes/_layout/message/$messageId'
 import { Route as LayoutKnowledgeArticleIdRouteImport } from './routes/_layout/knowledge/$articleId'
 import { Route as LayoutKnowledgeSourceSourceIdRouteImport } from './routes/_layout/knowledge-source/$sourceId'
+import { Route as LayoutFilesFileIdRouteImport } from './routes/_layout/files/$fileId'
 import { Route as LayoutDashboardsDashboardIdRouteImport } from './routes/_layout/dashboards/$dashboardId'
 import { Route as LayoutCredentialCredentialIdRouteImport } from './routes/_layout/credential/$credentialId'
 import { Route as LayoutCatalogAgentsRouteImport } from './routes/_layout/catalog/agents'
@@ -332,6 +333,11 @@ const LayoutKnowledgeSourceSourceIdRoute =
     path: '/knowledge-source/$sourceId',
     getParentRoute: () => LayoutRoute,
   } as any)
+const LayoutFilesFileIdRoute = LayoutFilesFileIdRouteImport.update({
+  id: '/files/$fileId',
+  path: '/files/$fileId',
+  getParentRoute: () => LayoutRoute,
+} as any)
 const LayoutDashboardsDashboardIdRoute =
   LayoutDashboardsDashboardIdRouteImport.update({
     id: '/dashboards/$dashboardId',
@@ -553,6 +559,7 @@ export interface FileRoutesByFullPath {
   '/catalog/agents': typeof LayoutCatalogAgentsRouteWithChildren
   '/credential/$credentialId': typeof LayoutCredentialCredentialIdRoute
   '/dashboards/$dashboardId': typeof LayoutDashboardsDashboardIdRoute
+  '/files/$fileId': typeof LayoutFilesFileIdRoute
   '/knowledge-source/$sourceId': typeof LayoutKnowledgeSourceSourceIdRoute
   '/knowledge/$articleId': typeof LayoutKnowledgeArticleIdRoute
   '/message/$messageId': typeof LayoutMessageMessageIdRoute
@@ -628,6 +635,7 @@ export interface FileRoutesByTo {
   '/catalog/agents': typeof LayoutCatalogAgentsRouteWithChildren
   '/credential/$credentialId': typeof LayoutCredentialCredentialIdRoute
   '/dashboards/$dashboardId': typeof LayoutDashboardsDashboardIdRoute
+  '/files/$fileId': typeof LayoutFilesFileIdRoute
   '/knowledge-source/$sourceId': typeof LayoutKnowledgeSourceSourceIdRoute
   '/knowledge/$articleId': typeof LayoutKnowledgeArticleIdRoute
   '/message/$messageId': typeof LayoutMessageMessageIdRoute
@@ -709,6 +717,7 @@ export interface FileRoutesById {
   '/_layout/catalog/agents': typeof LayoutCatalogAgentsRouteWithChildren
   '/_layout/credential/$credentialId': typeof LayoutCredentialCredentialIdRoute
   '/_layout/dashboards/$dashboardId': typeof LayoutDashboardsDashboardIdRoute
+  '/_layout/files/$fileId': typeof LayoutFilesFileIdRoute
   '/_layout/knowledge-source/$sourceId': typeof LayoutKnowledgeSourceSourceIdRoute
   '/_layout/knowledge/$articleId': typeof LayoutKnowledgeArticleIdRoute
   '/_layout/message/$messageId': typeof LayoutMessageMessageIdRoute
@@ -790,6 +799,7 @@ export interface FileRouteTypes {
     | '/catalog/agents'
     | '/credential/$credentialId'
     | '/dashboards/$dashboardId'
+    | '/files/$fileId'
     | '/knowledge-source/$sourceId'
     | '/knowledge/$articleId'
     | '/message/$messageId'
@@ -865,6 +875,7 @@ export interface FileRouteTypes {
     | '/catalog/agents'
     | '/credential/$credentialId'
     | '/dashboards/$dashboardId'
+    | '/files/$fileId'
     | '/knowledge-source/$sourceId'
     | '/knowledge/$articleId'
     | '/message/$messageId'
@@ -945,6 +956,7 @@ export interface FileRouteTypes {
     | '/_layout/catalog/agents'
     | '/_layout/credential/$credentialId'
     | '/_layout/dashboards/$dashboardId'
+    | '/_layout/files/$fileId'
     | '/_layout/knowledge-source/$sourceId'
     | '/_layout/knowledge/$articleId'
     | '/_layout/message/$messageId'
@@ -1336,6 +1348,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof LayoutKnowledgeSourceSourceIdRouteImport
       parentRoute: typeof LayoutRoute
     }
+    '/_layout/files/$fileId': {
+      id: '/_layout/files/$fileId'
+      path: '/files/$fileId'
+      fullPath: '/files/$fileId'
+      preLoaderRoute: typeof LayoutFilesFileIdRouteImport
+      parentRoute: typeof LayoutRoute
+    }
     '/_layout/dashboards/$dashboardId': {
       id: '/_layout/dashboards/$dashboardId'
       path: '/dashboards/$dashboardId'
@@ -1649,6 +1668,7 @@ interface LayoutRouteChildren {
   LayoutArtifactArtifactIdRoute: typeof LayoutArtifactArtifactIdRoute
   LayoutCredentialCredentialIdRoute: typeof LayoutCredentialCredentialIdRoute
   LayoutDashboardsDashboardIdRoute: typeof LayoutDashboardsDashboardIdRoute
+  LayoutFilesFileIdRoute: typeof LayoutFilesFileIdRoute
   LayoutKnowledgeSourceSourceIdRoute: typeof LayoutKnowledgeSourceSourceIdRoute
   LayoutKnowledgeArticleIdRoute: typeof LayoutKnowledgeArticleIdRoute
   LayoutMessageMessageIdRoute: typeof LayoutMessageMessageIdRoute
@@ -1694,6 +1714,7 @@ const LayoutRouteChildren: LayoutRouteChildren = {
   LayoutArtifactArtifactIdRoute: LayoutArtifactArtifactIdRoute,
   LayoutCredentialCredentialIdRoute: LayoutCredentialCredentialIdRoute,
   LayoutDashboardsDashboardIdRoute: LayoutDashboardsDashboardIdRoute,
+  LayoutFilesFileIdRoute: LayoutFilesFileIdRoute,
   LayoutKnowledgeSourceSourceIdRoute: LayoutKnowledgeSourceSourceIdRoute,
   LayoutKnowledgeArticleIdRoute: LayoutKnowledgeArticleIdRoute,
   LayoutMessageMessageIdRoute: LayoutMessageMessageIdRoute,

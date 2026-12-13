@@ -10,6 +10,7 @@ from app.models.files.file_upload import FileUpload, FileUploadPublic, MessageFi
 from app.models.users.user import User
 from app.models.sessions.session import SessionMessage, Session as ChatSession
 from app.models.environments.environment import AgentEnvironment
+from app.models.server_channels.channel_thread_binding import ChannelThreadBinding
 from app.services.files.file_storage_service import FileStorageService
 
 
@@ -164,6 +165,8 @@ class FileService:
         file: FileUpload,
         current_user: User,
         session: Session,
+        *,
+        include_channel_asker: bool = True,
     ) -> bool:
         """
         Check if user can download file.
@@ -171,6 +174,13 @@ class FileService:
         Rules:
         - File owner can download
         - User who owns a session containing this file can download
+        - The asker of a channel thread (``ChannelThreadBinding.user_id``) can
+          download files the **agent attached** (``MessageFile.source ==
+          "agent_attachment"``) in the session that thread is bound to. Not
+          user uploads in that session: an identity-routed asker owns neither
+          the file nor the session, and only needs what the agent sent back.
+          Skipped with ``include_channel_asker=False`` (a guest-share caller
+          acts as the share owner but is not that user's asker).
         """
         # Owner can always download
         if file.user_id == current_user.id:
@@ -184,8 +194,47 @@ class FileService:
             .where(MessageFile.file_id == file.id)
             .where(ChatSession.user_id == current_user.id)
         )
-        result = session.exec(statement).first()
-        return result is not None
+        if session.exec(statement).first() is not None:
+            return True
+
+        if not include_channel_asker:
+            return False
+
+        # Asker of a bound channel thread: agent attachments only.
+        asker_statement = (
+            select(MessageFile.id)
+            .join(SessionMessage, SessionMessage.id == MessageFile.message_id)
+            .join(
+                ChannelThreadBinding,
+                ChannelThreadBinding.session_id == SessionMessage.session_id,
+            )
+            .where(MessageFile.file_id == file.id)
+            .where(MessageFile.source == "agent_attachment")
+            .where(ChannelThreadBinding.user_id == current_user.id)
+        )
+        return session.exec(asker_statement).first() is not None
+
+    @staticmethod
+    def get_file_public(*, session: Session, file: FileUpload) -> FileUploadPublic:
+        """Standalone projection of ``file`` for ``GET /files/{id}``.
+
+        ``source`` is ``agent_attachment`` when any message links the file as
+        an agent attachment, else ``user_upload``.
+        """
+        agent_link = session.exec(
+            select(MessageFile.id)
+            .where(MessageFile.file_id == file.id)
+            .where(MessageFile.source == "agent_attachment")
+        ).first()
+        return FileUploadPublic(
+            id=file.id,
+            filename=file.filename,
+            file_size=file.file_size,
+            mime_type=file.mime_type,
+            status=file.status,
+            uploaded_at=file.uploaded_at,
+            source="agent_attachment" if agent_link is not None else "user_upload",
+        )
 
     @staticmethod
     def check_delete_permission(

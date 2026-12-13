@@ -46,6 +46,7 @@ from typing import Any
 from sqlmodel import Session as DBSession
 from sqlmodel import select
 
+from app.core.config import settings
 from app.models import (
     ChannelThreadBinding,
     ServerChannel,
@@ -57,8 +58,13 @@ from app.models import (
 from app.models.events.event import (
     AGENT_MESSAGE_ID_META_KEY as _AGENT_MESSAGE_ID_META_KEY,
 )
+from app.models.files.file_upload import FileUploadPublic
+from app.services.files.file_service import FileService
 from app.services.routing import routing_trace
-from app.services.server_channels.adapters.base import ChannelReplyTarget
+from app.services.server_channels.adapters.base import (
+    ChannelLinkButton,
+    ChannelReplyTarget,
+)
 from app.services.server_channels.adapters.registry import (
     get_adapter,
 )
@@ -85,6 +91,13 @@ from app.services.server_channels.channel_turn_delivery_service import (
 logger = logging.getLogger(__name__)
 
 _LOG_PREFIX = "[ChannelOutbound]"
+
+#: Link buttons per reply for agent-attached files. Equal to the
+#: materialisation cap (10 per message), so overflow is unreachable today;
+#: anything past it is dropped and logged.
+_MAX_FILE_BUTTONS = 10
+#: Cap on the synthesised "Attached: a.pdf, b.csv" text.
+_ATTACHED_TEXT_MAX_CHARS = 300
 
 
 def _binding_thread_key(
@@ -311,7 +324,11 @@ def _agent_message_text(db: DBSession, raw_message_id: Any) -> str | _Unreadable
     try:
         if row is None:
             return None
-        return (row.content or "").strip() or None
+        # The stored content of a tags-only reply is the raw tags (the web
+        # transcript relies on it); the channel reader must never see them.
+        from app.services.sessions.message_service import _ATTACH_TAG_RE
+
+        return _ATTACH_TAG_RE.sub("", row.content or "").strip() or None
     except Exception:  # noqa: BLE001 — ``row.content`` is a lazy reload on an
         # instance an earlier commit expired, exactly like the binding reads
         # above; a concurrently deleted row raises here rather than at ``get``.
@@ -607,6 +624,17 @@ class ChannelOutboundService:
                         external_message_id=None,
                         delivered=True,
                     )
+                    # No message was written here to carry the buttons, so
+                    # any agent files go out as one follow-up message.
+                    await ChannelOutboundService._deliver_file_links(
+                        db=db,
+                        channel=channel,
+                        binding=binding,
+                        files=ChannelOutboundService._agent_file_attachments(
+                            db, channel, agent_message_uuid
+                        ),
+                        written_id=None,
+                    )
                     return
 
                 if tail is not None:
@@ -636,6 +664,16 @@ class ChannelOutboundService:
                         external_message_id=written_id,
                         delivered=sent,
                     )
+                    if sent:
+                        await ChannelOutboundService._deliver_file_links(
+                            db=db,
+                            channel=channel,
+                            binding=binding,
+                            files=ChannelOutboundService._agent_file_attachments(
+                                db, channel, agent_message_uuid
+                            ),
+                            written_id=written_id,
+                        )
                     return
 
                 if raw_agent_message_id is _MISSING:
@@ -720,6 +758,19 @@ class ChannelOutboundService:
                         if summary is not None:
                             text = summary
 
+                files = ChannelOutboundService._agent_file_attachments(
+                    db, channel, agent_message_uuid
+                )
+                canonical_text: str | None = text
+                if not text and files:
+                    # A file-only reply: no text, but the agent attached
+                    # files. Do not delete the notice; put a short "Attached:"
+                    # line into its slot and hang the buttons on that, so the
+                    # reply is never an empty message. Not the turn's
+                    # canonical text, so the ledger gets ``None``.
+                    text = ChannelOutboundService._attached_text(files)
+                    canonical_text = None
+
                 if not text:
                     logger.debug(
                         "%s Nothing to deliver for session %s (%s=%s) — "
@@ -781,11 +832,184 @@ class ChannelOutboundService:
                     session_message_id=agent_message_uuid,
                     external_message_id=written_id,
                     delivered=sent,
-                    canonical_text=text,
+                    canonical_text=canonical_text,
                 )
+                if sent:
+                    await ChannelOutboundService._deliver_file_links(
+                        db=db,
+                        channel=channel,
+                        binding=binding,
+                        files=files,
+                        written_id=written_id,
+                    )
         except Exception:
             # An event handler must never raise into the bus.
             logger.exception("%s handle_stream_completed failed", _LOG_PREFIX)
+
+    @staticmethod
+    def _agent_file_attachments(
+        db: DBSession, channel: ServerChannel, agent_message_uuid: uuid.UUID | None
+    ) -> list[FileUploadPublic]:
+        """The files the agent attached to ``agent_message_uuid``. Never raises.
+
+        In ``event_seq`` order, ``source == "agent_attachment"`` only. Empty
+        when the transport cannot carry link buttons (no query is run), when
+        the batch named no agent message, or when the read fails: a missing
+        button is the right degradation for a delivery that already went out.
+        """
+        if agent_message_uuid is None:
+            return []
+        try:
+            adapter = get_adapter(channel.channel_type)
+            if not adapter.capabilities.supports_link_buttons:
+                return []
+            files = FileService.get_message_files(
+                session=db, message_id=agent_message_uuid
+            )
+        except Exception:  # noqa: BLE001 — bookkeeping after delivery
+            logger.warning(
+                "%s Could not read agent attachments for message %s",
+                _LOG_PREFIX,
+                agent_message_uuid,
+                exc_info=True,
+            )
+            return []
+        return [f for f in files if f.source == "agent_attachment"]
+
+    @staticmethod
+    def _attached_text(files: list[FileUploadPublic]) -> str:
+        """``Attached: `a.pdf`, `b.csv```, clamped to ``_ATTACHED_TEXT_MAX_CHARS``.
+
+        Names go in inline code so Markdown (``__init__.py``, ``*draft*.md``)
+        shows them literally; a backtick inside a name is replaced by ``'``.
+        """
+        text = "Attached: " + ", ".join(
+            "`" + f.filename.replace("`", "'") + "`" for f in files
+        )
+        if len(text) > _ATTACHED_TEXT_MAX_CHARS:
+            text = text[: _ATTACHED_TEXT_MAX_CHARS - 1] + "…"
+        return text
+
+    @staticmethod
+    def _file_link_buttons(files: list[FileUploadPublic]) -> list[ChannelLinkButton]:
+        """One button per file, opening the SPA's ``/files/{id}`` page.
+
+        The SPA origin, not the API: the download endpoint takes only a
+        bearer header, which a browser link cannot carry. The page asks for
+        sign-in and checks access itself. Capped at ``_MAX_FILE_BUTTONS``.
+        """
+        if len(files) > _MAX_FILE_BUTTONS:
+            logger.warning(
+                "%s %d agent file(s) over the %d-button cap were not linked",
+                _LOG_PREFIX,
+                len(files) - _MAX_FILE_BUTTONS,
+                _MAX_FILE_BUTTONS,
+            )
+        base = settings.FRONTEND_HOST.rstrip("/")
+        return [
+            ChannelLinkButton(label=f.filename, url=f"{base}/files/{f.id}")
+            for f in files[:_MAX_FILE_BUTTONS]
+        ]
+
+    @staticmethod
+    async def _deliver_file_links(
+        *,
+        db: DBSession,
+        channel: ServerChannel,
+        binding: ChannelThreadBinding,
+        files: list[FileUploadPublic],
+        written_id: str | None,
+    ) -> None:
+        """Hand the asker the agent's files as link buttons. Never raises.
+
+        Attaches the buttons to ``written_id`` (the last message the reply
+        wrote) with a separate patch, leaving its text alone. Posts one
+        ``Attached: …`` follow-up carrying the buttons instead when there is
+        no such id, when it is the binding's **current** status notice (the
+        next turn would patch "working on your message…" over it, buttons
+        and all), or when the attach patch fails. No-op without files or
+        without ``supports_link_buttons``. The follow-up is not a turn
+        delivery and is not written to the turn-delivery ledger.
+        """
+        if not files:
+            return
+        from app.services.server_channels.channel_inbound_service import (
+            _debug_channel_key,
+            _log_detail,
+        )
+
+        debug_channel_id = _debug_channel_key(channel)
+        thread_key: ChannelReplyTarget | None = None
+        try:
+            adapter = get_adapter(channel.channel_type)
+            if not adapter.capabilities.supports_link_buttons:
+                return
+            buttons = ChannelOutboundService._file_link_buttons(files)
+            thread_key = ChannelReplyPolicy.resolve_binding(binding, channel)
+            status_id = _binding_status_message_id(binding)
+            attached = False
+            if written_id and written_id != status_id:
+                try:
+                    await adapter.attach_link_buttons(channel, written_id, buttons)
+                    attached = True
+                except Exception as exc:  # noqa: BLE001 — fall back to a post
+                    logger.warning(
+                        "%s Attaching file links to %s failed, posting a "
+                        "follow-up instead: %s",
+                        _LOG_PREFIX,
+                        written_id,
+                        _log_detail(exc),
+                    )
+            if not attached:
+                if thread_key is None:
+                    logger.warning(
+                        "%s File links for channel=%s dropped: no attach "
+                        "target and no reply thread to post a follow-up in",
+                        _LOG_PREFIX,
+                        debug_channel_id or "unknown",
+                    )
+                    if debug_channel_id is not None:
+                        ChannelDebugBuffer.record(
+                            channel_id=debug_channel_id,
+                            direction="outbound",
+                            kind=DEBUG_SEND_FAILED,
+                            summary="File links dropped: no reply thread",
+                            thread_key=None,
+                        )
+                    return
+                await adapter.send_link_buttons(
+                    channel,
+                    thread_key,
+                    ChannelOutboundService._attached_text(files[:_MAX_FILE_BUTTONS]),
+                    buttons,
+                )
+        except Exception as exc:  # noqa: BLE001 — the reply already went out
+            detail = _log_detail(exc)
+            logger.warning(
+                "%s Delivering file links failed for channel=%s: %s",
+                _LOG_PREFIX,
+                debug_channel_id or "unknown",
+                detail,
+            )
+            if debug_channel_id is not None:
+                ChannelDebugBuffer.record(
+                    channel_id=debug_channel_id,
+                    direction="outbound",
+                    kind=DEBUG_SEND_FAILED,
+                    summary=(
+                        f"File links failed: {routing_trace.describe_exception(exc)}"
+                    ),
+                    thread_key=getattr(thread_key, "legacy_thread_key", None),
+                )
+            return
+        if debug_channel_id is not None:
+            ChannelDebugBuffer.record(
+                channel_id=debug_channel_id,
+                direction="outbound",
+                kind=DEBUG_REPLIED,
+                summary=f"Attached {len(buttons)} file link(s)",
+                thread_key=getattr(thread_key, "legacy_thread_key", None),
+            )
 
     @staticmethod
     def _settle_turn_ledger(
