@@ -72,7 +72,7 @@ Enables users to upload files to agent chat sessions, view workspace files in th
 ### Access Control
 
 - **Upload**: Authenticated users and guest share users
-- **Download**: File owner OR session owner
+- **Download**: File owner OR session owner; plus, for files an agent attached, the asker of an identity-routed channel thread (see [Agent Message Attachments](agent_message_attachments.md#download-access-control))
 - **Delete**: File owner only
 - **View**: Same as download permissions
 - Guest users: files are attributed to the agent owner for ownership and quota purposes

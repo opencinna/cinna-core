@@ -70,6 +70,7 @@
 
 - `POST /api/v1/files/upload` - Upload file, creates temporary record. Auth: `CurrentUserOrGuest`
 - `DELETE /api/v1/files/{file_id}` - Soft delete file. Auth: `CurrentUserOrGuest`
+- `GET /api/v1/files/{file_id}` - File metadata for the `/files/{id}` link page; 404 for missing or not permitted. Auth: `CurrentUser`. See [Agent Message Attachments tech](agent_message_attachments_tech.md)
 - `GET /api/v1/files/{file_id}/download` - Download file with auth check. Auth: `CurrentUserOrGuest`
 
 ### File Viewing - `backend/app/api/routes/workspace.py`
@@ -88,7 +89,7 @@
 - `upload_files_to_agent_env()` - Transfer files to Docker container via adapter
 - `mark_files_as_attached()` - Update status to attached after message send
 - `mark_file_for_deletion()` - Soft delete
-- `check_download_permission()` - Auth logic (owner or session participant)
+- `check_download_permission()` - Auth logic (owner, session participant, or channel asker for agent attachments; `include_channel_asker` kwarg)
 - `check_user_storage_quota()` - Enforce 10GB limit
 
 ### FileStorageService - `backend/app/services/files/file_storage_service.py`

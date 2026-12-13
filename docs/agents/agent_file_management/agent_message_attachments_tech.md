@@ -26,6 +26,8 @@
 - **Component (extended):** `frontend/src/components/Chat/FileBadge.tsx` — `onPreview` optional callback; `source === "agent_attachment"` detection
 - **Component (extended):** `frontend/src/components/Webapp/WebappChatWidget.tsx` — `attachment_error` branch added to the stream event handler
 - **Hook (extended):** `frontend/src/hooks/useSessionStreaming.ts` — `StreamEvent.type` union includes `"attachment"` and `"attachment_error"`; `metadata` interface extended with `file_id`, `filename`, `mime_type`, `size`, `agent_env_path`
+- **Component (new):** `frontend/src/components/Files/FileLinkPage.tsx` + route `frontend/src/routes/_layout/files/$fileId.tsx` (`/files/$fileId`, protected, so the layout's sign-in redirect applies) — `useQuery(["files", fileId])` on `FilesService.getFile`; renders `AttachmentPreviewBody` plus a Download button; 404 and 422 (malformed id) show one "File not available" state, never retried. The route keys the page by `fileId`
+- **Component (new):** `frontend/src/components/Chat/AttachmentPreviewBody.tsx` and `attachmentPreview.ts` (`classifyMime`, `formatFileSize`, `fetchFileBlob`, `downloadFile`) — the preview pieces moved out of `AttachmentPreviewModal.tsx` so the modal and the file page share them. A PDF is treated as non-previewable (`kind="none"`) when `navigator.pdfViewerEnabled === false`
 - **Generated client:** `frontend/src/client/` — `FileUploadPublic` now includes `source` field; `?token=` and `?disposition=` query params surface in the SDK
 
 ## Database Schema
@@ -113,6 +115,18 @@ Security headers always present: `X-Content-Type-Options: nosniff`. Inline respo
 Inline-safe MIME types: `image/png`, `image/jpeg`, `image/gif`, `image/webp`, `application/pdf`, `text/plain`, `text/csv`, `text/markdown`, `application/json`. `text/html` and `image/svg+xml` are always forced to attachment.
 
 No route signature change. Session messages continue to carry agent attachment files in `MessagePublic.files` (`GET /api/v1/sessions/{id}/messages`).
+
+### `GET /api/v1/files/{file_id}`
+
+**File:** `backend/app/api/routes/files.py` (`get_file`). Auth: `CurrentUser` (signed-in users only; no guest and no `?token=` path). Response `FileUploadPublic` built by `FileService.get_file_public(session=, file=)`: `source` is derived (`agent_attachment` when any `MessageFile` links the file with that source, else `user_upload`) because `FileUpload` has no `source` column. Permission is `FileService.check_download_permission`; a **missing file and a denied one both answer 404** `File not found` (no existence oracle), whereas `/download` answers 403 on denial.
+
+### Download permission: channel asker rule
+
+`FileService.check_download_permission(file, current_user, session, *, include_channel_asker=True)` has a third rule after owner and session-owner: a `MessageFile` with `source == "agent_attachment"` joined through `SessionMessage` to a `ChannelThreadBinding` with `session_id` equal to the message's session and `user_id == current_user.id`. The download route passes `include_channel_asker=not is_guest`, so a guest-share caller (who acts as the share owner) does not inherit it. `GET /files/{id}` always uses the default.
+
+### Channel delivery (Google Chat)
+
+`ChannelOutboundService._deliver_file_links` hands the files to `GoogleChatAdapter.attach_link_buttons` / `send_link_buttons`; button URLs are `{FRONTEND_HOST}/files/{id}` (SPA origin, because a browser link cannot carry the bearer header `/download` needs). Details: [Server Channels tech](../../application/server_channels/server_channels_tech.md) (`ChannelOutboundService`, `GoogleChatAdapter`).
 
 ## Services
 

@@ -1,7 +1,7 @@
 ---
 feature: agent_message_attachments
 domain: agents
-one_liner: "Lets an agent attach files from its workspace to its own reply messages, rendered as inline preview cards and delivered to external clients via signed download links."
+one_liner: "Lets an agent attach workspace files to its replies, shown as inline preview cards and delivered to external clients via signed download links or Google Chat link buttons."
 docs:
   tech: agent_message_attachments_tech.md
 ---
@@ -40,6 +40,12 @@ This is the reverse of a user uploading a file to an agent. Both directions now 
 3. The `FilePart` is delivered **on the live streaming SSE** (as a `working` status-update at the end of the turn) — not only on replay — so a streaming client that consumes the live stream and persists its own copy receives the file without a follow-up GetTask. Replay (GetTask / page reload) reconstructs the same `FilePart` from the persisted trace.
 4. Native client reads the `FilePart`, renders a download (and optionally an inline preview)
 5. If the signed URL has expired, the client re-requests the message (or A2A GetTask) to receive a fresh signed URL
+
+### Google Chat: files as link buttons
+
+A Google Chat app cannot upload files with its own credentials, so an agent's attachments reach a Chat reader as **one button per file** (up to ten, labelled with the file name) on the reply, delivered only when the reply was actually sent. The full flow, fallbacks and file-only reply are in [Server Channels: Files from the agent](../../application/server_channels/server_channels.md#files-from-the-agent).
+
+A button opens the **file link page** (`/files/{id}` in the web app). It needs sign-in, shows the file's name, type and size, previews it where the browser can (a PDF falls back to "no preview" when the browser has no PDF viewer), and offers **Download**. It carries no token and never expires: access is checked on every open. A missing file and a file the signed-in account may not open look the same ("File not available").
 
 ### Viewing via `message.files` Fallback
 
@@ -98,6 +104,7 @@ Affected existing installs need an environment rebuild to receive the updated pr
 ### Download Access Control
 
 - JWT path: file owner OR any session participant (same `FileService.check_download_permission` used for user uploads)
+- Channel asker rule: on an identity-routed channel thread the person who asked (`ChannelThreadBinding.user_id`) owns neither the file nor the session, so they may also open files the **agent attached** (`source == "agent_attachment"`) in the session bound to that thread, and only those, never other people's uploads in it. Guest-share callers do not get this rule. One rule in `check_download_permission`, so it holds on the download endpoint and on `GET /files/{id}` alike
 - Signed token path: a valid `file_download` JWT whose `file_id` claim matches the requested file; token expiry → 401
 
 ### Inline Preview Safety
@@ -120,6 +127,7 @@ A failed or rejected attachment never fails the message. `attachment_error` even
 - **[A2A Protocol](../../application/a2a_integration/a2a_protocol/a2a_protocol.md)** — `A2AEventMapper` converts each `attachment` event into a native `FilePart(FileWithUri)` with `cinna.content_kind="file"` and `cinna.file_*` metadata; signed download URLs let native clients fetch without a session JWT; no new A2A routes — `GET /external/sessions/{id}/messages` already replays the full message including FileParts
 - **[External Agent Access](../../application/external_agent_access/external_agent_access.md)** — Cinna Desktop and Mobile receive FileParts automatically through the existing `_build_parts_for_session_message` path
 - **[Chat Windows](../../application/chat_interface/chat_windows.md)** — `StreamEventRenderer` routes `attachment` events to `AttachmentBlock` and `attachment_error` events to the error variant; `MessageBubble` handles the `message.files` fallback for agent attachments; `WebappChatWidget` handles `attachment_error` events in the embedded webapp chat stream handler
+- **[Server Channels](../../application/server_channels/server_channels.md)** — Google Chat delivers agent attachments as link buttons that open the file link page; the asker download rule above exists for this. Email and App MCP get no buttons
 - **[Guest Sharing](../guest_sharing/guest_sharing.md)** — download and preview are accessible through the guest download-permission rule (guest → agent owner is the file owner)
 
 ## Future Enhancements (Out of Scope)
