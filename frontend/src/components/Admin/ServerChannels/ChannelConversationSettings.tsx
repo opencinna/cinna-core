@@ -10,13 +10,16 @@ import {
 } from "@/components/ui/form"
 import { Input } from "@/components/ui/input"
 import { Switch } from "@/components/ui/switch"
+import { MARKUP_SYNTAX_OPTIONS, type MarkupSyntax } from "./channelCopy"
+import { SegmentedField } from "./SegmentedField"
 
 export interface ConversationSettingsValues {
   reply_here_phrase: string
   thread_backfill_enabled: boolean
+  markup_syntax: MarkupSyntax
 }
 
-/** Both controls are drafts committed by the channel form's Save button. */
+/** All three controls are drafts committed by the channel form's Save button. */
 export function ChannelConversationSettings({
   disabled,
 }: {
@@ -65,6 +68,25 @@ export function ChannelConversationSettings({
                 disabled={disabled}
               />
             </FormControl>
+          </FormItem>
+        )}
+      />
+      <FormField
+        control={control}
+        name="markup_syntax"
+        render={({ field }) => (
+          <FormItem>
+            <FormLabel>Message formatting</FormLabel>
+            <FormControl>
+              <SegmentedField
+                value={field.value}
+                onChange={field.onChange}
+                options={MARKUP_SYNTAX_OPTIONS}
+                legend="Message formatting"
+                disabled={disabled}
+              />
+            </FormControl>
+            <FormMessage />
           </FormItem>
         )}
       />

@@ -181,6 +181,29 @@ export const VISIBILITY_OPTIONS = [
   },
 ] as const
 
+/** `config.markup_syntax` of a Google Chat channel; missing means Markdown. */
+export const MARKUP_SYNTAX_OPTIONS = [
+  {
+    value: "markdown",
+    label: "Markdown",
+    description:
+      "Replies use Google Chat's Markdown, so headings, tables and numbered lists render as the agent wrote them.",
+  },
+  {
+    value: "chat",
+    label: "Chat markup (legacy)",
+    description:
+      "Replies are translated to Google Chat's older markup, which has no headings or tables. Use it if Markdown replies render incorrectly.",
+  },
+] as const
+
+export type MarkupSyntax = (typeof MARKUP_SYNTAX_OPTIONS)[number]["value"]
+
+/** Anything but an explicit `"chat"` (missing, null, unknown) reads as Markdown. */
+export function asMarkupSyntax(stored: unknown): MarkupSyntax {
+  return stored === "chat" ? "chat" : "markdown"
+}
+
 export const AGENT_SCOPE_OPTIONS = [
   {
     value: AGENT_SCOPE_ALL,

@@ -20,14 +20,18 @@ _THREAD = "spaces/AAA/threads/BBB"
 
 def test_sync_response_is_addressed_to_the_triggering_thread() -> None:
     body = GoogleChatAdapter().build_sync_response("Denied.", _THREAD)
-    assert body == {"text": "Denied.", "thread": {"name": _THREAD}}
+    assert body == {
+        "text": "Denied.",
+        "markupSyntax": "MARKUP_SYNTAX_CHAT",
+        "thread": {"name": _THREAD},
+    }
 
 
 def test_sync_response_without_a_thread_stays_a_space_level_post() -> None:
     # The `added_to_space` welcome: there is no thread yet, and a space-level
     # greeting is the correct shape for it.
     body = GoogleChatAdapter().build_sync_response("Hi!")
-    assert body == {"text": "Hi!"}
+    assert body == {"text": "Hi!", "markupSyntax": "MARKUP_SYNTAX_CHAT"}
     assert "thread" not in body
 
 

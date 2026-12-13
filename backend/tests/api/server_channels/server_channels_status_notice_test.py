@@ -998,7 +998,11 @@ def test_outbound_credentials_gate_the_synchronous_ack(
         StubAgentEnvConnector(response_text="answer a"),
     )
     assert resp_a.status_code == 200
-    assert resp_a.json() == {"text": REPLY_WORKING, "thread": {"name": thread_a}}
+    assert resp_a.json() == {
+        "text": REPLY_WORKING,
+        "markupSyntax": "MARKUP_SYNTAX_CHAT",
+        "thread": {"name": thread_a},
+    }
     # The gate only changes what the SYNCHRONOUS ack says — it does not
     # suppress the background task's own narration.
     assert chat_a.sent == [REPLY_WORKING, REPLY_WORKING_ON_IT], chat_a.sent

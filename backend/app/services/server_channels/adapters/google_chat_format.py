@@ -1,12 +1,15 @@
 """CommonMark → Google Chat markup.
 
 Agents answer in Markdown. Google Chat's ``text`` field is **not** Markdown:
-it has its own small markup language, and ``spaces.messages.create`` offers no
-way to say otherwise — the ``markupSyntax`` enum
-(``MARKUP_SYNTAX_CHAT`` / ``MARKUP_SYNTAX_MARKDOWN``) exists only as a
-*read-side* parameter on ``spaces.messages.get``. So ``**bold**`` reaches the
-reader as four literal asterisks, and there is no flag that fixes it. This
-module is the translation.
+it has its own small markup language unless a create or patch asks otherwise
+with ``markupSyntax`` (``MARKUP_SYNTAX_CHAT`` / ``MARKUP_SYNTAX_MARKDOWN``).
+The adapter's default is ``MARKUP_SYNTAX_MARKDOWN``, where agent text goes out
+as Markdown after a light sanitise (``google_chat_markdown``). This module is
+the per-channel ``chat`` fallback (``config.markup_syntax == "chat"``), sent
+with ``MARKUP_SYNTAX_CHAT``, and the webhook's synchronous response: there
+``**bold**`` would reach the reader as four literal asterisks, so it is
+translated. Its output is pinned byte for byte; new Markdown-mode behaviour
+belongs in ``google_chat_markdown``, never here.
 
 The mapping, and where it is lossy:
 
@@ -70,7 +73,10 @@ _ORDERED_RE = re.compile(r"^(\s*)(\d+)[.)][ \t]+(.*)$")
 #: table row": the seal boundary it picks has to agree with what this
 #: module will actually render, so a rename here has a consumer.
 TABLE_ROW_RE = re.compile(r"^\s*\|.*\|\s*$")
-_TABLE_DIVIDER_RE = re.compile(r"^\s*\|(?:\s*:?-{2,}:?\s*\|)+\s*$")
+#: Public because ``chat_text_chunking`` repeats a table's header and divider
+#: when Markdown-mode chunking cuts between its rows: the divider is what Chat
+#: needs to see a table at all.
+TABLE_DIVIDER_RE = re.compile(r"^\s*\|(?:\s*:?-{2,}:?\s*\|)+\s*$")
 _INLINE_CODE_RE = re.compile(r"(`+)(.+?)\1", re.DOTALL)
 
 # Chat renders a horizontal rule as nothing, so draw one.
@@ -136,7 +142,7 @@ def _convert(text: str) -> str:
             index = _take_fenced_block(lines, index, fence, masked, out)
             continue
 
-        if _TABLE_DIVIDER_RE.match(line) and out and TABLE_ROW_RE.match(lines[index - 1]):
+        if TABLE_DIVIDER_RE.match(line) and out and TABLE_ROW_RE.match(lines[index - 1]):
             # The header row was already emitted as an ordinary line; take it
             # back and re-render the whole table as one monospace block.
             out.pop()
@@ -188,7 +194,7 @@ def _take_table(lines: list[str], index: int, masked: list[str], out: list[str])
     while index < len(lines) and TABLE_ROW_RE.match(lines[index]):
         raw = lines[index].strip().strip("|")
         index += 1
-        if _TABLE_DIVIDER_RE.match(f"|{raw}|"):
+        if TABLE_DIVIDER_RE.match(f"|{raw}|"):
             continue
         rows.append([_strip_inline_markers(cell.strip()) for cell in raw.split("|")])
 

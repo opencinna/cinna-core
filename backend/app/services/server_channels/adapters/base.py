@@ -46,6 +46,7 @@ import uuid
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
 from datetime import datetime
+from collections.abc import Callable
 from typing import Any, ClassVar, Literal
 
 from fastapi import Request
@@ -683,6 +684,33 @@ class ChannelAdapter(ABC):
         Splits oversized text per ``capabilities.max_message_chars``. Raises
         ``ChannelSendError`` after exhausting retries.
         """
+
+    def render_outbound(self, channel: ServerChannel, text: str) -> str:
+        """What ``text`` becomes on the wire for ``channel``, before any mention.
+
+        The streaming relay measures drafts with this, so its seal decisions
+        are taken on the length the transport will actually send. Default:
+        the text unchanged. Must not raise.
+        """
+        return text
+
+    def outbound_renderer(self, channel: ServerChannel) -> Callable[[str], str]:
+        """:meth:`render_outbound` as a function that no longer reads ``channel``.
+
+        Transports whose rendering depends on channel config resolve it here,
+        once. Default: ``render_outbound`` bound to ``channel``.
+        """
+        return lambda text: self.render_outbound(channel, text)
+
+    def repeats_table_header(self, channel: ServerChannel) -> bool:
+        """Whether a message cut between table rows repeats the header + divider.
+
+        True for transports that send raw Markdown tables, where the second
+        half of a split table needs both rows to render as a table at all
+        (``chat_text_chunking.table_header_at``). Default ``False``. Must not
+        raise.
+        """
+        return False
 
     async def update_message(
         self,

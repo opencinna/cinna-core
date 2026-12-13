@@ -1,7 +1,7 @@
 import { zodResolver } from "@hookform/resolvers/zod"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import { AlertTriangle } from "lucide-react"
-import { useEffect, useId, useMemo, useState } from "react"
+import { useEffect, useMemo, useState } from "react"
 import { type Resolver, useForm } from "react-hook-form"
 import { z } from "zod"
 
@@ -34,7 +34,6 @@ import { Skeleton } from "@/components/ui/skeleton"
 import { Switch } from "@/components/ui/switch"
 import { Textarea } from "@/components/ui/textarea"
 import useCustomToast from "@/hooks/useCustomToast"
-import { cn } from "@/lib/utils"
 import { getErrorMessage } from "@/utils"
 import { ChannelConversationCapabilities } from "./ChannelConversationCapabilities"
 import {
@@ -46,6 +45,7 @@ import {
   ALLOW_AUTO_INSTALL_HELP,
   AUTO_REGISTER_HELP,
   asAgentScope,
+  asMarkupSyntax,
   asVisibility,
   DEFAULT_AGENT_SCOPE_HELP,
   DEFAULT_ENABLED_HELP,
@@ -67,6 +67,7 @@ import {
   resolvesExternalSenders,
 } from "./channelTypes"
 import { MailServerSelect } from "./MailServerSelect"
+import { SegmentedField } from "./SegmentedField"
 
 interface Props {
   /** Fixed for the lifetime of this form: picked in step 1, immutable on edit. */
@@ -107,89 +108,6 @@ interface ChannelFormValues extends ConversationSettingsValues {
   /** `"all"` | `"list"` | `"none"`. */
   default_agent_scope: string
   allow_auto_install: boolean
-}
-
-/**
- * A radio group that looks like a segmented control.
- *
- * Two or three mutually exclusive values with a sentence of explanation each —
- * a `Select` would hide the explanations behind a click, and the whole point of
- * these controls is that the admin reads what they are choosing between. Laid
- * out as a strip rather than as `ui/radio-group`'s vertical list because the
- * selected value has to be legible against its alternatives at a glance.
- */
-function SegmentedField({
-  value,
-  onChange,
-  options,
-  legend,
-}: {
-  value: string
-  onChange: (next: string) => void
-  options: ReadonlyArray<{
-    value: string
-    label: string
-    description: string
-  }>
-  /**
-   * The group's accessible name.
-   *
-   * Required, and it cannot come from the sibling `FormLabel`. `FormControl`
-   * is a Radix `Slot` that injects `id` / `aria-describedby` / `aria-invalid`
-   * into its child element — a plain function component neither accepts nor
-   * forwards them, so all three are dropped and `FormLabel`'s `htmlFor` points
-   * at an id that exists on nothing. The `<legend>` below is what actually
-   * names the radio group to a screen reader.
-   */
-  legend: string
-}) {
-  const active = options.find((o) => o.value === value)
-  const name = useId()
-  return (
-    <div className="space-y-2">
-      {/* Real radio inputs, visually replaced by their labels: keyboard
-          navigation, form semantics and screen-reader grouping all come for
-          free, which a strip of buttons with `role="radio"` only imitates. */}
-      <fieldset
-        className="grid gap-1 rounded-lg border bg-muted/40 p-1"
-        style={{ gridTemplateColumns: `repeat(${options.length}, 1fr)` }}
-      >
-        {/* Visually redundant with the FormLabel above it, but that label is
-            not programmatically attached to anything — see `legend`. */}
-        <legend className="sr-only">{legend}</legend>
-        {options.map((option) => {
-          const selected = option.value === value
-          return (
-            <label
-              key={option.value}
-              className={cn(
-                "cursor-pointer rounded-md px-3 py-1.5 text-center text-xs font-medium transition-colors",
-                "focus-within:ring-2 focus-within:ring-ring",
-                selected
-                  ? "bg-background text-foreground shadow-sm"
-                  : "text-muted-foreground hover:text-foreground",
-              )}
-            >
-              <input
-                type="radio"
-                name={name}
-                className="sr-only"
-                value={option.value}
-                checked={selected}
-                onChange={() => onChange(option.value)}
-              />
-              {option.label}
-            </label>
-          )
-        })}
-      </fieldset>
-      {/* The chosen option's own sentence, not a generic hint: the difference
-          between these values is the only thing worth reading here. */}
-      {active && (
-        <p className="text-xs text-muted-foreground">{active.description}</p>
-      )}
-    </div>
-  )
 }
 
 /** Shared empty list for a transport that takes no config.
@@ -309,6 +227,7 @@ export function ServerChannelForm({
                 .refine((value) => !/[\r\n]/.test(value), "Use a single line")
             : z.string(),
         thread_backfill_enabled: z.boolean(),
+        markup_syntax: z.enum(["markdown", "chat"]),
       })
       .refine(
         (values) =>
@@ -368,6 +287,7 @@ export function ServerChannelForm({
         typeof storedConfig.thread_backfill_enabled === "boolean"
           ? storedConfig.thread_backfill_enabled
           : true,
+      markup_syntax: asMarkupSyntax(storedConfig.markup_syntax),
     },
   })
 
@@ -517,6 +437,7 @@ export function ServerChannelForm({
     if (channelType === "google_chat") {
       config.reply_here_phrase = values.reply_here_phrase.trim()
       config.thread_backfill_enabled = values.thread_backfill_enabled
+      config.markup_syntax = values.markup_syntax
     }
     // Structurally empty for a transport whose sender controls were never
     // rendered, rather than empty because the admin left the box blank. The

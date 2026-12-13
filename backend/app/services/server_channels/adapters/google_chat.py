@@ -23,10 +23,16 @@ posted, which is all the pipeline ever asks of them.
 as a "Message deleted by its author" tombstone, so clearing the notice once the
 reply was posted beneath it put one of those above every single answer.
 
-Everything on the way out is translated from CommonMark to Chat's own markup
-(``google_chat_format``). Chat's ``text`` field is not Markdown and
-``spaces.messages.create`` has no ``markupSyntax`` parameter to make it so, so
-untranslated agent output reaches the reader as literal asterisks.
+Every create and patch carries ``markupSyntax``, chosen per channel by
+``config.markup_syntax`` (:meth:`GoogleChatAdapter.markup_syntax`). The default,
+``markdown``, sends agent text as Markdown (``MARKUP_SYNTAX_MARKDOWN``) after a
+light sanitise (``google_chat_markdown``), so headings, tables and numbered
+lists render natively. ``chat`` is the fallback: the text is translated to
+Chat's own markup (``google_chat_format``) and sent with
+``MARKUP_SYNTAX_CHAT``. Both modes send the field explicitly, because the
+console default for new apps is Markdown and an omitted field would get Chat
+markup parsed as Markdown. The webhook's synchronous response always uses the
+``chat`` form (:meth:`GoogleChatAdapter.build_sync_response`).
 
 Every outbound call passes the shared egress guard.
 """
@@ -37,9 +43,10 @@ import json
 import logging
 import re
 import time
+from collections.abc import Callable
 from dataclasses import replace
 from datetime import datetime
-from typing import Any, ClassVar
+from typing import Any, ClassVar, Literal
 
 import anyio.to_thread
 import httpx
@@ -75,6 +82,9 @@ from app.services.server_channels.adapters.base import (
 )
 from app.services.server_channels.adapters.chat_text_chunking import chunk_text
 from app.services.server_channels.adapters.google_chat_format import markdown_to_chat
+from app.services.server_channels.adapters.google_chat_markdown import (
+    markdown_for_chat,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -100,6 +110,15 @@ _DEFAULT_TOKEN_URI = "https://oauth2.googleapis.com/token"
 
 # Chat's hard per-message limit is 4096 characters.
 _MAX_MESSAGE_CHARS = 4096
+
+# ``config.markup_syntax``: how outbound text is rendered and which
+# ``markupSyntax`` every create and patch carries. Missing or ``None`` means
+# ``markdown``; only the literal ``"chat"`` selects the fallback.
+MarkupSyntax = Literal["markdown", "chat"]
+_MARKUP_SYNTAX_FIELD: dict[str, str] = {
+    "markdown": "MARKUP_SYNTAX_MARKDOWN",
+    "chat": "MARKUP_SYNTAX_CHAT",
+}
 
 # Outbound retry policy: 3 attempts, short exponential backoff. Best-effort by
 # design — a persistent queue is a listed future enhancement.
@@ -168,11 +187,10 @@ class GoogleChatAdapter(ChannelAdapter):
             # three of them piling up above the answer.
             supports_message_edit=True,
             supports_message_delete=True,
-            # Chat renders its OWN markup, not CommonMark, and
-            # ``spaces.messages.create`` has no ``markupSyntax`` parameter to
-            # ask for anything else. So this is True because the adapter
-            # translates on the way out (``google_chat_format``), not because
-            # the transport takes markdown.
+            # Every create and patch carries ``markupSyntax``: Markdown by
+            # default (sanitised, ``google_chat_markdown``), or the channel's
+            # ``chat`` fallback, translated on the way out
+            # (``google_chat_format``). Either way agents write Markdown.
             supports_markdown=True,
             max_message_chars=_MAX_MESSAGE_CHARS,
             supports_sync_reply=True,
@@ -221,6 +239,48 @@ class GoogleChatAdapter(ChannelAdapter):
             )
         if not isinstance(config.get("thread_backfill_enabled", True), bool):
             raise ChannelConfigError("'thread_backfill_enabled' must be a boolean.")
+        syntax = config.get("markup_syntax")
+        if syntax is not None and syntax not in _MARKUP_SYNTAX_FIELD:
+            raise ChannelConfigError("'markup_syntax' must be 'markdown' or 'chat'.")
+
+    @staticmethod
+    def markup_syntax(channel: ServerChannel | Any) -> MarkupSyntax:
+        """The channel's outbound syntax. ``"chat"`` only when configured so.
+
+        Never raises: it is read on outbound paths, where ``channel.config``
+        can be a lazy reload on an expired instance, and a formatting choice
+        must never fail a delivery. Anything unreadable is ``"markdown"``.
+        """
+        try:
+            config = getattr(channel, "config", None) or {}
+            if isinstance(config, dict) and config.get("markup_syntax") == "chat":
+                return "chat"
+        except Exception:  # noqa: BLE001 — see the docstring
+            pass
+        return "markdown"
+
+    @staticmethod
+    def _render_text(syntax: MarkupSyntax, text: str) -> str:
+        """Agent Markdown as the given syntax sends it. Total, like both renderers."""
+        if syntax == "chat":
+            return markdown_to_chat(text)
+        return markdown_for_chat(text)
+
+    def _render(self, channel: ServerChannel | Any, text: str) -> str:
+        return self._render_text(self.markup_syntax(channel), text)
+
+    def render_outbound(self, channel: ServerChannel, text: str) -> str:
+        """What ``text`` becomes on the wire, without the asker mention."""
+        return self._render(channel, text)
+
+    def outbound_renderer(self, channel: ServerChannel) -> Callable[[str], str]:
+        """:meth:`render_outbound` with the syntax resolved once, channel not kept."""
+        syntax = self.markup_syntax(channel)
+        return lambda text: self._render_text(syntax, text)
+
+    def repeats_table_header(self, channel: ServerChannel) -> bool:
+        """Markdown mode repeats a split table's header; Chat markup has no tables."""
+        return self.markup_syntax(channel) == "markdown"
 
     # ------------------------------------------------------------------
     # Inbound
@@ -999,18 +1059,20 @@ class GoogleChatAdapter(ChannelAdapter):
         """Post ``text`` into ``thread_key``, chunking and retrying as needed.
 
         ``text`` arrives as CommonMark — that is what agents write and what
-        every pipeline notice is authored in — and is translated to Chat's own
-        markup here, at the edge, because that translation is a fact about this
-        transport and nothing above it should have to know Chat's dialect.
-        Chunking runs on the *translated* text: the limit applies to what is
-        actually sent.
+        every pipeline notice is authored in — and is rendered for the
+        channel's ``markup_syntax`` here, at the edge (sanitised Markdown, or
+        the ``chat`` translation), because that is a fact about this transport
+        and nothing above it should have to know Chat's dialect. Chunking runs
+        on the *rendered* text: the limit applies to what is actually sent.
 
         Returns the platform id of the LAST chunk sent.
         """
         if not text:
             return None
         return await self._post_chunks(
-            channel, thread_key, self._addressed_chunks(text, thread_key)
+            channel,
+            thread_key,
+            self._addressed_chunks(text, thread_key, self.markup_syntax(channel)),
         )
 
     async def replace_message(
@@ -1035,9 +1097,10 @@ class GoogleChatAdapter(ChannelAdapter):
         matters in practice: the notice may have been deleted by hand, or its
         id may have gone stale. Losing the slot is cosmetic; losing the answer
         is not. The fallback re-sends the **untranslated** ``text``, because
-        ``send_message`` translates and running ``markdown_to_chat`` over
+        ``send_message`` renders and running ``markdown_to_chat`` over
         already-translated markup would corrupt it (Chat's ``*bold*`` reads
-        back as Markdown italics).
+        back as Markdown italics). In Markdown mode the renderer is idempotent,
+        so either input would be safe there.
 
         That fallback is why the return is a ``ChannelReplaceResult`` rather
         than an id: it turns a failure into a success *before the caller can
@@ -1067,7 +1130,7 @@ class GoogleChatAdapter(ChannelAdapter):
                 replaced=False,
             )
 
-        chunks = self._addressed_chunks(text, thread_key)
+        chunks = self._addressed_chunks(text, thread_key, self.markup_syntax(channel))
         try:
             await self._patch_text(channel, external_message_id, chunks[0])
         except ChannelError:
@@ -1129,10 +1192,11 @@ class GoogleChatAdapter(ChannelAdapter):
         """
         if not external_message_id:
             return
+        syntax = self.markup_syntax(channel)
         await self._patch_text(
             channel,
             external_message_id,
-            self._address_asker(markdown_to_chat(text), thread_key)[
+            self._address_asker(self._render_text(syntax, text), thread_key, syntax)[
                 :_MAX_MESSAGE_CHARS
             ],
         )
@@ -1143,12 +1207,13 @@ class GoogleChatAdapter(ChannelAdapter):
         thread_key: str | ChannelReplyTarget,
         chunks: list[str],
     ) -> str | None:
-        """Post pre-translated, pre-chunked text. Returns the last message id.
+        """Post pre-rendered, pre-chunked text. Returns the last message id.
 
         Takes chunks rather than text so :meth:`replace_message` can post the
-        *remainder* of an already-translated body without running the markdown
+        *remainder* of an already-rendered body without running the markdown
         translation a second time over its own output.
         """
+        syntax = self.markup_syntax(channel)
         target = (
             thread_key
             if isinstance(thread_key, ChannelReplyTarget)
@@ -1181,7 +1246,10 @@ class GoogleChatAdapter(ChannelAdapter):
                 channel, self._load_credentials(channel)
             )
             for chunk in chunks:
-                payload: dict[str, Any] = {"text": self._address_asker(chunk, target)}
+                payload: dict[str, Any] = {
+                    "text": self._address_asker(chunk, target, syntax),
+                    "markupSyntax": _MARKUP_SYNTAX_FIELD[syntax],
+                }
                 params: dict[str, Any] = {}
                 if target.mode == "thread_reply" and target.thread_key:
                     payload["thread"] = {"name": target.thread_key}
@@ -1233,25 +1301,46 @@ class GoogleChatAdapter(ChannelAdapter):
         return last_id
 
     def _addressed_chunks(
-        self, text: str, target: str | ChannelReplyTarget
+        self, text: str, target: str | ChannelReplyTarget, syntax: MarkupSyntax
     ) -> list[str]:
-        translated = markdown_to_chat(text)
-        prefix = self._address_asker("", target)
+        rendered = self._render_text(syntax, text)
+        markdown = syntax == "markdown"
+        prefix = self._address_asker("", target, syntax)
         if not prefix:
-            return self._chunk(translated)
-        return [
+            return self._chunk(rendered, markdown=markdown)
+        chunks = [
             prefix + chunk
-            for chunk in chunk_text(translated, _MAX_MESSAGE_CHARS - len(prefix))
+            for chunk in chunk_text(
+                rendered, _MAX_MESSAGE_CHARS - len(prefix), markdown=markdown
+            )
         ]
+        if rendered.startswith(prefix.rstrip(" ")):
+            # The reply already opens with the asker's mention: the first
+            # chunk keeps it as written rather than gaining a second one.
+            chunks[0] = chunks[0][len(prefix) :]
+        return chunks
 
     @staticmethod
-    def _address_asker(text: str, target: str | ChannelReplyTarget) -> str:
+    def _address_asker(
+        text: str, target: str | ChannelReplyTarget | None, syntax: MarkupSyntax
+    ) -> str:
+        """Prefix the asker's mention, in the form ``syntax`` documents.
+
+        Markdown: ``<chat-user data-user="users/{id}">``; Chat markup:
+        ``<users/{id}>``. The fullmatch guard is what makes the id safe to
+        interpolate into the attribute. Agent-written mentions are left alone
+        in both modes; a reply already opening with the asker's mention is not
+        given a second one.
+        """
         if (
             isinstance(target, ChannelReplyTarget)
             and target.asker_external_id
             and re.fullmatch(r"users/[A-Za-z0-9_-]+", target.asker_external_id)
         ):
-            mention = f"<{target.asker_external_id}>"
+            if syntax == "markdown":
+                mention = f'<chat-user data-user="{target.asker_external_id}">'
+            else:
+                mention = f"<{target.asker_external_id}>"
             if not text.startswith(mention):
                 return f"{mention} {text}"
         return text
@@ -1277,7 +1366,11 @@ class GoogleChatAdapter(ChannelAdapter):
     async def _patch_text(
         self, channel: ServerChannel, external_message_id: str, text: str
     ) -> None:
-        """``spaces.messages.patch`` with ``updateMask=text``, already translated."""
+        """``spaces.messages.patch`` with ``updateMask=text``, already rendered.
+
+        ``markupSyntax`` rides in the body next to ``text``; it is never part
+        of the update mask.
+        """
         url = self._message_url(external_message_id)
         async with httpx.AsyncClient(timeout=30.0) as client:
             access_token = await self._mint_access_token(
@@ -1288,7 +1381,10 @@ class GoogleChatAdapter(ChannelAdapter):
                 method="PATCH",
                 url=url,
                 params={"updateMask": "text"},
-                payload={"text": text},
+                payload={
+                    "text": text,
+                    "markupSyntax": _MARKUP_SYNTAX_FIELD[self.markup_syntax(channel)],
+                },
                 access_token=access_token,
                 channel=channel,
             )
@@ -1383,14 +1479,15 @@ class GoogleChatAdapter(ChannelAdapter):
 
         await asyncio.sleep(seconds)
 
-    def _chunk(self, text: str) -> list[str]:
+    def _chunk(self, text: str, *, markdown: bool = False) -> list[str]:
         """Split at this transport's message limit, preferring a newline.
 
         The splitting itself lives in :mod:`chat_text_chunking`, shared with
         the streaming relay so the two cannot drift on "where may a Chat
-        message be cut"; the adapter only supplies its own limit.
+        message be cut"; the adapter only supplies its own limit, and whether
+        the text is sanitised Markdown (``markdown=True``) or translated.
         """
-        return chunk_text(text, _MAX_MESSAGE_CHARS)
+        return chunk_text(text, _MAX_MESSAGE_CHARS, markdown=markdown)
 
     @staticmethod
     def _space_from_thread_key(thread_key: str) -> str | None:
@@ -1537,6 +1634,9 @@ class GoogleChatAdapter(ChannelAdapter):
             "For quoted context and thread history, obtain Google Workspace administrator approval for "
             "chat.app.messages.readonly. Existing apps must be approved again for this added scope. "
             "The app must be a member of the space; capability verification occurs on a message from that space.",
+            "Cinna sends Markdown with every message, so the console 'Markup syntax' "
+            "setting does not matter. Switch this channel to Chat markup if "
+            "formatting misbehaves.",
             "Use 'Test outbound' here to confirm the credential works, then message "
             "the bot from Google Chat.",
         ]
@@ -1557,13 +1657,18 @@ class GoogleChatAdapter(ChannelAdapter):
 
         ``thread_key`` is ``None`` only for the ``added_to_space`` welcome,
         which genuinely has no thread yet and is correct as a space-level post.
+
+        Always Chat markup, sent as ``MARKUP_SYNTAX_CHAT``: there is no channel
+        here to read ``markup_syntax`` from, and the response only carries
+        short platform notices.
         """
         if not text:
             return {}
         body: dict[str, Any] = {
-            "text": self._address_asker(markdown_to_chat(text), thread_key)[
+            "text": self._address_asker(markdown_to_chat(text), thread_key, "chat")[
                 :_MAX_MESSAGE_CHARS
-            ]
+            ],
+            "markupSyntax": _MARKUP_SYNTAX_FIELD["chat"],
         }
         if isinstance(thread_key, ChannelReplyTarget):
             if thread_key.transport_hint:

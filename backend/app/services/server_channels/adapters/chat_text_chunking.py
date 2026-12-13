@@ -33,6 +33,17 @@ both correct — models of "what is a fence line". Do not unify them.**
 What both models answer is the same question — where may the *rendered*
 message end — asked about the text each one actually holds.
 
+**A third case: ``chunk_text(..., markdown=True)`` runs on sanitised raw
+Markdown** — what a Google Chat channel in Markdown mode sends
+(``google_chat_markdown.markdown_for_chat``), which Chat parses itself. There
+fences keep their source marker, so it uses the raw-markdown model
+(``FENCE_RE`` plus marker-character tracking, like :func:`find_seal_boundary`)
+and re-opens a cut block with the **same marker run and info string**. A cut
+between two rows of a table with a divider row repeats the header and divider
+at the top of the next chunk (:func:`table_header_at`, shared with the
+streaming relay), because without the divider Chat does not see a table at
+all. ``markdown=False`` is the translated-space behaviour, byte for byte.
+
 None of the three functions raises: they are called from outbound delivery
 paths whose discipline is documented at length in ``channel_outbound_service``
 (never let a formatting decision fail a delivery).
@@ -46,6 +57,7 @@ from __future__ import annotations
 # there is no cycle.
 from app.services.server_channels.adapters.google_chat_format import (
     FENCE_RE,
+    TABLE_DIVIDER_RE,
     TABLE_ROW_RE,
 )
 
@@ -68,7 +80,7 @@ def fence_open_after(piece: str, open_before: bool) -> bool:
     return state
 
 
-def chunk_text(text: str, limit: int) -> list[str]:
+def chunk_text(text: str, limit: int, *, markdown: bool = False) -> list[str]:
     """Split at the message limit, preferring a newline boundary.
 
     Code fences are closed and re-opened across the split. A ```````
@@ -77,7 +89,13 @@ def chunk_text(text: str, limit: int) -> list[str]:
     opening with the block's *closing* fence, which then swallows whatever
     follows it. The reserve below is what keeps re-opening the fence from
     pushing the chunk back over the limit.
+
+    ``markdown=True`` is for sanitised raw Markdown (see the module
+    docstring): :func:`_chunk_markdown`. ``False`` is the translated-text
+    split, unchanged.
     """
+    if markdown:
+        return _chunk_markdown(text, limit)
     if len(text) <= limit:
         return [text]
 
@@ -127,6 +145,165 @@ def chunk_text(text: str, limit: int) -> list[str]:
     if remaining:
         chunks.append(f"```\n{remaining}" if open_fence else remaining)
     return chunks
+
+
+def _chunk_markdown(text: str, limit: int) -> list[str]:
+    """:func:`chunk_text` for raw Markdown that Chat parses itself.
+
+    The same newline-preferring split, with two carries into the next chunk:
+
+    * **Fences**, raw-markdown model: a block cut open is closed with its own
+      marker run and re-opened with the run *and* info string, so ``~~~`` and
+      four-backtick blocks stay closable by their own closing fence.
+    * **Tables**: a cut between two rows of a table whose second line is a
+      divider starts the next chunk with the header and divider rows
+      (:func:`table_header_at`). Not repeated when the two rows alone exceed
+      ``limit // 2``; such a degenerate table continues as plain pipe rows.
+
+    Both carries are reserved up front for the whole split, like the
+    translated-text reserve, so no chunk — the last included — exceeds
+    ``limit``.
+    """
+    if len(text) <= limit:
+        return [text]
+
+    fence_reserve = _fence_reserve(text)
+    table_reserve = _table_reserve(text, limit)
+    window_size = limit - fence_reserve - table_reserve
+    if window_size <= 0:
+        return [text]
+
+    chunks: list[str] = []
+    remaining = text
+    # Synthesised text opening the next chunk: a re-opened fence line or a
+    # repeated table header + divider. Never both — a table row inside an open
+    # block is code, not a table.
+    carry = ""
+    while len(remaining) > window_size:
+        split_at = remaining.rfind("\n", 0, window_size)
+        if split_at < window_size // 2:
+            split_at = window_size
+        piece = carry + remaining[:split_at].rstrip("\n")
+        # ``carry + remaining`` is self-contained for both models: the carry
+        # re-opens whatever was open, so a scan from its start sees the state
+        # the reader's client will.
+        next_carry = ""
+        open_fence = _open_fence(piece)
+        if open_fence is not None:
+            run, info = open_fence
+            piece = f"{piece}\n{run}"
+            # Don't re-open when the rest starts with the block's closing
+            # fence (an empty code block): drop that fence, the piece above
+            # already closed the block.
+            rest = remaining[split_at:].lstrip("\n")
+            if _starts_with_closing_fence(rest, run):
+                chunks.append(piece)
+                remaining = rest.partition("\n")[2]
+                carry = ""
+                continue
+            next_carry = f"{run}{info}\n"
+        elif remaining[split_at : split_at + 1] == "\n":
+            header = table_header_at(carry + remaining, len(carry) + split_at + 1)
+            if header is not None and len(header) + 1 <= limit // 2:
+                next_carry = f"{header}\n"
+        chunks.append(piece)
+        remaining = remaining[split_at:].lstrip("\n")
+        carry = next_carry
+    if remaining:
+        chunks.append(carry + remaining)
+    return chunks
+
+
+def _starts_with_closing_fence(rest: str, run: str) -> bool:
+    first = rest.lstrip("\n").split("\n", 1)[0]
+    fence = FENCE_RE.match(first)
+    return fence is not None and fence.group(2)[0] == run[0] and not fence.group(3).strip()
+
+
+def _fence_reserve(text: str) -> int:
+    """Room for closing and re-opening the widest fence ``text`` opens."""
+    widest: int | None = None
+    for line in text.split("\n"):
+        fence = FENCE_RE.match(line)
+        if fence is not None:
+            width = len(fence.group(2)) + len(fence.group(3))
+            widest = width if widest is None else max(widest, width)
+    return 0 if widest is None else 2 * (widest + 2)
+
+
+def _table_reserve(text: str, limit: int) -> int:
+    """Room for the longest header + divider pair a chunk may repeat."""
+    lines = text.split("\n")
+    widest = 0
+    for index in range(1, len(lines)):
+        if TABLE_DIVIDER_RE.match(lines[index]) and TABLE_ROW_RE.match(
+            lines[index - 1]
+        ):
+            width = len(lines[index - 1]) + len(lines[index]) + 2
+            if width - 1 <= limit // 2:
+                widest = max(widest, width)
+    return widest
+
+
+def _open_fence(text: str) -> tuple[str, str] | None:
+    """``(marker_run, info)`` of the fenced block still open at the end of ``text``.
+
+    Raw-markdown model: a block closes only on a fence repeating the marker
+    character it opened with (``google_chat_format._take_fenced_block``).
+    """
+    opened: tuple[str, str] | None = None
+    for line in text.split("\n"):
+        fence = FENCE_RE.match(line)
+        if fence is None:
+            continue
+        run = fence.group(2)
+        if opened is None:
+            opened = (run, fence.group(3))
+        elif run[0] == opened[0][0]:
+            opened = None
+    return opened
+
+
+def table_header_at(text: str, offset: int) -> str | None:
+    """The table header and divider to repeat when raw Markdown is cut at ``offset``.
+
+    ``offset`` is where the next message starts; ``text[offset - 1]`` must be
+    the newline ending the last line kept. Returns ``"header\\ndivider"`` when
+    that line and the one starting at ``offset`` are consecutive rows of one
+    pipe table outside any fenced block, the table's second line is a divider
+    row (``TABLE_DIVIDER_RE``), and the cut is at or below the divider — a cut
+    between header and divider has nothing sensible to repeat. Otherwise
+    ``None``.
+
+    Shared by :func:`chunk_text` (``markdown=True``) and the streaming
+    relay's seals, so both continue a split table the same way. Never raises.
+    """
+    if offset <= 0 or offset > len(text) or text[offset - 1] != "\n":
+        return None
+    before_start = text.rfind("\n", 0, offset - 1) + 1
+    before = text[before_start : offset - 1]
+    after_end = text.find("\n", offset)
+    after = text[offset : after_end if after_end != -1 else len(text)]
+    if not (TABLE_ROW_RE.match(before) and TABLE_ROW_RE.match(after)):
+        return None
+
+    table_start = before_start
+    while table_start > 0:
+        prev_start = text.rfind("\n", 0, table_start - 1) + 1
+        if not TABLE_ROW_RE.match(text[prev_start : table_start - 1]):
+            break
+        table_start = prev_start
+    if table_start == before_start:
+        return None  # the kept line is the header itself
+    header_end = text.find("\n", table_start)
+    divider_end = text.find("\n", header_end + 1)
+    header = text[table_start:header_end]
+    divider = text[header_end + 1 : divider_end]
+    if not TABLE_DIVIDER_RE.match(divider):
+        return None
+    if _open_fence(text[:table_start]) is not None:
+        return None
+    return f"{header}\n{divider}"
 
 
 def find_seal_boundary(text: str, window: int) -> int | None:
@@ -374,4 +551,9 @@ def _back_out_of_table(text: str, boundary: int, window: int) -> int:
     return table_start - 1
 
 
-__all__ = ["chunk_text", "fence_open_after", "find_seal_boundary"]
+__all__ = [
+    "chunk_text",
+    "fence_open_after",
+    "find_seal_boundary",
+    "table_header_at",
+]

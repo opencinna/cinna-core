@@ -748,3 +748,102 @@ def test_seal_boundary_never_lands_inside_a_block_the_renderer_treats_as_open() 
         assert open_marker is None, (text, window, offset, sealed, open_marker)
 
     assert checked_int_results > 100
+
+
+# ---------------------------------------------------------------------------
+# V4: chunk_text(markdown=True) and table_header_at
+# ---------------------------------------------------------------------------
+
+from app.services.server_channels.adapters.chat_text_chunking import (  # noqa: E402
+    chunk_text,
+    table_header_at,
+)
+
+_HEADER = "| name | value |"
+_DIVIDER = "|------|-------|"
+
+
+def _table(rows: int) -> str:
+    body = "\n".join(f"| row{i} | {'v' * 20} |" for i in range(rows))
+    return f"{_HEADER}\n{_DIVIDER}\n{body}"
+
+
+def test_markdown_chunking_a_200_row_table_repeats_header_and_divider() -> None:
+    limit = 500
+    chunks = chunk_text(_table(200), limit, markdown=True)
+    assert len(chunks) > 3
+    assert all(len(c) <= limit for c in chunks)
+    assert chunks[0].startswith(f"{_HEADER}\n{_DIVIDER}\n")
+    for chunk in chunks[1:]:
+        assert chunk.startswith(f"{_HEADER}\n{_DIVIDER}\n| row")
+    # every data row appears exactly once, in order
+    rows = [line for c in chunks for line in c.split("\n") if line.startswith("| row")]
+    assert rows == [f"| row{i} | {'v' * 20} |" for i in range(200)]
+
+
+def test_markdown_chunking_reopens_a_tilde_fence_with_its_info_string() -> None:
+    code = "\n".join(f"print({i})  # " + "z" * 30 for i in range(80))
+    limit = 400
+    chunks = chunk_text(f"intro\n\n~~~python\n{code}\n~~~\n\nafter", limit, markdown=True)
+    assert len(chunks) > 2
+    assert all(len(c) <= limit for c in chunks)
+    assert chunks[0].endswith("\n~~~")
+    assert chunks[1].startswith("~~~python\n")
+    assert "```" not in "".join(chunks)
+    # the final chunk closes the block it re-opened
+    assert chunks[-1].count("~~~") == 2
+
+
+def test_markdown_false_still_uses_the_backtick_model() -> None:
+    code = "\n".join(f"print({i})" for i in range(200))
+    chunks = chunk_text(f"```python\n{code}\n```", 300)
+    assert chunks[0].endswith("\n```")
+    assert chunks[1].startswith("```\n")
+
+
+def test_markdown_false_leaves_a_table_cut_unrepeated() -> None:
+    chunks = chunk_text(_table(100), 400)
+    assert len(chunks) > 2
+    assert not chunks[1].startswith(_HEADER)
+
+
+def test_markdown_short_text_is_one_chunk() -> None:
+    assert chunk_text("short", 100, markdown=True) == ["short"]
+
+
+def test_table_header_at_between_body_rows_returns_header_and_divider() -> None:
+    text = _table(4)
+    offset = text.index("| row2")
+    assert table_header_at(text, offset) == f"{_HEADER}\n{_DIVIDER}"
+
+
+def test_table_header_at_false_cases() -> None:
+    text = _table(4)
+    # cut between header and divider
+    assert table_header_at(text, text.index(_DIVIDER)) is None
+    # offset not after a newline
+    assert table_header_at(text, text.index("| row2") + 1) is None
+    # offset out of range
+    assert table_header_at(text, 0) is None
+    assert table_header_at(text, len(text) + 5) is None
+    # next line is not a table row
+    prose = f"{_table(2)}\nplain text"
+    assert table_header_at(prose, prose.index("plain")) is None
+
+
+def test_table_header_at_without_a_divider_row_does_not_repeat() -> None:
+    text = "| a | b |\n| 1 | 2 |\n| 3 | 4 |\n| 5 | 6 |"
+    assert table_header_at(text, text.index("| 3")) is None
+
+
+def test_table_header_at_inside_a_fence_does_not_repeat() -> None:
+    text = f"~~~\n{_table(4)}"
+    # the table sits inside an unclosed fence, so it is code, not a table
+    assert table_header_at(text, text.index("| row2")) is None
+
+
+def test_markdown_chunking_does_not_reopen_a_fence_the_next_chunk_closes() -> None:
+    text = "x\n~~~~python\n" + "".join(f"line {i}\n" for i in range(20)) + "~~~~\nafter"
+    chunks = chunk_text(text, 60, markdown=True)
+    assert chunks[-1] == "after"
+    assert all(len(c) <= 60 for c in chunks)

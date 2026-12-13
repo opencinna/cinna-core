@@ -31,6 +31,7 @@ The API-observable side is
 """
 import logging
 from contextlib import contextmanager
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
 import httpx
@@ -44,6 +45,8 @@ from app.services.server_channels.adapters.google_chat import GoogleChatAdapter
 
 _THREAD = "spaces/AAA/threads/BBB"
 _NOTICE = "spaces/AAA/messages/notice-1"
+# The Chat-markup fallback channel, for the tests that pin translation.
+_CHAT_MARKUP_CHANNEL = SimpleNamespace(config={"markup_syntax": "chat"})
 
 
 def _adapter() -> GoogleChatAdapter:
@@ -82,7 +85,9 @@ async def test_a_reply_that_fits_takes_the_slot_and_posts_nothing() -> None:
     with patch.object(adapter, "_patch_text", AsyncMock()) as patch_text, patch.object(
         adapter, "_post_chunks", AsyncMock()
     ) as post_chunks:
-        result = await adapter.replace_message(None, _THREAD, _NOTICE, "**done**")
+        result = await adapter.replace_message(
+            _CHAT_MARKUP_CHANNEL, _THREAD, _NOTICE, "**done**"
+        )
 
     assert result == ChannelReplaceResult(message_id=_NOTICE, replaced=True)
     # Translated exactly once on the way in: `**done**` → `*done*`, not
@@ -172,7 +177,7 @@ async def test_update_message_truncates_rather_than_chunking() -> None:
     assert len(translated) > 4096, "fixture must actually exceed the message limit"
 
     with patch.object(adapter, "_patch_text", AsyncMock()) as patch_text:
-        await adapter.update_message(None, _THREAD, _NOTICE, long_text)
+        await adapter.update_message(_CHAT_MARKUP_CHANNEL, _THREAD, _NOTICE, long_text)
 
     patch_text.assert_awaited_once()
     sent_text = patch_text.await_args.args[2]

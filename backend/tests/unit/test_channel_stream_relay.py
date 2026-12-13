@@ -44,8 +44,14 @@ _MODULE = "app.services.server_channels.channel_stream_relay"
 class _FakeChannel:
     """Stands in for a ``ServerChannel`` row — only what the relay reads."""
 
-    def __init__(self, channel_type: str = "google_chat", enabled: bool = True) -> None:
+    def __init__(
+        self,
+        channel_type: str = "google_chat",
+        enabled: bool = True,
+        config: dict | None = None,
+    ) -> None:
         self.id = uuid.uuid4()
+        self.config = config if config is not None else {}
         self.channel_type = channel_type
         self.enabled = enabled
 
@@ -379,7 +385,7 @@ def test_forced_mid_fence_seal_sets_and_uses_fence_prefix() -> None:
                 # The forced seal must close the block it interrupted with the
                 # SAME marker it opened with — this is what "sets" the prefix.
                 assert sealed_text.rstrip().endswith("```")
-                assert relay._fence_prefix == "```\n"
+                assert relay._carry_prefix == "```\n"
 
                 patch_calls = [c for c in calls if not c.kwargs.get("settle")]
                 assert patch_calls, "expected an immediate remainder patch after the seal"
@@ -1526,3 +1532,153 @@ def test_handing_the_tail_over_releases_the_draft_row_for_the_next_batch() -> No
             await _shutdown(relay)
 
     asyncio.run(run())
+
+
+# ---------------------------------------------------------------------------
+# V4: table carry across seals, per markup syntax
+# ---------------------------------------------------------------------------
+
+_TBL_HEADER = "| name | value |"
+_TBL_DIVIDER = "|------|-------|"
+
+
+def _long_table_draft(rows: int = 120) -> str:
+    body = "\n".join(f"| row{i:03d} | {'v' * 12} |" for i in range(rows))
+    return f"{_TBL_HEADER}\n{_TBL_DIVIDER}\n{body}\n"
+
+
+def test_markdown_mode_seal_through_a_table_prefixes_the_next_draft() -> None:
+    async def run() -> None:
+        channel = _FakeChannel(config={})
+        with _zero_interval(), _seal_target(500), _mock_set_binding_status(
+            return_value=True
+        ) as sbs:
+            relay = _make_relay(channel=channel)
+            try:
+                relay.feed(_long_table_draft())
+                await _wait_for(
+                    lambda: sum(
+                        1 for c in sbs.call_args_list if c.kwargs.get("settle")
+                    )
+                    >= 3
+                )
+                await asyncio.sleep(0.05)
+                texts = [c.kwargs["text"] for c in sbs.call_args_list]
+                # every posted message holds a table the client can parse
+                assert all(
+                    t.startswith(f"{_TBL_HEADER}\n{_TBL_DIVIDER}\n| row")
+                    for t in texts
+                )
+                assert relay._sealed_offset > 0
+                assert relay._carry_prefix == f"{_TBL_HEADER}\n{_TBL_DIVIDER}\n"
+            finally:
+                await _shutdown(relay)
+
+    asyncio.run(run())
+
+
+def test_markdown_mode_seals_cover_the_buffer_exactly_once() -> None:
+    async def run() -> None:
+        draft = _long_table_draft()
+        channel = _FakeChannel(config={})
+        with _zero_interval(), _seal_target(500), _mock_set_binding_status(
+            return_value=True
+        ) as sbs:
+            relay = _make_relay(channel=channel)
+            try:
+                relay.feed(draft)
+                await _wait_for(
+                    lambda: sum(
+                        1 for c in sbs.call_args_list if c.kwargs.get("settle")
+                    )
+                    >= 3
+                )
+                await asyncio.sleep(0.05)
+                settled = [
+                    c.kwargs["text"]
+                    for c in sbs.call_args_list
+                    if c.kwargs.get("settle")
+                ]
+                latest = sbs.call_args_list[-1].kwargs["text"]
+                prefix = f"{_TBL_HEADER}\n{_TBL_DIVIDER}\n"
+                seen: list[str] = []
+                for index, text in enumerate([*settled, latest]):
+                    body = text[len(prefix):] if index else text
+                    seen.extend(
+                        line for line in body.split("\n") if line.startswith("| row")
+                    )
+                expected = [
+                    line for line in draft.split("\n") if line.startswith("| row")
+                ]
+                assert seen == expected[: len(seen)]
+                assert len(seen) == len(set(seen))
+                # the offset advanced by buffer characters only
+                assert draft[: relay._sealed_offset].count("| row") == len(
+                    seen
+                ) - len(
+                    [
+                        line
+                        for line in latest.split("\n")
+                        if line.startswith("| row")
+                    ]
+                )
+            finally:
+                await _shutdown(relay)
+
+    asyncio.run(run())
+
+
+def test_chat_mode_table_seals_keep_an_empty_carry_prefix() -> None:
+    async def run() -> None:
+        channel = _FakeChannel(config={"markup_syntax": "chat"})
+        with _zero_interval(), _seal_target(500), _mock_set_binding_status(
+            return_value=True
+        ) as sbs:
+            relay = _make_relay(channel=channel)
+            try:
+                relay.feed(_long_table_draft())
+                await _wait_for(
+                    lambda: any(c.kwargs.get("settle") for c in sbs.call_args_list)
+                )
+                await asyncio.sleep(0.05)
+                assert relay._carry_prefix == ""
+                assert not any(
+                    c.kwargs["text"].startswith(_TBL_HEADER)
+                    for c in sbs.call_args_list[1:]
+                )
+            finally:
+                await _shutdown(relay)
+
+    asyncio.run(run())
+
+
+def test_rendered_len_uses_the_adapters_render_outbound() -> None:
+    async def run() -> None:
+        table = _long_table_draft(6)
+        with _zero_interval(), _mock_set_binding_status(return_value=True):
+            md_relay = _make_relay(channel=_FakeChannel(config={}))
+            chat_relay = _make_relay(channel=_FakeChannel(config={"markup_syntax": "chat"}))
+            try:
+                md_relay.feed(table)
+                chat_relay.feed(table)
+                await asyncio.sleep(0.1)
+                # Markdown mode sends the table as written; chat markup
+                # expands it into an aligned block, so it measures longer.
+                assert md_relay._rendered_len(table) == len(table)
+                assert chat_relay._rendered_len(table) != len(table)
+            finally:
+                await _shutdown(md_relay)
+                await _shutdown(chat_relay)
+
+    asyncio.run(run())
+
+
+def test_render_settings_resolves_the_syntax_once() -> None:
+    from app.services.server_channels.channel_stream_relay import _render_settings
+
+    channel = _FakeChannel(config={"markup_syntax": "chat"})
+    render, repeats = _render_settings(channel)
+    assert repeats is False
+    channel.config = {}
+    table = "| a | b |\n|---|---|\n| 1 | 2 |"
+    assert render(table) != table

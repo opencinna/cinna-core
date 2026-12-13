@@ -118,7 +118,8 @@ def test_config_rejects_misleading_directives_and_non_boolean_switches(cfg):
 @pytest.mark.anyio
 async def test_targets_generate_quote_thread_and_flat_payloads_and_preserve_legacy():
     adapter = GoogleChatAdapter()
-    channel = SimpleNamespace(id="channel")
+    # The Chat-markup fallback: this test pins its translated payloads.
+    channel = SimpleNamespace(id="channel", config={"markup_syntax": "chat"})
     targets = [
         ChannelReplyTarget(
             "spaces/AAA",
@@ -153,13 +154,17 @@ async def test_targets_generate_quote_thread_and_flat_payloads_and_preserve_lega
         calls = request.await_args_list
         assert calls[0].kwargs["payload"] == {
             "text": "<users/123> *answer*",
+            "markupSyntax": "MARKUP_SYNTAX_CHAT",
             "thread": {"name": "spaces/AAA/threads/BBB"},
         }
         assert (
             calls[1].kwargs["payload"]["quotedMessageMetadata"]["lastUpdateTime"]
             == "2026-01-01T00:00:00Z"
         )
-        assert calls[2].kwargs["payload"] == {"text": "*answer*"}
+        assert calls[2].kwargs["payload"] == {
+            "text": "*answer*",
+            "markupSyntax": "MARKUP_SYNTAX_CHAT",
+        }
         assert calls[2].kwargs["params"] == {}
         assert calls[3].kwargs["payload"]["thread"]["name"] == "spaces/AAA/threads/BBB"
 
@@ -198,13 +203,18 @@ async def test_quote_rejection_falls_back_without_losing_answer_or_asker():
             await adapter.send_message(SimpleNamespace(id="channel"), target, "answer")
             == "sent"
         )
-        assert request.await_args.kwargs["payload"] == {"text": "<users/123> answer"}
+        # No ``markup_syntax`` in the config means Markdown: the asker is
+        # addressed with the documented ``chat-user`` tag.
+        assert request.await_args.kwargs["payload"] == {
+            "text": '<chat-user data-user="users/123"> answer',
+            "markupSyntax": "MARKUP_SYNTAX_MARKDOWN",
+        }
 
 
 def test_mentions_fit_every_chunk_and_status_patches():
     adapter = GoogleChatAdapter()
     target = ChannelReplyTarget("spaces/AAA", asker_external_id="users/123")
-    chunks = adapter._addressed_chunks("word " * 3000, target)
+    chunks = adapter._addressed_chunks("word " * 3000, target, "chat")
     assert len(chunks) > 1
     assert all(
         chunk.startswith("<users/123> ") and len(chunk) <= 4096 for chunk in chunks
@@ -366,6 +376,7 @@ def test_legacy_payload_without_space_retains_original_sync_address():
     )
     assert adapter.build_sync_response("answer", target) == {
         "text": "answer",
+        "markupSyntax": "MARKUP_SYNTAX_CHAT",
         "thread": {"name": inbound.thread_key},
     }
 

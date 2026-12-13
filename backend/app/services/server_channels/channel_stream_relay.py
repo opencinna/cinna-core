@@ -86,6 +86,7 @@ from app.core.config import settings
 from app.models import ChannelThreadBinding, ServerChannel
 from app.services.server_channels.adapters.chat_text_chunking import (
     find_seal_boundary,
+    table_header_at,
 )
 from app.services.server_channels.adapters.google_chat_format import (
     FENCE_RE,
@@ -171,9 +172,10 @@ class ChannelStreamRelay:
 
     The buffer is **raw markdown**, exactly as the agent produced it, and every
     decision about where it may be cut is taken in that space
-    (:func:`find_seal_boundary`). Translation to Chat markup happens only to
+    (:func:`find_seal_boundary`). Rendering for the transport (Chat markup,
+    or sanitised Markdown — ``ChannelAdapter.render_outbound``) happens only to
     *measure* — how long would this be once the reader's client has it — and at
-    delivery, inside the adapter. Sealing translated text instead would cut in
+    delivery, inside the adapter. Sealing rendered text instead would cut in
     a space the next message's remainder does not live in.
     """
 
@@ -199,11 +201,16 @@ class ChannelStreamRelay:
         # How much of the buffer has already been sealed into finished
         # messages. Everything from here on is "the current draft".
         self._sealed_offset = 0
-        # Non-empty only after a *forced* mid-fence seal: the marker run that
-        # re-opens the code block the seal had to close, e.g. ``"```\n"``. It
-        # is prepended to the draft (and to the tail) so the remainder's own
-        # closing fence still closes something.
-        self._fence_prefix = ""
+        # Synthesised text carried into the next draft by a seal, prepended to
+        # the draft (and to the tail); never buffer content. Two kinds:
+        # after a *forced* mid-fence seal, the marker run that re-opens the
+        # code block the seal had to close, e.g. ``"```\n"``, so the
+        # remainder's own closing fence still closes something; and, in a
+        # transport that sends raw Markdown tables, the header and divider
+        # rows of a table the seal cut between rows
+        # (``"| a | b |\n|---|---|\n"``), without which the second half does
+        # not render as a table.
+        self._carry_prefix = ""
         # Whether the relay has put any of this turn's text on screen. The
         # outbound handler needs it to tell "everything is already delivered"
         # apart from "the stream produced nothing".
@@ -254,6 +261,13 @@ class ChannelStreamRelay:
         # top of every flush, so it never holds a stale — or a growing —
         # answer.
         self._rendered: dict[str, int] = {}
+        # How this flush's channel renders text, and whether a table cut
+        # between rows repeats its header (see :func:`_render_settings`). Set
+        # after ``_resolve`` and reset when the flush ends, so the bound
+        # adapter function holding the channel never outlives the flush that
+        # resolved it. The defaults are the Chat-markup measurement.
+        self._render_fn: Callable[[str], str] = markdown_to_chat
+        self._table_header = False
 
     # ------------------------------------------------------------------
     # Producer side (called from the stream)
@@ -458,7 +472,7 @@ class ChannelStreamRelay:
                 if not tail.strip():
                     tail = ""
                 self._sealed_offset = len(self._text())
-                self._fence_prefix = ""
+                self._carry_prefix = ""
                 self._tail_taken = True
                 # **Let go of the ledger's draft row too.** Handing the tail
                 # over ends this *batch*, and the completion handler that just
@@ -641,59 +655,68 @@ class ChannelStreamRelay:
             self._rendered.clear()
             if not self._has_draft_content():
                 return
-            with self._open_db() as db:
-                resolved = self._resolve(db)
-                if resolved is None:
-                    return
-                binding, channel = resolved
-                limit = _message_limit(channel)
-                draft = await self._seal_down(
-                    db, channel, binding, self._draft(), limit
-                )
-                if not self._has_draft_content():
-                    return
-                # Clamping happens HERE, at the draft patch, and nowhere else:
-                # see :meth:`_clamp_draft` on why a sealed slice may never be
-                # trimmed to fit.
-                visible = self._clamp_draft(_visible_draft(draft), limit)
-                if not visible.strip():
-                    return
-                (
-                    patched,
-                    draft_message_id,
-                ) = await ChannelOutboundService.set_binding_status_ex(
-                    db=db, channel=channel, binding=binding, text=visible
-                )
-                if patched:
-                    # Only on a confirmed send. ``_delivered_any`` is the
-                    # outbound handler's evidence that the answer is already on
-                    # screen; claiming it after a failed patch makes that
-                    # handler skip its own delivery and the reader gets nothing.
-                    self._delivered_any = True
-                    if self._ledger_row_id is None:
-                        # A **fresh** draft: either the turn's first, or the
-                        # one that opened after a seal let the notice id go.
-                        # Both created a new external message, and the ledger's
-                        # grain is one row per external message — so both get a
-                        # row, and the rolling patches that follow get none.
-                        # That is the boundary-only rule, not an exception to
-                        # it: what it forbids is per-*flush* persistence, and
-                        # this writes once per message however many times that
-                        # message is later rewritten. Recording the turn's
-                        # first draft as well is what lets a process that dies
-                        # mid-turn leave behind a record of the message left
-                        # standing in the thread, which is the crash knowledge
-                        # this table exists for.
-                        #
-                        # The row's offsets stay NULL until its content stops
-                        # moving — at the seal that settles it, or the
-                        # completion that finalizes it.
-                        self._ledger_row_id = ChannelTurnDeliveryLedger.record_draft(
-                            db,
-                            binding_id=self.binding_id,
-                            part_index=self._ledger_part_index,
-                            external_message_id=draft_message_id,
-                        )
+            try:
+                await self._flush_locked()
+            finally:
+                self._render_fn = markdown_to_chat
+                self._table_header = False
+
+    async def _flush_locked(self) -> None:
+        """The body of :meth:`_flush`, under its lock."""
+        with self._open_db() as db:
+            resolved = self._resolve(db)
+            if resolved is None:
+                return
+            binding, channel = resolved
+            self._render_fn, self._table_header = _render_settings(channel)
+            limit = _message_limit(channel)
+            draft = await self._seal_down(
+                db, channel, binding, self._draft(), limit
+            )
+            if not self._has_draft_content():
+                return
+            # Clamping happens HERE, at the draft patch, and nowhere else:
+            # see :meth:`_clamp_draft` on why a sealed slice may never be
+            # trimmed to fit.
+            visible = self._clamp_draft(_visible_draft(draft), limit)
+            if not visible.strip():
+                return
+            (
+                patched,
+                draft_message_id,
+            ) = await ChannelOutboundService.set_binding_status_ex(
+                db=db, channel=channel, binding=binding, text=visible
+            )
+            if patched:
+                # Only on a confirmed send. ``_delivered_any`` is the
+                # outbound handler's evidence that the answer is already on
+                # screen; claiming it after a failed patch makes that
+                # handler skip its own delivery and the reader gets nothing.
+                self._delivered_any = True
+                if self._ledger_row_id is None:
+                    # A **fresh** draft: either the turn's first, or the
+                    # one that opened after a seal let the notice id go.
+                    # Both created a new external message, and the ledger's
+                    # grain is one row per external message — so both get a
+                    # row, and the rolling patches that follow get none.
+                    # That is the boundary-only rule, not an exception to
+                    # it: what it forbids is per-*flush* persistence, and
+                    # this writes once per message however many times that
+                    # message is later rewritten. Recording the turn's
+                    # first draft as well is what lets a process that dies
+                    # mid-turn leave behind a record of the message left
+                    # standing in the thread, which is the crash knowledge
+                    # this table exists for.
+                    #
+                    # The row's offsets stay NULL until its content stops
+                    # moving — at the seal that settles it, or the
+                    # completion that finalizes it.
+                    self._ledger_row_id = ChannelTurnDeliveryLedger.record_draft(
+                        db,
+                        binding_id=self.binding_id,
+                        part_index=self._ledger_part_index,
+                        external_message_id=draft_message_id,
+                    )
 
     async def _seal_down(
         self,
@@ -763,18 +786,18 @@ class ChannelStreamRelay:
                 return draft
             self._delivered_any = True
             # ``cut`` is an offset into the draft, whose first
-            # ``len(self._fence_prefix)`` characters are the re-opening fence
-            # this relay synthesised — not buffer content — so only the rest of
-            # it advances the buffer.
+            # ``len(self._carry_prefix)`` characters are the carry this relay
+            # synthesised (a re-opening fence or a repeated table header) —
+            # not buffer content — so only the rest of it advances the buffer.
             #
             # **These two lines are ordered, not adjacent.** The advance reads
-            # the fence prefix the draft was built WITH; the line under it
+            # the carry prefix the draft was built WITH; the line under it
             # replaces that prefix with the one the *next* draft opens with.
             # Swapped (or merged into a tidier-looking pair), the advance would
             # subtract the wrong prefix length and the buffer would skip or
             # repeat exactly that many characters of the answer.
-            self._sealed_offset += cut - len(self._fence_prefix)
-            self._fence_prefix = next_prefix
+            self._sealed_offset += cut - len(self._carry_prefix)
+            self._carry_prefix = next_prefix
             # **After the advance, and only on a confirmed send.** The ledger
             # records what is standing in the thread, so it may only be written
             # once the two facts it describes are true: the message went out,
@@ -807,8 +830,11 @@ class ChannelStreamRelay:
     ) -> tuple[str, int, str] | None:
         """Where to cut ``draft``, or ``None`` for "not here, not yet".
 
-        Returns ``(sealed_message, cut_offset, next_fence_prefix)`` where
-        ``draft[cut_offset:]`` is what continues in the fresh draft.
+        Returns ``(sealed_message, cut_offset, next_carry_prefix)`` where
+        ``draft[cut_offset:]`` is what continues in the fresh draft. The carry
+        is ``""`` or, when this flush's transport repeats table headers and
+        the cut lands between two rows of a table, that table's header and
+        divider rows (:func:`table_header_at`).
 
         Three outcomes, in the order they are tried:
 
@@ -891,8 +917,8 @@ class ChannelStreamRelay:
                 # that fit live anyway.
                 window //= 2
                 continue
-            if offset <= len(self._fence_prefix):
-                # The whole slice would be the fence prefix this relay
+            if offset <= len(self._carry_prefix):
+                # The whole slice would be the carry prefix this relay
                 # synthesised: there is no content to seal, and a smaller
                 # window can only propose less.
                 break
@@ -944,7 +970,7 @@ class ChannelStreamRelay:
                 # ``<webapp_action>`` JSON and a one-line ``<cinna_attach>``
                 # path cannot contain a bare fence line — so it is documented
                 # rather than guarded.
-                return sealed, offset, ""
+                return sealed, offset, self._table_carry(draft, offset)
             window //= 2
 
         if self._rendered_len(_visible(draft)) < limit - _SEAL_MARGIN_CHARS:
@@ -979,7 +1005,7 @@ class ChannelStreamRelay:
         stop = min(len(draft), window)
         for _ in range(_MAX_FORCED_WALKBACK):
             cut = draft.rfind("\n", 0, stop)
-            if cut <= len(self._fence_prefix):
+            if cut <= len(self._carry_prefix):
                 return None
             head = _visible(draft[:cut])
             if not head.strip():
@@ -1012,10 +1038,11 @@ class ChannelStreamRelay:
                 continue
             marker = _open_fence_marker(head)
             sealed = head.rstrip("\n")
-            next_prefix = ""
             if marker is not None:
                 sealed = f"{sealed}\n{marker}"
                 next_prefix = f"{marker}\n"
+            else:
+                next_prefix = self._table_carry(draft, end)
             if self._rendered_len(sealed) <= limit - _SEAL_MARGIN_CHARS:
                 return sealed, end, next_prefix
             stop = cut
@@ -1025,10 +1052,27 @@ class ChannelStreamRelay:
     # Buffer + row access
     # ------------------------------------------------------------------
 
+    def _table_carry(self, draft: str, cut: int) -> str:
+        """The header + divider the next draft opens with, or ``""``.
+
+        Only when this flush's transport repeats table headers
+        (``ChannelAdapter.repeats_table_header``) and ``draft[cut:]`` starts
+        between two rows of one table. ``draft`` already opens with any carry
+        prefix, so the table model sees the text the reader's client will.
+        """
+        if not self._table_header:
+            return ""
+        header = table_header_at(draft, cut)
+        return f"{header}\n" if header else ""
+
     def _rendered_len(self, text: str) -> int:
         """How long ``text`` renders in the reader's client, memoised per flush.
 
-        ``markdown_to_chat`` parses the whole string, and one flush asks about
+        Measured with the transport's own renderer for this flush's channel
+        (``ChannelAdapter.render_outbound``, set in :meth:`_flush`), which
+        for Google Chat is ``markdown_to_chat`` or the Markdown sanitiser
+        depending on the channel's ``markup_syntax``. The renderer parses the
+        whole string, and one flush asks about
         the same draft several times over — the seal loop's trigger, the defer
         test, the clamp — on top of one translation per window attempt. All of
         it runs synchronously on the event loop, holding the relay's lock, on a
@@ -1037,7 +1081,7 @@ class ChannelStreamRelay:
         """
         cached = self._rendered.get(text)
         if cached is None:
-            cached = len(markdown_to_chat(text))
+            cached = len(self._render_fn(text))
             if len(self._rendered) < _MAX_RENDER_CACHE_ENTRIES:
                 # Keys are the slices themselves, so an uncapped cache holds a
                 # copy of the draft per candidate — a forced walkback alone
@@ -1105,7 +1149,7 @@ class ChannelStreamRelay:
 
     def _draft(self) -> str:
         """The live draft: everything unsealed, with any re-opening fence."""
-        return self._fence_prefix + self._text()[self._sealed_offset :]
+        return self._carry_prefix + self._text()[self._sealed_offset :]
 
     def _has_draft_content(self) -> bool:
         """Whether the draft holds anything a reader would see.
@@ -1572,6 +1616,24 @@ def _message_limit(channel: ServerChannel) -> int:
     if not isinstance(limit, int) or limit <= 0:
         return _DEFAULT_MESSAGE_LIMIT
     return limit
+
+
+def _render_settings(channel: ServerChannel) -> tuple[Callable[[str], str], bool]:
+    """``(render_fn, repeats_table_header)`` for one flush. Never raises.
+
+    The render function is the adapter's ``outbound_renderer``: the syntax is
+    resolved once here, so the closure does not re-read ``channel.config`` on
+    every measurement. An unknown
+    transport, or one whose answer cannot be read, measures as Chat markup
+    and never repeats a header — the behaviour before transports could say.
+    """
+    try:
+        adapter = get_adapter(channel.channel_type)
+        repeats = bool(adapter.repeats_table_header(channel))
+        render = adapter.outbound_renderer(channel)
+    except Exception:  # noqa: BLE001
+        return markdown_to_chat, False
+    return render, repeats
 
 
 def _open_fence_marker(text: str) -> str | None:
